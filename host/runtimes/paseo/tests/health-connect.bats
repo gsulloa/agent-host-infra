@@ -2,7 +2,7 @@
 # Health and connect adapter tests with fake curl/paseo.
 
 setup() {
-	REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/../../.." && pwd)
+	REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/../../../.." && pwd)
 	HEALTH="$REPO_ROOT/host/runtimes/paseo/health.sh"
 	CONNECT="$REPO_ROOT/host/runtimes/paseo/connect.sh"
 	FAKE_SRC="$REPO_ROOT/tests/fixtures/paseo"

@@ -14,7 +14,7 @@ setup() {
 }
 
 @test "network module has no ingress rules" {
-	! grep -rn 'ingress' modules/network
+	! grep -rn --exclude-dir=.terraform --exclude-dir=.git 'ingress' modules/network
 }
 
 @test "cloud-init stays below the 16 KB user_data limit" {

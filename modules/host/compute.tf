@@ -24,8 +24,8 @@ resource "aws_instance" "host" {
   associate_public_ip_address          = true
   ebs_optimized                        = true
   instance_initiated_shutdown_behavior = "stop"
-  disable_api_termination             = true
-  user_data                            = templatefile("${path.module}/../../host/cloud-init.yaml.tftpl", {
+  disable_api_termination              = true
+  user_data = templatefile("${path.module}/../../host/cloud-init.yaml.tftpl", {
     region                = var.region
     host_name             = var.name
     ssm_prefix            = "/agent-host"

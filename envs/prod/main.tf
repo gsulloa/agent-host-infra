@@ -105,34 +105,34 @@ module "network" {
 module "host" {
   source = "../../modules/host"
 
-  region                   = var.region
-  name                     = var.name
-  arch                     = var.arch
-  instance_type            = var.instance_type
-  root_volume_gb           = var.root_volume_gb
-  data_volume_gb           = var.data_volume_gb
-  idle_minutes             = var.idle_minutes
-  boot_grace_minutes       = var.boot_grace_minutes
-  warn_minutes             = var.warn_minutes
-  max_uptime_hours         = var.max_uptime_hours
-  node_version             = var.node_version
-  agent_clis               = var.agent_clis
-  ssh_public_key           = var.ssh_public_key
-  enable_remote_start      = var.enable_remote_start
-  enable_cloudwatch_logs   = var.enable_cloudwatch_logs
-  enable_cpu_idle_safety   = var.enable_cpu_idle_safety
-  alert_email              = var.alert_email
-  monthly_budget_usd       = var.monthly_budget_usd
-  instance_hourly_usd      = var.instance_hourly_usd
-  tags                     = local.common_tags
-  runtime                  = local.runtime_name
-  runtime_version          = local.runtime_version
-  runtime_manifest         = local.runtime_manifest
-  kms_key_arn              = data.aws_kms_alias.agent_host.target_key_arn
-  artifacts_bucket         = data.aws_s3_bucket.artifacts.bucket
-  subnet_id                = module.network.subnet_id
-  availability_zone        = module.network.availability_zone
-  security_group_id        = module.network.security_group_id
+  region                 = var.region
+  name                   = var.name
+  arch                   = var.arch
+  instance_type          = var.instance_type
+  root_volume_gb         = var.root_volume_gb
+  data_volume_gb         = var.data_volume_gb
+  idle_minutes           = var.idle_minutes
+  boot_grace_minutes     = var.boot_grace_minutes
+  warn_minutes           = var.warn_minutes
+  max_uptime_hours       = var.max_uptime_hours
+  node_version           = var.node_version
+  agent_clis             = var.agent_clis
+  ssh_public_key         = var.ssh_public_key
+  enable_remote_start    = var.enable_remote_start
+  enable_cloudwatch_logs = var.enable_cloudwatch_logs
+  enable_cpu_idle_safety = var.enable_cpu_idle_safety
+  alert_email            = var.alert_email
+  monthly_budget_usd     = var.monthly_budget_usd
+  instance_hourly_usd    = var.instance_hourly_usd
+  tags                   = local.common_tags
+  runtime                = local.runtime_name
+  runtime_version        = local.runtime_version
+  runtime_manifest       = local.runtime_manifest
+  kms_key_arn            = data.aws_kms_alias.agent_host.target_key_arn
+  artifacts_bucket       = data.aws_s3_bucket.artifacts.bucket
+  subnet_id              = module.network.subnet_id
+  availability_zone      = module.network.availability_zone
+  security_group_id      = module.network.security_group_id
 }
 
 module "remote_start" {

@@ -29,6 +29,6 @@ setup() {
 }
 
 @test "function URL is NONE only because the handler enforces the bearer" {
-	grep -q 'authorization *= *"NONE"' modules/remote_start/main.tf
+	grep -q 'authorization_type *= *"NONE"' modules/remote_start/main.tf
 	grep -q '_authorized(event)' lambda/start.py
 }

@@ -2,7 +2,7 @@
 # Activity adapter tests. No bats-support/bats-assert dependencies.
 
 setup() {
-	REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/../../.." && pwd)
+	REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/../../../.." && pwd)
 	ADAPTER="$REPO_ROOT/host/runtimes/paseo/activity.sh"
 	FIXTURES="$REPO_ROOT/host/runtimes/paseo/fixtures"
 	FAKE_SRC="$REPO_ROOT/tests/fixtures/paseo"

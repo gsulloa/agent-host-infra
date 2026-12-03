@@ -21,7 +21,7 @@ done
 case "$command_name" in
 get-parameter)
 	case "$name" in
-	*/config/runtime) echo "${FAKE_RUNTIME_NAME:-paseo}" ;;
+	*/config/runtime) echo "${FAKE_RUNTIME_NAME-paseo}" ;;
 	*) echo 'REPLACE_ME' ;;
 	esac
 	;;
