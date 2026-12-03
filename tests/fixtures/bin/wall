@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Fake wall for tests. Appends stdin to FAKE_WALL_LOG when set.
+
+set -euo pipefail
+
+if [[ -n "${FAKE_WALL_LOG:-}" ]]; then
+	cat >>"$FAKE_WALL_LOG"
+fi
+exit 0
