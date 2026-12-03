@@ -6,13 +6,13 @@ con apagado por inactividad. Conversación y planes en español; código claro.
 Leer `.claude/pipeline/PIPELINE.md` y `.claude/pipeline/MODELS.md` antes de actuar.
 Base main; trabajar en rama por issue. Planner planifica, coder implementa y
 commitea, reviewer verifica y comenta; solo el orquestador hace push/PR/merge.
-Merge squash solo con WORKS, make check y CI verdes sobre HEAD actual y PR ready.
+Merge squash solo con WORKS, make check-strict verde sobre HEAD actual y PR ready.
 Una ronda de fix y una re-verificación. Bloqueos: `BLOCKED — QUESTIONS:`.
 
 ## Comandos
 
 - `make check` / `make test`: gate local; informa herramientas ausentes.
-- `make check-strict`: gate CI; herramientas requeridas ausentes son error.
+- `make check-strict`: gate local estricto; herramientas requeridas ausentes son error.
 - `make fmt`: formatea Terraform y scripts Bash con herramientas instaladas.
 
 Modelos: OpenCode DeepSeek v4.1 Flash Free para planner/coder y MiMo v2.6 Flash

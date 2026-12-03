@@ -31,21 +31,22 @@ No delegar etapas concurrentemente ni asumir contexto heredado.
   ausencia de secretos/state, pushea y crea PR draft con issue, plan, pruebas,
   herramientas omitidas, riesgos y modelos/fallback usados.
 - **G3 — hallazgos:** reviewer inspecciona el diff completo y la issue, ejecuta
-  `make check`, revisa CI y comenta evidencias en la PR con severidad y archivo/línea.
+  `make check-strict` local y comenta evidencias en la PR con severidad y archivo/línea.
   Termina con `VERDICT: WORKS` o `VERDICT: NEEDS_FIX`. Con NEEDS_FIX se permite
   exactamente una ronda de coder y una re-verificación del reviewer. El veredicto
   anterior caduca con cualquier nuevo commit; revisar el HEAD nuevo.
-- **G4 — cierre:** con `VERDICT: WORKS` sobre el HEAD actual, `make check` verde,
-  CI verde sobre ese mismo HEAD y ninguna comprobación pendiente/fallida, el
+- **G4 — cierre:** con `VERDICT: WORKS` sobre el HEAD actual y `make check-strict` local verde
+  sobre ese mismo HEAD, el
   orquestador marca ready. Confirma que la PR no es draft y tiene base main antes
   de `gh pr merge --squash --delete-branch`. Subagentes nunca mergean.
 
 Solo detenerse con `BLOCKED — QUESTIONS:` seguido del bloqueo concreto y la
 información necesaria. Si la única ronda de fix no resuelve los hallazgos, emitir
 ese bloqueo y dejar la PR draft; nunca ampliar el límite automáticamente.
-Fallas de CI y conflictos consumen la misma ronda si requieren cambios de código.
+Fallas de verificación local y conflictos consumen la misma ronda si requieren cambios de código.
 Si la PR ya estaba ready y cambia HEAD, devolverla a draft y revalidar los gates.
-No interpretar un gate local que omite herramientas como sustituto de CI estricta.
+No interpretar `make check` con herramientas omitidas como sustituto del gate
+local estricto. No hay workflows de GitHub Actions ni se requiere CI remota.
 
 Cuando exista una sub-issue gestionada por orchestration-issues, el orquestador
 publica allí checkpoints de plan, rama/PR, review/fix y cierre; enlaza artefactos,

@@ -87,7 +87,8 @@ python3 scripts/check-codex.py
 ```
 
 El chequeo exige Python 3.11+ y Codex CLI, parsea TOML, compara modelos/roles y
-valida decisiones reales de execpolicy. CI lo ejecuta también. No necesita tokens
+valida decisiones reales de execpolicy. Se ejecuta localmente, sin GitHub Actions.
+No necesita tokens
 LLM ni credenciales AWS. Un smoke test de configuración no sustituye una ejecución
 real de las tres etapas; no se afirma que la autenticación o disponibilidad de
 modelos haya sido validada solo por parsear archivos.
