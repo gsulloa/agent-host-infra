@@ -1,0 +1,10 @@
+.terraform/
+*.tfstate*
+*.tfplan
+*.tfvars
+*.tfvars.json
+.env*
+!.env.example
+.agent-host.env
+*.log
+logs/

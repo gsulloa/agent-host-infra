@@ -1,0 +1,73 @@
+# Native Codex execution policy. Applies to requests outside the sandbox.
+# Prefix matching is literal argv matching; role instructions cover other forms.
+prefix_rule(
+    pattern = ["aws"],
+    decision = "forbidden",
+    justification = "Las operaciones AWS las hace el humano.",
+)
+
+prefix_rule(
+    pattern = ["terraform", ["apply", "destroy", "state", "import", "taint", "untaint", "force-unlock"]],
+    decision = "forbidden",
+    justification = "Solo fmt, init -backend=false y validate; el humano aplica infraestructura.",
+)
+
+prefix_rule(
+    pattern = ["gh", "release"],
+    decision = "forbidden",
+    justification = "No publicar releases desde el pipeline.",
+)
+
+prefix_rule(
+    pattern = ["git", "reset", "--hard"],
+    decision = "forbidden",
+    justification = "Conservar el trabajo local; usar cambios reversibles.",
+)
+
+prefix_rule(
+    pattern = ["git", "push", "--force"],
+    decision = "forbidden",
+    justification = "No force-push; publicar commits normalmente.",
+)
+
+prefix_rule(
+    pattern = ["git", "push", "--force-with-lease"],
+    decision = "forbidden",
+    justification = "No force-push; publicar commits normalmente.",
+)
+
+prefix_rule(
+    pattern = ["git", "push", "-f"],
+    decision = "forbidden",
+    justification = "No force-push; publicar commits normalmente.",
+)
+
+prefix_rule(
+    pattern = ["git", "push", "origin", "main"],
+    decision = "forbidden",
+    justification = "Publicar una rama de issue; main cambia mediante PR.",
+)
+
+prefix_rule(
+    pattern = ["git", "push", "origin", "HEAD:main"],
+    decision = "forbidden",
+    justification = "Publicar una rama de issue; main cambia mediante PR.",
+)
+
+prefix_rule(
+    pattern = ["git", "push", "origin", "HEAD:refs/heads/main"],
+    decision = "forbidden",
+    justification = "Publicar una rama de issue; main cambia mediante PR.",
+)
+
+prefix_rule(
+    pattern = ["git", "push"],
+    decision = "prompt",
+    justification = "Solo el orquestador publica ramas de issue tras revisar el diff.",
+)
+
+prefix_rule(
+    pattern = ["gh", "pr", ["create", "ready", "merge"]],
+    decision = "prompt",
+    justification = "Solo el orquestador puede publicar o cerrar una PR bajo los gates G1–G4.",
+)
