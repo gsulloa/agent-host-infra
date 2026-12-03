@@ -15,8 +15,11 @@ No delegar etapas concurrentemente ni asumir contexto heredado.
 - OpenCode V2: herramienta `subagent`, agente planner/coder/reviewer. En harnesses
   V1 que expongan `task`: `task(subagent_type="planner"|"coder"|"reviewer", prompt=...)`.
 - Claude Code: `Task(subagent_type="planner"|"coder"|"reviewer", prompt=...)`.
-- Codex/Paseo/otros: rol explícito y modelo elegido en el prompt; reviewer distinto
-  del coder según MODELS.md. Si no se puede, registrar la limitación en la PR.
+- Codex: agentes nativos `.codex/agents/*.toml`; invocación y controles en
+  [CODEX.md](CODEX.md). Delegación secuencial, cerrando cada hijo al terminar.
+- Paseo/otros: rol explícito y modelo elegido en el prompt; reviewer distinto
+  del coder según MODELS.md. Si no permite delegar o seleccionar otro modelo,
+  emitir BLOCKED — QUESTIONS:; no simular revisión independiente.
 
 ## Gates automáticos
 

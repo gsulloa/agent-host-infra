@@ -4,7 +4,8 @@
 | --- | --- | --- | --- |
 | OpenCode (default) | `opencode/deepseek-v4.1-flash-free` | `opencode/deepseek-v4.1-flash-free` | `opencode/mimo-v2.6-flash-free` |
 | Claude Code | `opus` | `sonnet` | `opus` |
-| Codex/Paseo | modelo general disponible | modelo general disponible | otro modelo/proveedor; Claude si coder es Codex, o viceversa |
+| Codex nativo | `gpt-6.1-sol` (high) | `gpt-6.1-sol` (high) | `gpt-6-astra` (high); Claude `opus` opcional vía CLI |
+| Paseo con Codex | mismos modelos del Codex nativo, si el harness los expone | igual | modelo distinto explícito, o Claude CLI solicitado |
 
 Planner necesita razonamiento fuerte. Reviewer debe usar otra familia que coder
 cuando sea posible; en Claude se usa otro tier. No rebajar revisión de seguridad,
@@ -24,5 +25,12 @@ usar Claude solo si está disponible y autorizado; en caso contrario emitir
 Mantener reviewer distinto al coder; si resulta imposible, registrar esa
 limitación y el motivo en la PR. No declarar independiente una revisión idéntica.
 
-Para cambiar defaults, actualizar esta tabla y `model` en los seis archivos de
-`.claude/agents/` y `.opencode/agents/` que correspondan.
+Codex nativo usa modelos distintos de OpenAI; no cambia de proveedor mediante
+un TOML de agente. Claude es opcional, requiere CLI autenticado y selección
+explícita. Ver [integración Codex](CODEX.md). No se garantiza disponibilidad por
+cuenta. Si falla el default Codex, informar el error y pedir selección de otro
+modelo disponible; no entrar en la cadena de modelos gratis de OpenCode.
+
+Para cambiar defaults, actualizar esta tabla y `model` en los agentes de
+`.claude/agents/`, `.opencode/agents/` y `.codex/agents/` que correspondan.
+Actualizar también los defaults documentados en CODEX.md y CLAUDE.md.

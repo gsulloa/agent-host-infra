@@ -67,6 +67,10 @@ if [[ -d tests ]]; then
 	applicable=1
 	if available bats; then bats -r tests; fi
 fi
+if [[ -f .codex/config.toml ]]; then
+	applicable=1
+	if available python3 && available codex; then python3 scripts/check-codex.py; fi
+fi
 # Secret scanning applies to every repository, even before Terraform exists.
 if available gitleaks; then gitleaks detect --no-git --redact; fi
 if [[ "$applicable" == 0 ]]; then printf 'nada que verificar todavía (sin Terraform, scripts ni tests)\n'; fi
