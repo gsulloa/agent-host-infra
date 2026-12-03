@@ -58,8 +58,8 @@ son secretos y viven en `terraform.tfvars`.
   puede apagar un agente que espera al LLM.
 - `enable_tailscale` está documentado pero no implementado; el `check` falla si
   se intenta activar.
-- `enable_remote_start` se cablea con `modules/remote_start` en la fase de
-  encendido remoto (P9); hasta entonces el token no se crea.
+- `enable_remote_start` crea el Lambda, su Function URL y el token
+  `/agent-host/remote-start/token`; ver [../../docs/remote-start.md](../../docs/remote-start.md).
 
 ## Costos
 

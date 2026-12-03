@@ -21,17 +21,17 @@ Lambda Function URL that starts the agent host from a phone shortcut.
 
 ## Token
 
-Terraform creates `/agent-host/remote-start/token` as a SecureString
-placeholder. Set the real value with:
+The host module creates `/agent-host/remote-start/token` as a SecureString
+placeholder when `enable_remote_start` is true. Set the real value with:
 
 ```sh
 aws ssm put-parameter --name /agent-host/remote-start/token \
   --type SecureString --value "$(openssl rand -hex 32)" --overwrite
 ```
 
-Rotate by writing a new value; callers get `401` immediately. No redeploy is
-needed because the Lambda reads the parameter on demand (cached per container;
-new containers see the new value).
+Rotate by writing a new value. Existing containers may keep the cached token
+until they are recycled; new containers see the new value, and the old token
+gets `401` as soon as the cache is gone. No redeploy is needed.
 
 The Function URL is `AuthType=NONE` because the bearer token is the
 authentication. Treat the URL and token as sensitive: the URL alone cannot
