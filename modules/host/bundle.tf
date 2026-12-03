@@ -1,0 +1,29 @@
+data "archive_file" "host" {
+  type        = "tar.gz"
+  source_dir  = "${path.module}/../../host"
+  output_path = "${path.root}/.terraform/host-bundle.tar.gz"
+
+  excludes = [
+    "runtimes/*/tests/*",
+    "runtimes/*/fixtures/*",
+  ]
+}
+
+# The object key is the archive sha256, so a new bundle gets a new key without
+# rewriting user_data. The instance reads the active key from SSM at boot.
+resource "aws_s3_object" "host_bundle" {
+  bucket                 = var.artifacts_bucket
+  key                    = "host-bundle/${data.archive_file.host.output_sha256}.tar.gz"
+  source                 = data.archive_file.host.output_path
+  content_type           = "application/gzip"
+  server_side_encryption = "aws:kms"
+  kms_key_id             = var.kms_key_arn
+  tags                   = var.tags
+}
+
+resource "aws_ssm_parameter" "bundle_key" {
+  name  = "/agent-host/config/bundle_key"
+  type  = "String"
+  value = aws_s3_object.host_bundle.key
+  tags  = var.tags
+}

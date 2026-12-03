@@ -1,0 +1,90 @@
+data "aws_caller_identity" "current" {}
+
+data "aws_iam_policy_document" "instance_assume_role" {
+  statement {
+    actions = ["sts:AssumeRole"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["ec2.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "host" {
+  name               = "${var.name}-host"
+  assume_role_policy = data.aws_iam_policy_document.instance_assume_role.json
+  tags               = var.tags
+}
+
+# Session Manager and Run Command are the only access path to the host.
+resource "aws_iam_role_policy_attachment" "ssm_core" {
+  role       = aws_iam_role.host.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+data "aws_iam_policy_document" "host" {
+  statement {
+    sid       = "ReadAgentHostParameters"
+    actions   = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
+    resources = ["arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/agent-host/*"]
+  }
+
+  statement {
+    sid       = "DecryptAgentHostKeyViaSsmOrS3"
+    actions   = ["kms:Decrypt"]
+    resources = [var.kms_key_arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["ssm.${var.region}.amazonaws.com", "s3.${var.region}.amazonaws.com"]
+    }
+  }
+
+  statement {
+    sid       = "ReadHostBundle"
+    actions   = ["s3:GetObject"]
+    resources = ["arn:aws:s3:::${var.artifacts_bucket}/host-bundle/*"]
+  }
+
+  statement {
+    sid       = "PublishAgentHostMetrics"
+    actions   = ["cloudwatch:PutMetricData"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "cloudwatch:namespace"
+      values   = ["AgentHost"]
+    }
+  }
+
+  statement {
+    sid       = "PublishAgentHostAlerts"
+    actions   = ["sns:Publish"]
+    resources = [aws_sns_topic.alerts.arn]
+  }
+
+  dynamic "statement" {
+    for_each = var.enable_cloudwatch_logs ? [1] : []
+
+    content {
+      sid       = "WriteAgentHostLogs"
+      actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+      resources = ["arn:aws:logs:${var.region}:${data.aws_caller_identity.current.account_id}:log-group:/agent-host/*"]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "host" {
+  name   = "${var.name}-host"
+  role   = aws_iam_role.host.id
+  policy = data.aws_iam_policy_document.host.json
+}
+
+resource "aws_iam_instance_profile" "host" {
+  name = "${var.name}-host"
+  role = aws_iam_role.host.name
+  tags = var.tags
+}

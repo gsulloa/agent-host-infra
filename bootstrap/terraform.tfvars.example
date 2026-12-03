@@ -1,0 +1,10 @@
+region                       = "us-east-1"
+name                         = "agent-host"
+github_repo                  = "gsulloa/agent-host-infra"
+enable_github_oidc           = true
+create_github_oidc_provider  = true
+
+tags = {
+  Project   = "agent-host"
+  ManagedBy = "terraform"
+}

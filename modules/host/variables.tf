@@ -1,0 +1,173 @@
+variable "region" {
+  description = "AWS region."
+  type        = string
+}
+
+variable "name" {
+  description = "Base name for host resources."
+  type        = string
+}
+
+variable "arch" {
+  description = "Host CPU architecture. x86_64 maps to an amd64 AMI."
+  type        = string
+  default     = "arm64"
+
+  validation {
+    condition     = contains(["arm64", "x86_64"], var.arch)
+    error_message = "arch must be one of: arm64, x86_64."
+  }
+}
+
+variable "instance_type" {
+  description = "EC2 instance type."
+  type        = string
+  default     = "m7g.large"
+}
+
+variable "root_volume_gb" {
+  description = "Root EBS volume size in GiB."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.root_volume_gb > 0
+    error_message = "root_volume_gb must be greater than zero."
+  }
+}
+
+variable "data_volume_gb" {
+  description = "Persistent data EBS volume size in GiB."
+  type        = number
+  default     = 100
+
+  validation {
+    condition     = var.data_volume_gb > 0
+    error_message = "data_volume_gb must be greater than zero."
+  }
+}
+
+variable "idle_minutes" {
+  description = "Minutes without activity before shutdown."
+  type        = number
+  default     = 30
+}
+
+variable "boot_grace_minutes" {
+  description = "Minutes after boot that never trigger an idle shutdown."
+  type        = number
+  default     = 15
+}
+
+variable "warn_minutes" {
+  description = "Minutes before shutdown to send the warning."
+  type        = number
+  default     = 5
+}
+
+variable "max_uptime_hours" {
+  description = "Maximum uptime in hours; 0 disables the hard uptime limit."
+  type        = number
+  default     = 12
+}
+
+variable "node_version" {
+  description = "Node.js version installed on the host."
+  type        = string
+  default     = "22.16.0"
+}
+
+variable "agent_clis" {
+  description = "Agent CLIs installed on the host."
+  type        = list(string)
+  default     = ["claude-code", "codex", "gh"]
+}
+
+variable "ssh_public_key" {
+  description = "Optional SSH public key. Empty means SSM Session Manager only."
+  type        = string
+  default     = ""
+}
+
+variable "enable_remote_start" {
+  description = "Create the remote-start token parameter."
+  type        = bool
+  default     = true
+}
+
+variable "enable_cloudwatch_logs" {
+  description = "Create the CloudWatch log group and allow the instance role to write to it."
+  type        = bool
+  default     = false
+}
+
+variable "enable_cpu_idle_safety" {
+  description = "Enable the low-CPU safety alarm (off by default)."
+  type        = bool
+  default     = false
+}
+
+variable "alert_email" {
+  description = "Optional email subscribed to the alerts SNS topic and budgets."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+variable "monthly_budget_usd" {
+  description = "Monthly AWS budget limit in USD."
+  type        = number
+  default     = 40
+}
+
+variable "instance_hourly_usd" {
+  description = "Reference hourly price for status output."
+  type        = number
+  default     = 0.082
+}
+
+variable "tags" {
+  description = "Tags applied to every host resource."
+  type        = map(string)
+  default     = {}
+}
+
+variable "runtime" {
+  description = "Active runtime name."
+  type        = string
+}
+
+variable "runtime_version" {
+  description = "Active runtime version."
+  type        = string
+}
+
+variable "runtime_manifest" {
+  description = "Parsed runtime manifest.env map."
+  type        = map(string)
+}
+
+variable "kms_key_arn" {
+  description = "Shared agent-host CMK ARN."
+  type        = string
+}
+
+variable "artifacts_bucket" {
+  description = "S3 bucket that stores host bundles."
+  type        = string
+}
+
+variable "subnet_id" {
+  description = "Subnet where the host is launched."
+  type        = string
+}
+
+variable "availability_zone" {
+  description = "Availability zone for the data volume."
+  type        = string
+}
+
+variable "security_group_id" {
+  description = "Egress-only security group id."
+  type        = string
+}

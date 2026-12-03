@@ -1,0 +1,136 @@
+provider "aws" {
+  region = var.region
+
+  default_tags {
+    tags = local.common_tags
+  }
+}
+
+data "aws_caller_identity" "current" {}
+
+data "aws_kms_alias" "agent_host" {
+  name = "alias/${var.name}"
+}
+
+data "aws_s3_bucket" "artifacts" {
+  bucket = "${data.aws_caller_identity.current.account_id}-${var.name}-artifacts"
+}
+
+locals {
+  common_tags = merge(
+    {
+      Project   = var.name
+      ManagedBy = "terraform"
+    },
+    var.tags,
+  )
+
+  # Parse host/runtimes/<runtime>/manifest.env (KEY=value lines, optional
+  # quotes). The runtime name never appears in modules/ or the host core.
+  runtime_manifest_path = "${path.root}/../../host/runtimes/${var.agent_host_runtime}/manifest.env"
+  runtime_manifest_raw  = try(file(local.runtime_manifest_path), "")
+
+  runtime_manifest_lines = [
+    for line in split("\n", local.runtime_manifest_raw) :
+    trimspace(line)
+    if trimspace(line) != "" && !startswith(trimspace(line), "#")
+  ]
+
+  runtime_manifest = {
+    for line in local.runtime_manifest_lines :
+    regex("^([A-Za-z0-9_]+)=(.*)$", line)[0] => trim(regex("^([A-Za-z0-9_]+)=(.*)$", line)[1], "\"")
+    if can(regex("^([A-Za-z0-9_]+)=(.*)$", line))
+  }
+
+  runtime_name = lookup(local.runtime_manifest, "RUNTIME_NAME", var.agent_host_runtime)
+
+  runtime_version = coalesce(
+    var.agent_host_runtime_version,
+    lookup(local.runtime_manifest, "RUNTIME_DEFAULT_VERSION", "0.0.0"),
+  )
+
+  runtime_archs = compact(split(" ", replace(lookup(local.runtime_manifest, "RUNTIME_ARCHS", ""), ",", " ")))
+
+  runtime_local_ports = compact(split(",", replace(lookup(local.runtime_manifest, "RUNTIME_LOCAL_PORTS", ""), " ", ",")))
+
+  runtime_extra_egress = compact(split(",", replace(lookup(local.runtime_manifest, "RUNTIME_EXTRA_EGRESS", ""), " ", ",")))
+}
+
+check "runtime_arch_supported" {
+  assert {
+    condition     = length(local.runtime_archs) == 0 || contains(local.runtime_archs, var.arch)
+    error_message = "The selected runtime does not list this arch in RUNTIME_ARCHS."
+  }
+}
+
+check "runtime_local_ports_valid" {
+  assert {
+    condition = alltrue([
+      for port in local.runtime_local_ports :
+      can(regex("^[0-9]{1,5}$", port)) &&
+      try(tonumber(port), 0) > 0 &&
+      try(tonumber(port), 0) < 65536
+    ])
+    error_message = "RUNTIME_LOCAL_PORTS must contain TCP ports between 1 and 65535."
+  }
+}
+
+check "runtime_extra_egress_valid" {
+  assert {
+    condition = alltrue([
+      for rule in local.runtime_extra_egress :
+      can(regex("^(tcp|udp):[0-9]{1,5}$", rule))
+    ])
+    error_message = "RUNTIME_EXTRA_EGRESS must contain values like tcp:11434 or udp:41641."
+  }
+}
+
+check "tailscale_not_implemented" {
+  assert {
+    condition     = !var.enable_tailscale
+    error_message = "Tailscale is documented but not implemented in this issue; leave enable_tailscale = false."
+  }
+}
+
+module "network" {
+  source = "../../modules/network"
+
+  name                 = var.name
+  vpc_cidr             = var.vpc_cidr
+  subnet_cidr          = var.subnet_cidr
+  runtime_extra_egress = local.runtime_extra_egress
+  tags                 = local.common_tags
+}
+
+module "host" {
+  source = "../../modules/host"
+
+  region                   = var.region
+  name                     = var.name
+  arch                     = var.arch
+  instance_type            = var.instance_type
+  root_volume_gb           = var.root_volume_gb
+  data_volume_gb           = var.data_volume_gb
+  idle_minutes             = var.idle_minutes
+  boot_grace_minutes       = var.boot_grace_minutes
+  warn_minutes             = var.warn_minutes
+  max_uptime_hours         = var.max_uptime_hours
+  node_version             = var.node_version
+  agent_clis               = var.agent_clis
+  ssh_public_key           = var.ssh_public_key
+  enable_remote_start      = var.enable_remote_start
+  enable_cloudwatch_logs   = var.enable_cloudwatch_logs
+  enable_cpu_idle_safety   = var.enable_cpu_idle_safety
+  alert_email              = var.alert_email
+  monthly_budget_usd       = var.monthly_budget_usd
+  instance_hourly_usd      = var.instance_hourly_usd
+  tags                     = local.common_tags
+  runtime                  = local.runtime_name
+  runtime_version          = local.runtime_version
+  runtime_manifest         = local.runtime_manifest
+  kms_key_arn              = data.aws_kms_alias.agent_host.target_key_arn
+  artifacts_bucket         = data.aws_s3_bucket.artifacts.bucket
+  subnet_id                = module.network.subnet_id
+  availability_zone        = module.network.availability_zone
+  security_group_id        = module.network.security_group_id
+}
