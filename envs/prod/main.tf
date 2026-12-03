@@ -134,3 +134,16 @@ module "host" {
   availability_zone        = module.network.availability_zone
   security_group_id        = module.network.security_group_id
 }
+
+module "remote_start" {
+  source = "../../modules/remote_start"
+  count  = var.enable_remote_start ? 1 : 0
+
+  name             = var.name
+  region           = var.region
+  instance_id      = module.host.instance_id
+  instance_arn     = module.host.instance_arn
+  token_param_name = module.host.remote_start_token_param
+  kms_key_arn      = data.aws_kms_alias.agent_host.target_key_arn
+  tags             = local.common_tags
+}

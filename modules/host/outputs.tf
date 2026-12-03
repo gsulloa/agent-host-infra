@@ -3,6 +3,11 @@ output "instance_id" {
   value       = aws_instance.host.id
 }
 
+output "instance_arn" {
+  description = "EC2 instance ARN."
+  value       = aws_instance.host.arn
+}
+
 output "instance_az" {
   description = "Availability zone of the host."
   value       = aws_instance.host.availability_zone

@@ -42,3 +42,19 @@ output "estimated_hourly_usd" {
   description = "Reference hourly price used for status output."
   value       = module.host.estimated_hourly_usd
 }
+
+output "runtime_local_ports" {
+  description = "Local ports exposed by the runtime adapter."
+  value       = module.host.runtime_local_ports
+}
+
+output "remote_start_url" {
+  description = "Lambda Function URL for remote start, or null when disabled."
+  value       = try(module.remote_start[0].function_url, null)
+  sensitive   = true
+}
+
+output "remote_start_token_param" {
+  description = "SSM parameter that holds the remote-start token."
+  value       = module.host.remote_start_token_param
+}

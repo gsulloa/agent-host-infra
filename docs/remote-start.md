@@ -1,0 +1,63 @@
+# Remote start
+
+Goal: wake the host from a phone in one action. The host still auto-stops when
+idle; this only covers start.
+
+## Option C (implemented): Lambda Function URL + bearer token
+
+1. Terraform creates the `agent-host-start` Lambda, its Function URL and the
+   SecureString `/agent-host/remote-start/token` (placeholder `REPLACE_ME`).
+2. A human sets the real token:
+
+   ```sh
+   aws ssm put-parameter --name /agent-host/remote-start/token \
+     --type SecureString --value "$(openssl rand -hex 32)" --overwrite
+   ```
+
+3. Read the URL (it is a sensitive Terraform output):
+
+   ```sh
+   terraform -chdir=envs/prod output -raw remote_start_url
+   ```
+
+4. Create an iOS Shortcut with a single **Get Contents of URL** action:
+   - URL: the Function URL.
+   - Method: `POST`.
+   - Headers: `Authorization: Bearer <token>`.
+   - No body.
+5. Run the shortcut. `POST` starts the instance and returns
+   `{"status":"ok","instance_id":"i-...","state":"pending"}`. A second call is
+   idempotent.
+
+`GET` returns the current state, useful for a status shortcut.
+
+## Security
+
+- The Function URL is `AuthType=NONE`; the bearer token is the authentication.
+- Invalid or missing tokens get `401` before any EC2 call.
+- The role can only start/describe the one instance and read/decrypt the token.
+- `reserved_concurrent_executions = 1`.
+- There is no stop or terminate permission; use the CLI or the idle watcher.
+
+## Rotation
+
+Write a new value with `put-parameter --overwrite`. The next Lambda container
+reads the new token; existing containers may cache the old one until they are
+recycled. Callers using the old token get `401` immediately after the cache
+expires. Update the Shortcut at the same time.
+
+## Option B (documented, not implemented): workflow_dispatch
+
+A GitHub Actions workflow could call `aws ec2 start-instances` with OIDC. It is
+not included in this issue: it needs a workflow, a repository environment and
+its own OIDC role. Prefer the Lambda for phone use; use `make up` from a
+workstation otherwise.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| `401` | Header is exactly `Authorization: Bearer <token>`; token was rotated |
+| `405` | Shortcut method is `POST` or `GET` |
+| `502` | Instance id, region and `ec2:StartInstances` permission |
+| `500` | `INSTANCE_ID` / `TOKEN_PARAM_NAME` environment variables |
