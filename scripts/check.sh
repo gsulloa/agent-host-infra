@@ -79,7 +79,13 @@ if [[ ${#shell_files[@]} -gt 0 ]]; then
 fi
 if [[ -d tests ]]; then
 	applicable=1
-	if available bats; then bats -r tests; fi
+	if available bats; then
+		bats -r tests
+		for dir in host/runtimes/*/tests; do
+			[[ -d "$dir" ]] || continue
+			bats -r "$dir"
+		done
+	fi
 fi
 if [[ -f .codex/config.toml ]]; then
 	applicable=1

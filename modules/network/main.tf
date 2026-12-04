@@ -1,5 +1,13 @@
+data "aws_region" "current" {}
+
 data "aws_availability_zones" "available" {
   state = "available"
+
+  # Pin <region>a so the zone set cannot drift when the account gains AZs.
+  filter {
+    name   = "zone-name"
+    values = ["${data.aws_region.current.name}a"]
+  }
 }
 
 locals {
@@ -38,6 +46,7 @@ locals {
   egress_rules = concat(local.base_egress, local.extra_egress)
 }
 
+#trivy:ignore:AVD-AWS-0178:VPC Flow Logs are out of scope; access is SSM-only with CloudTrail
 resource "aws_vpc" "this" {
   cidr_block           = var.vpc_cidr
   enable_dns_support   = true
@@ -57,9 +66,11 @@ resource "aws_internet_gateway" "this" {
 }
 
 resource "aws_subnet" "public" {
-  vpc_id                  = aws_vpc.this.id
-  cidr_block              = var.subnet_cidr
-  availability_zone       = local.availability_zone
+  vpc_id            = aws_vpc.this.id
+  cidr_block        = var.subnet_cidr
+  availability_zone = local.availability_zone
+  #checkov:skip=CKV_AWS_130:Public IP is required for egress without a NAT gateway
+  #trivy:ignore:AVD-AWS-0164:Public IP is required for egress without a NAT gateway
   map_public_ip_on_launch = true
 
   tags = merge(var.tags, {
@@ -100,6 +111,7 @@ resource "aws_security_group" "host" {
       protocol    = egress.value.protocol
       from_port   = egress.value.from_port
       to_port     = egress.value.to_port
+      #trivy:ignore:AVD-AWS-0104:Egress is required without a NAT gateway; there are no inbound rules
       cidr_blocks = ["0.0.0.0/0"]
     }
   }

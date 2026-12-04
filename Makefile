@@ -13,6 +13,9 @@ fmt:
 	@bash scripts/check.sh --fmt
 runtime-check:
 	@bats tests/contract
+	@for dir in host/runtimes/*/tests; do \
+		if [ -d "$$dir" ]; then bats -r "$$dir"; fi; \
+	done
 
 # Host lifecycle commands delegate to the local CLI. Pass extra arguments with
 # ARGS, e.g. `make hold ARGS=2h`, `make pin ARGS=on`, `make down ARGS=--force`.

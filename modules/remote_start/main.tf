@@ -54,6 +54,18 @@ data "aws_iam_policy_document" "lambda" {
   }
 
   statement {
+    sid       = "DecryptEnvironment"
+    actions   = ["kms:Decrypt"]
+    resources = [var.kms_key_arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["lambda.${var.region}.amazonaws.com"]
+    }
+  }
+
+  statement {
     sid       = "Logs"
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
     resources = ["${aws_cloudwatch_log_group.lambda.arn}:*"]
@@ -61,8 +73,10 @@ data "aws_iam_policy_document" "lambda" {
 }
 
 resource "aws_cloudwatch_log_group" "lambda" {
+  #checkov:skip=CKV_AWS_338:14-day retention is an intentional cost control
   name              = "/aws/lambda/${var.name}-start"
   retention_in_days = 14
+  kms_key_id        = "alias/aws/logs"
   tags              = var.tags
 }
 
@@ -78,7 +92,13 @@ resource "aws_iam_role_policy" "lambda" {
   policy = data.aws_iam_policy_document.lambda.json
 }
 
+#trivy:ignore:AVD-AWS-0066:X-Ray tracing is an intentional cost control
 resource "aws_lambda_function" "start" {
+  #checkov:skip=CKV_AWS_50:X-Ray tracing is an intentional cost control
+  #checkov:skip=CKV_AWS_116:Synchronous idempotent invocation; a DLQ does not apply
+  #checkov:skip=CKV_AWS_117:The function does not need a VPC; that would require NAT or endpoints
+  #checkov:skip=CKV_AWS_272:Code signing does not apply to this internal function
+  #checkov:skip=CKV_AWS_301:Public Function URL is by design; the handler enforces the bearer token
   function_name                  = "${var.name}-start"
   role                           = aws_iam_role.lambda.arn
   runtime                        = "python3.12"
@@ -87,6 +107,7 @@ resource "aws_lambda_function" "start" {
   memory_size                    = 128
   timeout                        = 10
   reserved_concurrent_executions = 1
+  kms_key_arn                    = var.kms_key_arn
   filename                       = data.archive_file.lambda.output_path
   source_code_hash               = data.archive_file.lambda.output_base64sha256
   tags                           = var.tags
@@ -105,12 +126,14 @@ resource "aws_lambda_function" "start" {
 }
 
 resource "aws_lambda_function_url" "start" {
+  #checkov:skip=CKV_AWS_258:AuthType NONE is by design; the handler enforces the bearer token
   function_name      = aws_lambda_function.start.function_name
   authorization_type = "NONE"
   invoke_mode        = "BUFFERED"
 }
 
 resource "aws_lambda_permission" "url" {
+  #checkov:skip=CKV_AWS_301:Public Function URL is by design; the handler enforces the bearer token
   statement_id           = "AllowFunctionUrl"
   action                 = "lambda:InvokeFunctionUrl"
   function_name          = aws_lambda_function.start.function_name

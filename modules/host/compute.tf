@@ -15,6 +15,8 @@ resource "aws_key_pair" "host" {
 }
 
 resource "aws_instance" "host" {
+  #checkov:skip=CKV_AWS_88:Public IP is required for egress without a NAT gateway
+  #checkov:skip=CKV_AWS_126:Detailed monitoring is an intentional cost control
   ami                                  = data.aws_ssm_parameter.ubuntu.value
   instance_type                        = var.instance_type
   subnet_id                            = var.subnet_id

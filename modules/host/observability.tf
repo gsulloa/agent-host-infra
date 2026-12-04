@@ -1,6 +1,8 @@
+#trivy:ignore:AVD-AWS-0136:AWS-managed SNS key avoids coupling the CMK policy to SNS
 resource "aws_sns_topic" "alerts" {
-  name = "${var.name}-alerts"
-  tags = var.tags
+  name              = "${var.name}-alerts"
+  kms_master_key_id = "alias/aws/sns"
+  tags              = var.tags
 }
 
 resource "aws_sns_topic_subscription" "email" {
@@ -13,7 +15,7 @@ resource "aws_sns_topic_subscription" "email" {
 data "aws_iam_policy_document" "sns_events" {
   statement {
     sid       = "AllowAccountOwner"
-    actions   = ["sns:*"]
+    actions   = ["sns:Publish", "sns:Subscribe", "sns:GetTopicAttributes"]
     resources = [aws_sns_topic.alerts.arn]
 
     principals {
@@ -137,10 +139,12 @@ resource "aws_cloudwatch_event_target" "state_change" {
 }
 
 resource "aws_cloudwatch_log_group" "host" {
+  #checkov:skip=CKV_AWS_338:14-day retention is an intentional cost control
   count = var.enable_cloudwatch_logs ? 1 : 0
 
   name              = "/agent-host/${var.name}"
   retention_in_days = 14
+  kms_key_id        = "alias/aws/logs"
   tags              = var.tags
 }
 

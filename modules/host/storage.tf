@@ -17,6 +17,8 @@ resource "aws_iam_role" "dlm" {
 
 data "aws_iam_policy_document" "dlm" {
   statement {
+    #checkov:skip=CKV_AWS_111:DLM snapshot lifecycle actions require wildcard resources
+    #checkov:skip=CKV_AWS_356:DLM snapshot lifecycle actions require wildcard resources
     sid = "ManageVolumeSnapshots"
     actions = [
       "ec2:CreateSnapshot",

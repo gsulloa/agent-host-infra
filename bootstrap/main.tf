@@ -57,6 +57,7 @@ resource "aws_kms_alias" "agent_host" {
 # Terraform state bucket.
 # ---------------------------------------------------------------------------
 
+#trivy:ignore:AVD-AWS-0089:Versioning, SSE-KMS and public access block are enabled; access logs are out of scope
 resource "aws_s3_bucket" "state" {
   bucket = local.state_bucket
 
@@ -123,6 +124,7 @@ resource "aws_s3_bucket_policy" "state" {
 # Artifacts bucket (host bundles).
 # ---------------------------------------------------------------------------
 
+#trivy:ignore:AVD-AWS-0089:Versioning, SSE-KMS and public access block are enabled; access logs are out of scope
 resource "aws_s3_bucket" "artifacts" {
   bucket = local.artifacts_bucket
 

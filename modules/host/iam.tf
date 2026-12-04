@@ -49,6 +49,7 @@ data "aws_iam_policy_document" "host" {
   }
 
   statement {
+    #checkov:skip=CKV_AWS_356:PutMetricData does not support resource-level permissions
     sid       = "PublishAgentHostMetrics"
     actions   = ["cloudwatch:PutMetricData"]
     resources = ["*"]
