@@ -154,7 +154,7 @@ uptime_seconds=$((now - boot_time))
 idle_seconds=$((now - last_activity))
 
 decision=keep
-reason=grace
+reason=keep
 if [[ "$pinned" == 1 ]]; then
 	reason=pinned
 elif [[ "$MAX_UPTIME_HOURS" -gt 0 && "$uptime_seconds" -ge $((MAX_UPTIME_HOURS * 3600)) ]]; then
