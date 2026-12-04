@@ -62,6 +62,8 @@ setup() {
 	grep -q 'http_tokens *= *"required"' modules/host/compute.tf
 	grep -q 'instance_initiated_shutdown_behavior *= *"stop"' modules/host/compute.tf
 	grep -q 'disable_api_termination *= *true' modules/host/compute.tf
+	grep -q 'encrypted *= *true' modules/host/compute.tf
+	grep -q 'prevent_destroy *= *true' modules/host/compute.tf
 	grep -q 'encrypted *= *true' modules/host/storage.tf
 	grep -q 'prevent_destroy *= *true' modules/host/storage.tf
 }

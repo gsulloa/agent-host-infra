@@ -51,7 +51,7 @@ teardown() {
 @test "uninstall preserves persistent runtime state" {
 	for dir in "$RUNTIMES"/*; do
 		[[ -d "$dir" ]] || continue
-		! grep -q 'rm -rf' "$dir/uninstall.sh"
+		! grep -qE 'rm +([^ ]+ +)*-[A-Za-z]*[rR]' "$dir/uninstall.sh"
 	done
 }
 

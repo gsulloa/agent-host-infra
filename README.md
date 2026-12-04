@@ -79,7 +79,7 @@ añadir uno está en [docs/runtimes.md](docs/runtimes.md).
 
 ## Operación
 
-- Apagado por inactividad: 30 min sin sesión y runtime inactivo; tope de 12 h.
+- Apagado por inactividad: 30 min con el runtime inactivo; tope de 12 h.
   `make hold ARGS=2h` o `make pin ARGS=on` para excepciones.
 - Datos en `/home/agent` (EBS `gp3`), snapshot diario DLM con retención 7 días.
 - Sin SSH público (puerto 22 cerrado), sin NAT, sin EIP ni endpoints. SSM es el

@@ -180,7 +180,8 @@ cmd_status() {
 			--query 'Reservations[0].Instances[0].LaunchTime' --output text)
 		printf 'launched: %s\n' "$launched"
 		uptime_seconds=$(jq -nr --arg t "$launched" \
-			'(now - ($t | fromdateiso8601)) | floor' 2>/dev/null || true)
+			'($t | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) as $start
+			 | (now - $start) | floor' 2>/dev/null || true)
 		if [[ "$uptime_seconds" =~ ^[0-9]+$ ]]; then
 			printf 'uptime:   %dh %dm\n' \
 				$((uptime_seconds / 3600)) $(((uptime_seconds % 3600) / 60))
@@ -251,7 +252,7 @@ cmd_hold() {
 	local seconds until
 	seconds=$(parse_duration "$1")
 	until=$(($(date +%s) + seconds))
-	ssm_run 30 "sudo mkdir -p /var/lib/agent-host && printf '%s\n' ${until} | sudo tee /var/lib/agent-host/hold-until.tmp >/dev/null && sudo mv /var/lib/agent-host/hold-until.tmp /var/lib/agent-host/hold-until" >/dev/null ||
+	ssm_run 30 "sudo mkdir -p /var/lib/agent-host && printf '%s\n' ${until} | sudo tee /var/lib/agent-host/hold-until.tmp.$$ >/dev/null && sudo mv /var/lib/agent-host/hold-until.tmp.$$ /var/lib/agent-host/hold-until" >/dev/null ||
 		die 'could not write the hold file'
 	log "idle shutdown held until epoch ${until}"
 }

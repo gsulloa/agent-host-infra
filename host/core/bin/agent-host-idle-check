@@ -3,7 +3,7 @@
 #
 # Decision signals:
 #   - runtime adapter activity (active:true keeps the host alive)
-#   - core shell sessions (an interactive session counts as activity)
+#   - core shell sessions (reported for diagnostics, but they do not count)
 #   - hold-until file (user requested a temporary stay of idle shutdown)
 #   - IdleShutdown=disabled instance tag (pin)
 #   - max uptime (applies even with activity, unless pinned)

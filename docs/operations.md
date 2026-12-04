@@ -20,8 +20,7 @@ attempts of 5 s. A stopped instance still bills EBS and snapshots.
 
 The `agent-host-idle.timer` runs the watcher every 60 s. It shuts down when:
 
-- no shell session and the runtime adapter says inactive for `idle_minutes`
-  (30 by default), or
+- the runtime adapter says inactive for `idle_minutes` (30 by default), or
 - uptime exceeds `max_uptime_hours` (12), even if active.
 
 Exceptions: the first `boot_grace_minutes` (15), an `IdleShutdown=disabled`
