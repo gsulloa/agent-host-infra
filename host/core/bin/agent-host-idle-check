@@ -1,0 +1,241 @@
+#!/usr/bin/env bash
+# Idle watcher: one tick per systemd timer activation.
+#
+# Decision signals:
+#   - runtime adapter activity (active:true keeps the host alive)
+#   - core shell sessions (reported for diagnostics, but they do not count)
+#   - hold-until file (user requested a temporary stay of idle shutdown)
+#   - IdleShutdown=disabled instance tag (pin)
+#   - max uptime (applies even with activity, unless pinned)
+#
+# The runtime adapter is untrusted input: time out after 15s, require valid
+# JSON and treat every failure as "unknown" (inactive). Never keep the host
+# alive because the adapter is broken.
+
+set -euo pipefail
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck disable=SC1091
+# shellcheck source=../lib/common.sh
+source "${script_dir}/../lib/common.sh"
+
+AGENT_HOST_ETC=${AGENT_HOST_ETC:-/etc/agent-host}
+AGENT_HOST_STATE_DIR=${AGENT_HOST_STATE_DIR:-/var/lib/agent-host}
+AGENT_HOST_RUNTIME_DIR=${AGENT_HOST_RUNTIME_DIR:-/opt/agent-host}
+AGENT_HOST_LOCK_FILE=${AGENT_HOST_LOCK_FILE:-/run/agent-host/idle.lock}
+AGENT_HOST_NOW=${AGENT_HOST_NOW:-}
+AGENT_HOST_BOOT_TIME=${AGENT_HOST_BOOT_TIME:-}
+AGENT_HOST_DRY_RUN=${AGENT_HOST_DRY_RUN:-0}
+AGENT_HOST_METRICS=${AGENT_HOST_METRICS:-on}
+AGENT_HOST_RUN_AS=${AGENT_HOST_RUN_AS:-}
+AGENT_HOST_SHELL_SESSIONS=${AGENT_HOST_SHELL_SESSIONS:-}
+
+IDLE_LIMIT_MIN=30
+BOOT_GRACE_MIN=15
+WARN_MIN=5
+MAX_UPTIME_HOURS=12
+SNS_TOPIC_ARN=${SNS_TOPIC_ARN:-}
+METRICS_ENABLED=1
+if [[ -f "${AGENT_HOST_ETC}/idle.conf" ]]; then
+	# shellcheck disable=SC1091
+	source "${AGENT_HOST_ETC}/idle.conf"
+fi
+
+dry_run=0
+if [[ "$AGENT_HOST_DRY_RUN" == 1 || "$AGENT_HOST_DRY_RUN" == true ]]; then
+	dry_run=1
+fi
+
+mkdir -p "$AGENT_HOST_STATE_DIR" "$AGENT_HOST_RUN_DIR"
+mkdir -p "$(dirname "$AGENT_HOST_LOCK_FILE")"
+
+# Prefer flock; fall back to a lock directory on systems without util-linux so
+# the watcher also runs in the local test sandbox.
+if command -v flock >/dev/null 2>&1; then
+	exec 9>"$AGENT_HOST_LOCK_FILE"
+	if ! flock -n 9; then
+		log info 'idle check already running'
+		exit 0
+	fi
+else
+	lock_dir="${AGENT_HOST_LOCK_FILE}.d"
+	if ! mkdir "$lock_dir" 2>/dev/null; then
+		log info 'idle check already running'
+		exit 0
+	fi
+	# shellcheck disable=SC2064
+	trap "rmdir '$lock_dir' 2>/dev/null || true" EXIT
+fi
+
+now=$(agent_host_now)
+if [[ -z "$AGENT_HOST_BOOT_TIME" ]]; then
+	if AGENT_HOST_BOOT_TIME=$(date -d "$(uptime -s 2>/dev/null)" +%s 2>/dev/null); then
+		:
+	elif AGENT_HOST_BOOT_TIME=$(stat -c %Y /proc/1 2>/dev/null); then
+		:
+	else
+		AGENT_HOST_BOOT_TIME=$now
+	fi
+fi
+boot_time=$AGENT_HOST_BOOT_TIME
+
+state_file="${AGENT_HOST_STATE_DIR}/state.json"
+last_activity=$boot_time
+failures=0
+last_restart=0
+if [[ -f "$state_file" ]] && command -v jq >/dev/null 2>&1; then
+	last_activity=$(jq -r '.last_activity // empty' "$state_file" 2>/dev/null || true)
+	failures=$(jq -r '.failures // 0' "$state_file" 2>/dev/null || true)
+	last_restart=$(jq -r '.last_restart // 0' "$state_file" 2>/dev/null || true)
+fi
+[[ -n "$last_activity" ]] || last_activity=$boot_time
+[[ -n "$failures" ]] || failures=0
+[[ -n "$last_restart" ]] || last_restart=0
+
+runtime_name=unknown
+runtime_json=''
+adapter="${AGENT_HOST_RUNTIME_DIR}/runtime/activity.sh"
+if [[ -f "${AGENT_HOST_RUNTIME_DIR}/runtime/manifest.env" ]]; then
+	runtime_name=$(manifest_get "${AGENT_HOST_RUNTIME_DIR}/runtime/manifest.env" RUNTIME_NAME)
+	[[ -n "$runtime_name" ]] || runtime_name=unknown
+fi
+
+if [[ -x "$adapter" ]]; then
+	if runtime_json=$(run_with_timeout 15 "$adapter" 2>/dev/null); then
+		if command -v jq >/dev/null 2>&1 && ! jq -e . >/dev/null 2>&1 <<<"$runtime_json"; then
+			runtime_json=''
+		fi
+	elif [[ -n "$runtime_json" ]] && ! command -v jq >/dev/null 2>&1; then
+		runtime_json=''
+	else
+		runtime_json=''
+	fi
+fi
+
+runtime_status=unknown
+runtime_active=0
+runtime_signals='{}'
+runtime_reasons='[]'
+if [[ -n "$runtime_json" ]] && command -v jq >/dev/null 2>&1; then
+	runtime_status=$(jq -r '.status // "unknown"' <<<"$runtime_json" 2>/dev/null || printf 'unknown')
+	runtime_active=$(jq -r 'if .active == true then 1 else 0 end' <<<"$runtime_json" 2>/dev/null || printf '0')
+	runtime_signals=$(jq -c '.signals // {}' <<<"$runtime_json" 2>/dev/null || printf '{}')
+	runtime_reasons=$(jq -c '.reasons // []' <<<"$runtime_json" 2>/dev/null || printf '[]')
+fi
+
+shell_active=0
+if shell_sessions_active; then
+	shell_active=1
+fi
+core_signals=$(printf '{"shell_sessions_active":%s,"runtime_status":"%s"}' "$shell_active" "$runtime_status")
+
+# Only a running agent keeps the host alive (plan decision 6). Interactive
+# shells are reported in core_signals for diagnostics but do not reset idle.
+if [[ "$runtime_active" == 1 ]]; then
+	last_activity=$now
+	# A new activity episode should warn again when it next approaches T-5.
+	rm -f "${AGENT_HOST_STATE_DIR}/notified-idle-${boot_time}-"* 2>/dev/null || true
+fi
+
+pinned=0
+idle_tag=$(imds_tag IdleShutdown 2>/dev/null || true)
+if [[ "$idle_tag" == disabled ]]; then
+	pinned=1
+fi
+
+hold_until=0
+hold_file="${AGENT_HOST_STATE_DIR}/hold-until"
+if [[ -f "$hold_file" ]]; then
+	hold_until=$(cat "$hold_file" 2>/dev/null || printf '0')
+fi
+[[ "$hold_until" =~ ^[0-9]+$ ]] || hold_until=0
+hold_active=0
+if [[ "$hold_until" -gt "$now" ]]; then
+	hold_active=1
+fi
+
+uptime_seconds=$((now - boot_time))
+idle_seconds=$((now - last_activity))
+
+decision=keep
+reason=keep
+if [[ "$pinned" == 1 ]]; then
+	reason=pinned
+elif [[ "$MAX_UPTIME_HOURS" -gt 0 && "$uptime_seconds" -ge $((MAX_UPTIME_HOURS * 3600)) ]]; then
+	decision=shutdown
+	reason=max_uptime
+elif [[ "$uptime_seconds" -lt $((BOOT_GRACE_MIN * 60)) ]]; then
+	reason=boot_grace
+elif [[ "$hold_active" == 1 ]]; then
+	reason=hold
+elif [[ "$runtime_active" == 1 ]]; then
+	reason=active
+elif [[ "$idle_seconds" -ge $((IDLE_LIMIT_MIN * 60)) ]]; then
+	decision=shutdown
+	reason=idle
+fi
+
+warn_seconds=$(((IDLE_LIMIT_MIN - WARN_MIN) * 60))
+if [[ "$decision" == keep && "$pinned" == 0 && "$hold_active" == 0 &&
+	"$runtime_active" == 0 &&
+	"$idle_seconds" -ge "$warn_seconds" && "$idle_seconds" -lt $((IDLE_LIMIT_MIN * 60)) ]]; then
+	notify_once "idle-${boot_time}-${warn_seconds}" \
+		"Agent host will shut down in ${WARN_MIN} minutes. Run 'agent-host hold 1h' to keep it up."
+fi
+
+if [[ "$runtime_status" == unknown ]]; then
+	failures=$((failures + 1))
+else
+	failures=0
+fi
+if [[ "$failures" -ge 3 && $((now - last_restart)) -ge 3600 ]]; then
+	if [[ "$dry_run" == 1 ]]; then
+		log info 'dry-run: would restart agent-host-runtime after repeated adapter failures'
+	else
+		systemctl restart agent-host-runtime 2>/dev/null || log warn 'could not restart agent-host-runtime'
+	fi
+	last_restart=$now
+	failures=0
+fi
+
+if [[ "$decision" == shutdown ]]; then
+	if [[ "$dry_run" == 1 ]]; then
+		log info "dry-run: would stop the runtime and power off (${reason})"
+	else
+		if [[ -x "${AGENT_HOST_RUNTIME_DIR}/runtime/pre-stop.sh" ]]; then
+			run_with_timeout 60 "${AGENT_HOST_RUNTIME_DIR}/runtime/pre-stop.sh" || true
+		fi
+		systemctl stop agent-host-runtime 2>/dev/null || true
+		sync
+		systemctl poweroff 2>/dev/null || log warn 'could not power off'
+	fi
+fi
+
+if command -v jq >/dev/null 2>&1; then
+	state=$(jq -cn \
+		--arg runtime "$runtime_name" \
+		--argjson idle_seconds "$idle_seconds" \
+		--argjson core_signals "$core_signals" \
+		--argjson runtime_signals "$runtime_signals" \
+		--argjson runtime_reasons "$runtime_reasons" \
+		--argjson hold_until "$hold_until" \
+		--argjson pinned "$pinned" \
+		--arg decision "$decision" \
+		--arg reason "$reason" \
+		--argjson last_activity "$last_activity" \
+		--argjson failures "$failures" \
+		--argjson last_restart "$last_restart" \
+		--argjson uptime_seconds "$uptime_seconds" \
+		'{runtime:$runtime,idle_seconds:$idle_seconds,core_signals:$core_signals,runtime_signals:$runtime_signals,runtime_reasons:$runtime_reasons,hold_until:$hold_until,pinned:($pinned==1),decision:$decision,reason:$reason,last_activity:$last_activity,failures:$failures,last_restart:$last_restart,uptime_seconds:$uptime_seconds,updated_at:(now|floor)}')
+else
+	state=$(printf '{"runtime":"%s","idle_seconds":%s,"core_signals":{},"runtime_signals":{},"hold_until":%s,"pinned":%s,"decision":"%s","reason":"%s","last_activity":%s,"failures":%s,"last_restart":%s,"uptime_seconds":%s}' \
+		"$runtime_name" "$idle_seconds" "$hold_until" "$pinned" "$decision" "$reason" \
+		"$last_activity" "$failures" "$last_restart" "$uptime_seconds")
+fi
+write_state "$state_file" "$state"
+
+if [[ "$METRICS_ENABLED" == 1 ]]; then
+	publish_metrics "[{\"MetricName\":\"Heartbeat\",\"Value\":1,\"Unit\":\"Count\"},{\"MetricName\":\"RuntimeActive\",\"Value\":${runtime_active},\"Unit\":\"Count\"},{\"MetricName\":\"IdleSeconds\",\"Value\":${idle_seconds},\"Unit\":\"Seconds\"}]"
+fi
+
+exit 0

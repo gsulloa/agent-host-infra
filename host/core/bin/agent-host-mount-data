@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Mount the persistent data volume on /home/agent.
+#
+# Resolution order:
+#   1. filesystem label agent-host-data
+#   2. the only non-root disk without a filesystem whose size is close to
+#      AGENT_HOST_DATA_VOLUME_GB (from host.env)
+#   3. fail with an actionable message if the choice is ambiguous
+#
+# The root device is never formatted.
+
+set -euo pipefail
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck disable=SC1091
+# shellcheck source=../lib/common.sh
+source "${script_dir}/../lib/common.sh"
+
+AGENT_HOST_ETC=${AGENT_HOST_ETC:-/etc/agent-host}
+AGENT_HOST_DATA_VOLUME_GB=${AGENT_HOST_DATA_VOLUME_GB:-}
+AGENT_HOST_DRY_RUN=${AGENT_HOST_DRY_RUN:-0}
+
+dry_run=0
+if [[ "$AGENT_HOST_DRY_RUN" == 1 || "$AGENT_HOST_DRY_RUN" == true ]]; then
+	dry_run=1
+fi
+
+if [[ -z "$AGENT_HOST_DATA_VOLUME_GB" && -f "${AGENT_HOST_ETC}/host.env" ]]; then
+	AGENT_HOST_DATA_VOLUME_GB=$(read_kv "${AGENT_HOST_ETC}/host.env" DATA_VOLUME_GB)
+fi
+[[ -n "$AGENT_HOST_DATA_VOLUME_GB" ]] || AGENT_HOST_DATA_VOLUME_GB=100
+
+mountpoint=/home/agent
+state_file="${AGENT_HOST_ETC}/data-volume.env"
+
+if mountpoint -q "$mountpoint"; then
+	if [[ -n "$AGENT_HOST_RUN_AS" ]] && id -u "$AGENT_HOST_RUN_AS" >/dev/null 2>&1; then
+		chown "$AGENT_HOST_RUN_AS:$AGENT_HOST_RUN_AS" "$mountpoint"
+	fi
+	log info "${mountpoint} is already mounted"
+	exit 0
+fi
+
+device=''
+if command -v blkid >/dev/null 2>&1; then
+	device=$(blkid -L agent-host-data 2>/dev/null || true)
+fi
+
+if [[ -z "$device" ]]; then
+	root_source=$(findmnt -n -o SOURCE / 2>/dev/null || true)
+	root_disk=''
+	if [[ -n "$root_source" ]]; then
+		root_disk=$(lsblk -no PKNAME "$root_source" 2>/dev/null | head -n1 || true)
+	fi
+	[[ -n "$root_disk" ]] || root_disk=$(basename "$root_source")
+
+	candidates=()
+	while read -r name size type; do
+		[[ "$type" == disk ]] || continue
+		[[ "$(basename "$name")" == "$root_disk" ]] && continue
+		# Skip disks that already contain a filesystem; those need a human.
+		[[ -n "$(blkid -p -o value -s TYPE "$name" 2>/dev/null || true)" ]] && continue
+		size_gb=$((size / 1024 / 1024 / 1024))
+		delta=$((size_gb - AGENT_HOST_DATA_VOLUME_GB))
+		if [[ "$delta" -lt 0 ]]; then
+			delta=$((-delta))
+		fi
+		if [[ "$delta" -le 5 ]]; then
+			candidates+=("$name")
+		fi
+	done < <(lsblk -bdpno NAME,SIZE,TYPE 2>/dev/null)
+
+	if [[ ${#candidates[@]} -eq 1 ]]; then
+		device=${candidates[0]}
+	elif [[ ${#candidates[@]} -gt 1 ]]; then
+		die "ambiguous data disk: ${candidates[*]}; label the volume agent-host-data or detach the extra disks"
+	fi
+fi
+
+[[ -n "$device" ]] || die "could not find the data disk (expected ~${AGENT_HOST_DATA_VOLUME_GB} GiB); attach it and retry"
+
+if [[ "$dry_run" == 1 ]]; then
+	log info "dry-run: would format and mount ${device} on ${mountpoint}"
+	exit 0
+fi
+
+if [[ -z "$(blkid -p -o value -s TYPE "$device" 2>/dev/null || true)" ]]; then
+	log info "formatting ${device} with ext4 label agent-host-data"
+	mkfs.ext4 -F -L agent-host-data "$device"
+fi
+
+uuid=$(blkid -p -o value -s UUID "$device")
+[[ -n "$uuid" ]] || die "could not read the filesystem UUID of ${device}"
+
+install -d "$AGENT_HOST_ETC"
+printf 'DATA_DEVICE=%s\nDATA_UUID=%s\n' "$device" "$uuid" >"$state_file"
+
+if ! grep -q "UUID=${uuid}[[:space:]]" /etc/fstab 2>/dev/null; then
+	printf 'UUID=%s %s ext4 defaults,nofail 0 2\n' "$uuid" "$mountpoint" >>/etc/fstab
+fi
+
+systemctl daemon-reload 2>/dev/null || true
+mount "$mountpoint"
+if [[ -n "$AGENT_HOST_RUN_AS" ]] && id -u "$AGENT_HOST_RUN_AS" >/dev/null 2>&1; then
+	chown "$AGENT_HOST_RUN_AS:$AGENT_HOST_RUN_AS" "$mountpoint"
+fi
+log info "mounted ${device} on ${mountpoint}"

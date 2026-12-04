@@ -1,8 +1,32 @@
-.PHONY: check check-strict fmt test
+.PHONY: check check-strict fmt test lint runtime-check \
+	up down status ssh tunnel connect hold pin logs provision plan apply
+
+ARGS ?=
+
 check:
 	@bash scripts/check.sh
 check-strict:
 	@STRICT=1 bash scripts/check.sh
 test: check
+lint: check
 fmt:
 	@bash scripts/check.sh --fmt
+runtime-check:
+	@bats tests/contract
+	@for dir in host/runtimes/*/tests; do \
+		if [ -d "$$dir" ]; then bats -r "$$dir"; fi; \
+	done
+
+# Host lifecycle commands delegate to the local CLI. Pass extra arguments with
+# ARGS, e.g. `make hold ARGS=2h`, `make pin ARGS=on`, `make down ARGS=--force`.
+up down status ssh tunnel connect hold pin logs provision:
+	@./bin/agent-host $@ $(ARGS)
+
+plan:
+	@terraform -chdir=envs/prod init -backend-config=backend.hcl
+	@terraform -chdir=envs/prod plan
+
+# Terraform apply is a human action. This target never runs terraform.
+apply:
+	@printf '%s\n' "WARNING: 'make apply' does not apply infrastructure." >&2
+	@printf '%s\n' "A human must review the plan and run terraform apply from envs/prod." >&2

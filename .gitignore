@@ -2,9 +2,16 @@
 *.tfstate*
 *.tfplan
 *.tfvars
+# Non-secret defaults for the prod environment are committed on purpose.
+!envs/prod/terraform.tfvars
 *.tfvars.json
 .env*
 !.env.example
 .agent-host.env
+backend.hcl
+override.tf
+crash.log
 *.log
 logs/
+__pycache__/
+*.pyc

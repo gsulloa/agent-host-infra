@@ -1,0 +1,7 @@
+# Copy to backend.hcl (gitignored) and fill the bucket from the bootstrap
+# output `terraform output -raw backend_hcl`.
+bucket         = "REPLACE_WITH_ACCOUNT_ID-agent-host-tfstate"
+key            = "envs/prod/terraform.tfstate"
+region         = "us-east-1"
+encrypt        = true
+use_lockfile   = true

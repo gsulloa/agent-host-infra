@@ -1,0 +1,187 @@
+variable "region" {
+  description = "AWS region for the host environment."
+  type        = string
+  default     = "us-east-1"
+}
+
+variable "name" {
+  description = "Base name for resources in this environment."
+  type        = string
+  default     = "agent-host"
+}
+
+variable "arch" {
+  description = "Host CPU architecture. x86_64 maps to an amd64 AMI."
+  type        = string
+  default     = "arm64"
+
+  validation {
+    condition     = contains(["arm64", "x86_64"], var.arch)
+    error_message = "arch must be one of: arm64, x86_64."
+  }
+}
+
+variable "instance_type" {
+  description = "EC2 instance type for the host."
+  type        = string
+  default     = "m7g.large"
+}
+
+variable "root_volume_gb" {
+  description = "Root EBS volume size in GiB."
+  type        = number
+  default     = 30
+}
+
+variable "data_volume_gb" {
+  description = "Persistent data EBS volume size in GiB."
+  type        = number
+  default     = 100
+}
+
+variable "vpc_cidr" {
+  description = "CIDR for the dedicated VPC."
+  type        = string
+  default     = "10.42.0.0/16"
+}
+
+variable "subnet_cidr" {
+  description = "CIDR for the single public subnet."
+  type        = string
+  default     = "10.42.1.0/24"
+}
+
+variable "idle_minutes" {
+  description = "Minutes without activity before shutdown."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.idle_minutes > 0 && var.idle_minutes > var.warn_minutes
+    error_message = "idle_minutes must be greater than zero and greater than warn_minutes."
+  }
+}
+
+variable "boot_grace_minutes" {
+  description = "Minutes after boot that never trigger an idle shutdown."
+  type        = number
+  default     = 15
+}
+
+variable "warn_minutes" {
+  description = "Minutes before shutdown to send the warning."
+  type        = number
+  default     = 5
+}
+
+variable "max_uptime_hours" {
+  description = "Maximum uptime in hours; 0 disables the hard uptime limit."
+  type        = number
+  default     = 12
+}
+
+variable "agent_clis" {
+  description = "Agent CLIs installed on the host."
+  type        = list(string)
+  default     = ["claude-code", "codex", "gh"]
+}
+
+variable "ssh_public_key" {
+  description = "Optional SSH public key. Empty means SSM Session Manager only."
+  type        = string
+  default     = ""
+}
+
+variable "enable_remote_start" {
+  description = "Create the remote-start Lambda, Function URL and token parameter."
+  type        = bool
+  default     = true
+}
+
+variable "enable_tailscale" {
+  description = "Documented future option; not implemented in this issue."
+  type        = bool
+  default     = false
+}
+
+variable "enable_cloudwatch_logs" {
+  description = "Create the CloudWatch log group and allow the instance role to write to it."
+  type        = bool
+  default     = false
+}
+
+variable "enable_cpu_idle_safety" {
+  description = "Enable the low-CPU safety alarm (off by default; can stop LLM-idle agents)."
+  type        = bool
+  default     = false
+}
+
+variable "alert_email" {
+  description = "Optional email subscribed to the alerts SNS topic and budgets."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+variable "monthly_budget_usd" {
+  description = "Monthly AWS budget limit in USD."
+  type        = number
+  default     = 40
+
+  validation {
+    condition     = var.monthly_budget_usd > 0
+    error_message = "monthly_budget_usd must be greater than zero."
+  }
+}
+
+variable "instance_hourly_usd" {
+  description = "Reference hourly price used for cost estimates and status output."
+  type        = number
+  default     = 0.082
+}
+
+variable "tags" {
+  description = "Additional tags applied to every resource."
+  type        = map(string)
+  default     = {}
+}
+
+variable "agent_host_runtime" {
+  description = "Active runtime adapter under host/runtimes/."
+  type        = string
+  default     = "paseo"
+
+  validation {
+    condition     = fileexists("${path.root}/../../host/runtimes/${var.agent_host_runtime}/manifest.env")
+    error_message = "No manifest found for the selected runtime under host/runtimes/<runtime>/manifest.env."
+  }
+}
+
+variable "agent_host_runtime_version" {
+  description = "Runtime version override. Null uses RUNTIME_DEFAULT_VERSION from the manifest."
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition = (
+      var.agent_host_runtime_version == null ||
+      can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", var.agent_host_runtime_version))
+    )
+    error_message = "agent_host_runtime_version must be null or a three-part semver."
+  }
+}
+
+variable "node_version" {
+  description = "Node.js version installed on the host (three-part semver)."
+  type        = string
+  default     = "22.16.0"
+
+  validation {
+    condition = try(
+      tonumber(split(".", var.node_version)[0]) * 1000 + tonumber(split(".", var.node_version)[1]) >= 22016,
+      false,
+    )
+    error_message = "node_version must be at least 22.16.0."
+  }
+}

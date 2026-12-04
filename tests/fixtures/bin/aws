@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Fake AWS CLI for hermetic tests. Only implements the SSM reads the core uses.
+
+set -euo pipefail
+
+command_name=''
+name=''
+path=''
+prev=''
+for arg in "$@"; do
+	case "$prev" in
+	--name) name=$arg ;;
+	--path) path=$arg ;;
+	esac
+	case "$arg" in
+	get-parameter | get-parameters-by-path) command_name=$arg ;;
+	esac
+	prev=$arg
+done
+
+case "$command_name" in
+get-parameter)
+	case "$name" in
+	*/config/runtime) echo "${FAKE_RUNTIME_NAME-paseo}" ;;
+	*) echo 'REPLACE_ME' ;;
+	esac
+	;;
+get-parameters-by-path)
+	case "$path" in
+	*/common) cat "${FAKE_COMMON_JSON:?}" ;;
+	*/runtime/*) cat "${FAKE_RUNTIME_JSON:?}" ;;
+	*) printf '{"Parameters":[]}\n' ;;
+	esac
+	;;
+*)
+	printf '{"Parameters":[]}\n'
+	;;
+esac

@@ -1,0 +1,68 @@
+#cloud-config
+# Minimal, stable bootstrap. It only installs tools, downloads the host bundle
+# referenced by SSM and hands over to the core provisioner. All runtime logic
+# lives in the bundle, so user_data does not change when the bundle does.
+
+hostname: ${host_name}
+preserve_hostname: false
+
+package_update: true
+packages:
+  - awscli
+  - jq
+  - curl
+  - unzip
+  - ca-certificates
+  - rsync
+  - tar
+
+write_files:
+  - path: /usr/local/sbin/agent-host-bootstrap
+    permissions: "0755"
+    owner: root:root
+    content: |
+      #!/bin/bash
+      set -euxo pipefail
+      export AWS_REGION='${region}'
+      export AWS_DEFAULT_REGION='${region}'
+      bundle_parameter='${bundle_parameter_name}'
+      bucket='${artifacts_bucket}'
+      entrypoint='${provision_entrypoint}'
+      archive=/var/tmp/host-bundle.tar.gz
+
+      mkdir -p /opt/agent-host
+
+      bundle_key=''
+      for attempt in $(seq 1 30); do
+        if bundle_key=$(aws ssm get-parameter --name "$bundle_parameter" \
+          --with-decryption --query Parameter.Value --output text 2>/dev/null); then
+          if [ -n "$bundle_key" ] && [ "$bundle_key" != None ]; then
+            break
+          fi
+        fi
+        bundle_key=''
+        sleep 10
+      done
+      if [ -z "$bundle_key" ]; then
+        echo 'could not resolve the host bundle key from SSM' >&2
+        exit 1
+      fi
+
+      for attempt in $(seq 1 30); do
+        if aws s3 cp "s3://$bucket/$bundle_key" "$archive"; then
+          break
+        fi
+        if [ "$attempt" -eq 30 ]; then
+          echo "could not download s3://$bucket/$bundle_key" >&2
+          exit 1
+        fi
+        sleep 10
+      done
+
+      tar -xzf "$archive" -C /opt/agent-host
+      rm -f "$archive"
+      chmod +x /opt/agent-host/core/provision /opt/agent-host/core/bin/*
+      exec "$entrypoint"
+
+runcmd:
+  - [bash, /usr/local/sbin/agent-host-bootstrap]

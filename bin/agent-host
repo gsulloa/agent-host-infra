@@ -1,0 +1,349 @@
+#!/usr/bin/env bash
+# Local operator CLI. Thin wrapper over the AWS CLI and SSM; no runtime logic.
+#
+# Configuration: .agent-host.env at the repo root (gitignored), refreshed from
+# terraform output. Environment variables always take precedence.
+
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO_ROOT=$(cd "${SCRIPT_DIR}/.." && pwd)
+CONFIG_FILE="${AGENT_HOST_CONFIG:-${REPO_ROOT}/.agent-host.env}"
+
+AWS_REGION=${AWS_REGION:-us-east-1}
+INSTANCE_ID=${INSTANCE_ID:-}
+RUNTIME=${RUNTIME:-}
+LOCAL_PORTS=${LOCAL_PORTS:-6767}
+HOURLY_PRICE=${HOURLY_PRICE:-}
+REMOTE_START_URL=${REMOTE_START_URL:-}
+SSH_CONFIG_SNIPPET=${SSH_CONFIG_SNIPPET:-}
+SSM_ONLINE_TIMEOUT=${SSM_ONLINE_TIMEOUT:-180}
+HEALTH_RETRIES=${HEALTH_RETRIES:-60}
+HEALTH_INTERVAL=${HEALTH_INTERVAL:-5}
+
+usage() {
+	cat <<'EOF'
+Usage: agent-host <command> [options]
+
+Commands:
+  refresh-config          Cache terraform outputs in .agent-host.env
+  start | up              Start the instance, wait for SSM and health
+  stop | down [--force]   Pre-stop the runtime (unless --force) and stop
+  status                  EC2 state, runtime, health, watcher state and cost
+  ssh                     Open an SSM shell and print the ~/.ssh snippet
+  tunnel [port]           Port-forward the runtime port over SSM
+  connect [--info]        Run the runtime connect helper on the host
+  hold <duration>         Hold idle shutdown (30m, 1h, 2h30m)
+  pin on|off              Enable/disable idle shutdown via instance tags
+  logs [runtime|idle|provision] [--follow]
+  provision               Re-run the host provisioner over SSM
+EOF
+}
+
+log() { printf '%s\n' "$*" >&2; }
+die() {
+	log "error: $*"
+	exit 1
+}
+
+require_cmd() {
+	command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
+}
+
+load_config() {
+	[[ -r "$CONFIG_FILE" ]] || return 0
+	local key value
+	while IFS='=' read -r key value; do
+		[[ -n "$key" && "$key" != \#* ]] || continue
+		[[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] || continue
+		if [[ -z "${!key:-}" ]]; then
+			export "$key=$value"
+		fi
+	done <"$CONFIG_FILE"
+	AWS_REGION=${AWS_REGION:-us-east-1}
+	INSTANCE_ID=${INSTANCE_ID:-}
+	RUNTIME=${RUNTIME:-}
+	LOCAL_PORTS=${LOCAL_PORTS:-6767}
+	HOURLY_PRICE=${HOURLY_PRICE:-}
+	REMOTE_START_URL=${REMOTE_START_URL:-}
+	SSH_CONFIG_SNIPPET=${SSH_CONFIG_SNIPPET:-}
+}
+
+aws_cli() {
+	aws --region "$AWS_REGION" "$@"
+}
+
+require_instance() {
+	[[ -n "$INSTANCE_ID" ]] || die "INSTANCE_ID is unset; run 'agent-host refresh-config'"
+}
+
+instance_state() {
+	aws_cli ec2 describe-instances --instance-ids "$INSTANCE_ID" \
+		--query 'Reservations[0].Instances[0].State.Name' --output text
+}
+
+ssm_run() {
+	# Run a shell script on the host and print its output. Args: timeout, script.
+	local timeout=$1
+	local script=$2
+	local command_id
+	command_id=$(aws_cli ssm send-command \
+		--instance-ids "$INSTANCE_ID" \
+		--document-name AWS-RunShellScript \
+		--parameters "commands=[\"${script//\"/\\\"}\"]" \
+		--timeout-seconds "$timeout" \
+		--query 'Command.CommandId' --output text) || return 1
+	local deadline=$((SECONDS + timeout))
+	local status=''
+	while ((SECONDS < deadline)); do
+		status=$(aws_cli ssm get-command-invocation --command-id "$command_id" \
+			--instance-id "$INSTANCE_ID" --query 'Status' --output text 2>/dev/null || true)
+		case "$status" in
+		Success | Failed | Cancelled | TimedOut) break ;;
+		esac
+		sleep 2
+	done
+	aws_cli ssm get-command-invocation --command-id "$command_id" \
+		--instance-id "$INSTANCE_ID" --query 'StandardOutputContent' --output text
+	[[ "$status" == "Success" ]] || return 1
+}
+
+wait_ssm_online() {
+	local deadline=$((SECONDS + SSM_ONLINE_TIMEOUT))
+	while ((SECONDS < deadline)); do
+		local ping
+		ping=$(aws_cli ssm describe-instance-information \
+			--filters "Key=InstanceIds,Values=${INSTANCE_ID}" \
+			--query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true)
+		[[ "$ping" == "Online" ]] && return 0
+		sleep 5
+	done
+	return 1
+}
+
+wait_health() {
+	local attempt
+	for ((attempt = 1; attempt <= HEALTH_RETRIES; attempt++)); do
+		if ssm_run 30 'sudo -u agent /opt/agent-host/runtime/health.sh' >/dev/null 2>&1; then
+			return 0
+		fi
+		sleep "$HEALTH_INTERVAL"
+	done
+	return 1
+}
+
+cmd_start() {
+	require_cmd aws
+	require_cmd jq
+	require_instance
+	local started=$SECONDS state
+	state=$(instance_state)
+	if [[ "$state" != "running" ]]; then
+		log "starting ${INSTANCE_ID} (was ${state})"
+		aws_cli ec2 start-instances --instance-ids "$INSTANCE_ID" >/dev/null
+		aws_cli ec2 wait instance-running --instance-ids "$INSTANCE_ID"
+	else
+		log "instance already running"
+	fi
+	wait_ssm_online || die 'SSM did not become Online in time'
+	wait_health || die 'runtime health did not pass in time'
+	cmd_connect --info || true
+	log "up in $((SECONDS - started))s"
+}
+
+cmd_stop() {
+	require_cmd aws
+	require_instance
+	if [[ ${1:-} != "--force" ]]; then
+		ssm_run 90 'sudo -u agent /opt/agent-host/runtime/pre-stop.sh' >/dev/null 2>&1 ||
+			log 'pre-stop failed; continuing'
+	fi
+	aws_cli ec2 stop-instances --instance-ids "$INSTANCE_ID" >/dev/null
+	aws_cli ec2 wait instance-stopped --instance-ids "$INSTANCE_ID"
+	log "stopped ${INSTANCE_ID}"
+}
+
+cmd_status() {
+	require_cmd aws
+	require_cmd jq
+	require_instance
+	local state output
+	state=$(instance_state)
+	printf 'instance: %s\n' "$INSTANCE_ID"
+	printf 'state:    %s\n' "$state"
+	printf 'runtime:  %s\n' "${RUNTIME:-unknown}"
+	if [[ "$state" == "running" ]]; then
+		output=$(ssm_run 30 'sudo -u agent /opt/agent-host/runtime/health.sh >/dev/null 2>&1 && echo healthy || echo unhealthy; cat /var/lib/agent-host/state.json 2>/dev/null || true' 2>/dev/null || true)
+		printf '%s\n' "$output"
+		local launched uptime_seconds
+		launched=$(aws_cli ec2 describe-instances --instance-ids "$INSTANCE_ID" \
+			--query 'Reservations[0].Instances[0].LaunchTime' --output text)
+		printf 'launched: %s\n' "$launched"
+		uptime_seconds=$(jq -nr --arg t "$launched" \
+			'($t | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) as $start
+			 | (now - $start) | floor' 2>/dev/null || true)
+		if [[ "$uptime_seconds" =~ ^[0-9]+$ ]]; then
+			printf 'uptime:   %dh %dm\n' \
+				$((uptime_seconds / 3600)) $(((uptime_seconds % 3600) / 60))
+		fi
+		if [[ -n "$HOURLY_PRICE" ]]; then
+			printf 'hourly:   $%s\n' "$HOURLY_PRICE"
+		fi
+	fi
+}
+
+cmd_ssh() {
+	require_cmd aws
+	require_instance
+	if [[ -n "$SSH_CONFIG_SNIPPET" ]]; then
+		log 'add this to ~/.ssh/config:'
+		printf '%b\n' "$SSH_CONFIG_SNIPPET" >&2
+	else
+		log 'no ssh snippet cached; run agent-host refresh-config to print it'
+	fi
+	aws_cli ssm start-session --target "$INSTANCE_ID"
+}
+
+cmd_tunnel() {
+	require_cmd aws
+	require_instance
+	local port=${1:-${LOCAL_PORTS%%,*}}
+	[[ -n "$port" ]] || die 'no port configured'
+	aws_cli ssm start-session --target "$INSTANCE_ID" \
+		--document-name AWS-StartPortForwardingSession \
+		--parameters "{\"portNumber\":[\"${port}\"],\"localPortNumber\":[\"${port}\"]}"
+}
+
+cmd_connect() {
+	require_cmd aws
+	require_instance
+	local mode=${1:-}
+	if [[ "$mode" == "--info" ]]; then
+		ssm_run 60 'sudo -u agent /opt/agent-host/runtime/connect.sh --info' ||
+			die 'could not read connection info'
+		return 0
+	fi
+	aws_cli ssm start-session --target "$INSTANCE_ID" \
+		--document-name AWS-StartInteractiveCommand \
+		--parameters 'command=["sudo -u agent /opt/agent-host/runtime/connect.sh"]'
+}
+
+parse_duration() {
+	local input=$1 total=0 num unit
+	[[ "$input" =~ ^([0-9]+[hms])+$ ]] || die "invalid duration: $input"
+	while [[ -n "$input" ]]; do
+		[[ "$input" =~ ^([0-9]+)([hms])(.*)$ ]] || die "invalid duration"
+		num=${BASH_REMATCH[1]}
+		unit=${BASH_REMATCH[2]}
+		input=${BASH_REMATCH[3]}
+		case "$unit" in
+		h) total=$((total + num * 3600)) ;;
+		m) total=$((total + num * 60)) ;;
+		s) total=$((total + num)) ;;
+		esac
+	done
+	printf '%s\n' "$total"
+}
+
+cmd_hold() {
+	require_cmd aws
+	require_instance
+	[[ -n "${1:-}" ]] || die 'usage: agent-host hold <30m|1h|2h30m>'
+	local seconds until
+	seconds=$(parse_duration "$1")
+	until=$(($(date +%s) + seconds))
+	ssm_run 30 "sudo mkdir -p /var/lib/agent-host && printf '%s\n' ${until} | sudo tee /var/lib/agent-host/hold-until.tmp.$$ >/dev/null && sudo mv /var/lib/agent-host/hold-until.tmp.$$ /var/lib/agent-host/hold-until" >/dev/null ||
+		die 'could not write the hold file'
+	log "idle shutdown held until epoch ${until}"
+}
+
+cmd_pin() {
+	require_cmd aws
+	require_instance
+	case "${1:-}" in
+	on)
+		aws_cli ec2 create-tags --resources "$INSTANCE_ID" --tags Key=IdleShutdown,Value=disabled
+		log 'idle shutdown pinned (disabled)'
+		;;
+	off)
+		aws_cli ec2 create-tags --resources "$INSTANCE_ID" --tags Key=IdleShutdown,Value=enabled
+		log 'idle shutdown unpinned (enabled)'
+		;;
+	*)
+		die 'usage: agent-host pin on|off'
+		;;
+	esac
+}
+
+cmd_logs() {
+	require_cmd aws
+	require_instance
+	local target=${1:-runtime}
+	local follow=${2:-}
+	local unit
+	case "$target" in
+	runtime) unit=agent-host-runtime.service ;;
+	idle) unit=agent-host-idle.service ;;
+	provision) unit=cloud-init.service ;;
+	*) die "unknown log target: $target" ;;
+	esac
+	if [[ "$follow" == "--follow" ]]; then
+		aws_cli ssm start-session --target "$INSTANCE_ID" \
+			--document-name AWS-StartInteractiveCommand \
+			--parameters "command=[\"sudo journalctl -u ${unit} -f\"]"
+	else
+		ssm_run 60 "sudo journalctl -u ${unit} -n 200 --no-pager"
+	fi
+}
+
+cmd_provision() {
+	require_cmd aws
+	require_instance
+	ssm_run 900 'sudo /opt/agent-host/core/bin/agent-host-provision'
+}
+
+cmd_refresh() {
+	require_cmd terraform
+	require_cmd jq
+	local json
+	json=$(terraform -chdir="${REPO_ROOT}/envs/prod" output -json)
+	{
+		printf 'INSTANCE_ID=%s\n' "$(jq -r '.instance_id.value // empty' <<<"$json")"
+		printf 'AWS_REGION=%s\n' "$(jq -r '.region.value // "us-east-1"' <<<"$json")"
+		printf 'RUNTIME=%s\n' "$(jq -r '.runtime.value // empty' <<<"$json")"
+		printf 'LOCAL_PORTS=%s\n' "$(jq -r '(.runtime_local_ports.value // []) | join(",")' <<<"$json" 2>/dev/null || echo 6767)"
+		printf 'HOURLY_PRICE=%s\n' "$(jq -r '.estimated_hourly_usd.value // empty' <<<"$json")"
+		printf 'REMOTE_START_URL=%s\n' "$(jq -r '.remote_start_url.value // empty' <<<"$json")"
+		printf 'SSH_CONFIG_SNIPPET=%s\n' \
+			"$(jq -r '(.ssh_config_snippet.value // empty) | gsub("\n"; "\\n")' <<<"$json")"
+	} >"$CONFIG_FILE"
+	chmod 0600 "$CONFIG_FILE"
+	log "wrote ${CONFIG_FILE}"
+}
+
+main() {
+	local command=${1:-}
+	[[ $# -gt 0 ]] && shift
+	if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+		usage
+		return 0
+	fi
+	case "$command" in
+	refresh-config) cmd_refresh ;;
+	start | up) cmd_start ;;
+	stop | down) cmd_stop "${1:-}" ;;
+	status) cmd_status ;;
+	ssh) cmd_ssh ;;
+	tunnel) cmd_tunnel "${1:-}" ;;
+	connect) cmd_connect "${1:-}" ;;
+	hold) cmd_hold "${1:-}" ;;
+	pin) cmd_pin "${1:-}" ;;
+	logs) cmd_logs "${1:-}" "${2:-}" ;;
+	provision) cmd_provision ;;
+	help | --help | -h | '') usage ;;
+	*) usage >&2 && die "unknown command: $command" ;;
+	esac
+}
+
+load_config
+main "$@"

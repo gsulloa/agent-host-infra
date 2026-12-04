@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Download the active host bundle from S3 and refresh /opt/agent-host.
+#
+# The bundle key comes from SSM, so Terraform can publish a new bundle without
+# rewriting instance user_data. The runtime symlink is preserved across syncs.
+
+set -euo pipefail
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck disable=SC1091
+# shellcheck source=../lib/common.sh
+source "${script_dir}/../lib/common.sh"
+
+AGENT_HOST_RUNTIME_DIR=${AGENT_HOST_RUNTIME_DIR:-/opt/agent-host}
+AGENT_HOST_SSM_PREFIX=${AGENT_HOST_SSM_PREFIX:-/agent-host}
+AGENT_HOST_BUNDLE_TMP=${AGENT_HOST_BUNDLE_TMP:-/var/tmp/agent-host-bundle}
+AGENT_HOST_DRY_RUN=${AGENT_HOST_DRY_RUN:-0}
+
+dry_run=0
+if [[ "$AGENT_HOST_DRY_RUN" == 1 || "$AGENT_HOST_DRY_RUN" == true ]]; then
+	dry_run=1
+fi
+
+bundle_key=$(ssm_param "${AGENT_HOST_SSM_PREFIX}/config/bundle_key")
+artifact_bucket=$(ssm_param "${AGENT_HOST_SSM_PREFIX}/config/artifact_bucket")
+artifact_region=$(ssm_param "${AGENT_HOST_SSM_PREFIX}/config/artifact_region")
+[[ -n "$bundle_key" ]] || die 'bundle_key is empty in SSM'
+[[ -n "$artifact_bucket" ]] || die 'artifact_bucket is empty in SSM'
+[[ -n "$artifact_region" ]] || artifact_region=$(aws_region)
+
+archive="${AGENT_HOST_BUNDLE_TMP}.tar.gz"
+staging="${AGENT_HOST_BUNDLE_TMP}.d"
+
+if [[ "$dry_run" == 1 ]]; then
+	log info "dry-run: would download s3://${artifact_bucket}/${bundle_key}"
+	exit 0
+fi
+
+mkdir -p "$(dirname "$archive")"
+rm -rf "$staging"
+mkdir -p "$staging"
+
+for attempt in 1 2 3 4 5; do
+	if aws --region "$artifact_region" s3 cp "s3://${artifact_bucket}/${bundle_key}" "$archive" >/dev/null 2>&1; then
+		break
+	fi
+	if [[ "$attempt" == 5 ]]; then
+		die "could not download s3://${artifact_bucket}/${bundle_key}"
+	fi
+	sleep $((attempt * 2))
+done
+
+tar -tzf "$archive" >/dev/null || die 'downloaded bundle is not a valid tar.gz'
+tar -xzf "$archive" -C "$staging"
+
+install -d "$AGENT_HOST_RUNTIME_DIR"
+if command -v rsync >/dev/null 2>&1; then
+	rsync -a --delete --exclude runtime/ "$staging/" "$AGENT_HOST_RUNTIME_DIR/"
+else
+	find "$AGENT_HOST_RUNTIME_DIR" -mindepth 1 -maxdepth 1 ! -name runtime \
+		-exec rm -rf {} +
+	cp -a "$staging/." "$AGENT_HOST_RUNTIME_DIR/"
+fi
+
+chmod +x "${AGENT_HOST_RUNTIME_DIR}"/core/bin/* 2>/dev/null || true
+chmod +x "${AGENT_HOST_RUNTIME_DIR}/core/provision" 2>/dev/null || true
+rm -rf "$staging" "$archive"
+log info "bundle ${bundle_key} extracted to ${AGENT_HOST_RUNTIME_DIR}"

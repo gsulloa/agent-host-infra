@@ -1,33 +1,121 @@
 # agent-host-infra
 
-Terraform infra for an on-demand AWS VM that hosts coding-agent orchestrators
-(Paseo, T3 Code, etc.) with idle auto-shutdown.
+VM on-demand en AWS para orquestadores de agentes (Paseo, T3 Code, etc.), con
+apagado automático por inactividad, estado persistente, acceso solo por SSM y
+un CLI local. Terraform fija `1.11.4`; no hay GitHub Actions: el `apply` lo hace
+un humano y los agentes solo preparan cambios.
 
-## Desarrollo
+## Arquitectura
+
+```
+bootstrap/            bucket de state, artifacts, CMK y roles OIDC
+envs/prod/            VPC + host + remote start (state remoto)
+modules/network/      VPC 10.42.0.0/16, sin ingress, sin NAT ni endpoints
+modules/host/         Ubuntu 24.04 arm64, SSM, EBS de datos, DLM, alarmas
+modules/remote_start/ Lambda + Function URL para despertar el host
+host/core/            provisioner, secrets, mount, fetcher, idle watcher
+host/agents/          instaladores de claude-code, codex y gh
+host/runtimes/        adaptadores por runtime (contrato + Paseo)
+bin/agent-host        CLI de operación
+lambda/start.py       handler de la Function URL
+```
+
+El runtime activo se elige en `envs/prod/terraform.tfvars`
+(`agent_host_runtime`); el host no conoce nombres de runtime. El contrato para
+añadir uno está en [docs/runtimes.md](docs/runtimes.md).
+
+## Requisitos
+
+- Terraform 1.11.x, AWS CLI v2 con el plugin de Session Manager y `jq`.
+- Credenciales AWS con permiso para `apply` en la cuenta objetivo.
+- `bats`, `shellcheck`, `tflint`, `trivy`, `checkov`, `shfmt` y `gitleaks` para
+  el gate completo; `make check` avisa cuáles faltan.
+
+## Puesta en marcha
+
+1. **Bootstrap una vez** (state local, luego remoto):
+
+   ```sh
+   cd bootstrap
+   cp terraform.tfvars.example terraform.tfvars   # revisa sin secretos
+   terraform init && terraform plan
+   terraform apply                                # humano
+   terraform output -raw backend_hcl > ../envs/prod/backend.hcl
+   ```
+
+2. **Entorno de producción**:
+
+   ```sh
+   cd envs/prod
+   terraform init -backend-config=backend.hcl
+   terraform plan
+   terraform apply                                  # humano
+   ```
+
+3. **Secretos** (fuera del repo; Terraform crea placeholders `REPLACE_ME`):
+
+   ```sh
+   aws ssm put-parameter --overwrite --type SecureString --key-id alias/agent-host \
+     --name /agent-host/common/gh_token --value '<pat>'
+   ```
+
+   Rutas en [envs/prod/README.md](envs/prod/README.md).
+
+4. **CLI local**:
+
+   ```sh
+   ./bin/agent-host refresh-config   # cachea outputs en .agent-host.env
+   ./bin/agent-host up               # inicia, espera SSM y health
+   ./bin/agent-host status
+   ./bin/agent-host ssh
+   ./bin/agent-host down
+   ```
+
+   Atajos: `make up`, `make down`, `make status`, `make ssh`, `make tunnel`,
+   `make logs`, `make hold`, `make pin`, `make provision`, `make connect`.
+
+5. **Encendido remoto** (opcional): Function URL + token; ver
+   [docs/remote-start.md](docs/remote-start.md).
+
+## Operación
+
+- Apagado por inactividad: 30 min con el runtime inactivo; tope de 12 h.
+  `make hold ARGS=2h` o `make pin ARGS=on` para excepciones.
+- Datos en `/home/agent` (EBS `gp3`), snapshot diario DLM con retención 7 días.
+- Sin SSH público (puerto 22 cerrado), sin NAT, sin EIP ni endpoints. SSM es el
+  único camino de administración; Tailscale está documentado y deshabilitado.
+- Runbook completo, recuperación y cambio de runtime en
+  [docs/operations.md](docs/operations.md).
+
+## Calidad y pipeline
+
+`make check` ejecuta lo aplicable y avisa si falta una herramienta;
+`make check-strict` exige todas. `make test` es alias del gate y `make fmt`
+formatea Terraform y Bash. `make runtime-check` corre el contrato de runtimes.
 
 Lee [CLAUDE.md](CLAUDE.md), el [contrato del pipeline](.claude/pipeline/PIPELINE.md)
-y la [política de modelos](.claude/pipeline/MODELS.md).
+y la [política de modelos](.claude/pipeline/MODELS.md). Los agentes implementan
+solo el plan aprobado en su rama, ejecutan `make check`, commitean y entregan
+handoff; nunca hacen push, PR, merge ni operaciones AWS mutables.
 
-`make check` ejecuta las verificaciones aplicables y avisa si faltan herramientas.
-`make check-strict` exige todas las herramientas aplicables en local. `make test` es alias
-del gate local y `make fmt` formatea Terraform y Bash.
-
-Terraform está fijado en `.terraform-version`. No hay workflows de GitHub Actions;
-las verificaciones se ejecutan localmente. El apply lo hace el humano.
-Los agentes solo preparan cambios.
 Reinicia la sesión de OpenCode tras añadir agentes para que descubra
-`.opencode/agents/`. Los defaults requieren OpenCode V2; consulta MODELS.md
-para disponibilidad y fallback.
+`.opencode/agents/`. Los defaults requieren OpenCode V2; consulta MODELS.md para
+disponibilidad y fallback.
 
-## Codex
+### Codex
 
 Integración nativa: [instrucciones](AGENTS.md), agentes en `.codex/agents/`,
-configuración y reglas de ejecución en `.codex/`. Abre una sesión nueva en un
-proyecto de confianza y pide: “Ejecuta el pipeline para la issue #N usando los
-agentes planner, coder y reviewer secuencialmente”.
+configuración y reglas en `.codex/`. Abre una sesión nueva en un proyecto de
+confianza y pide: “Ejecuta el pipeline para la issue #N usando los agentes
+planner, coder y reviewer secuencialmente”. Lee
+[CODEX.md](.claude/pipeline/CODEX.md) para modelos, aprobaciones y límites del
+sandbox. `python3 scripts/check-codex.py` valida la configuración sin inferencia
+(requiere Python 3.11+ y Codex CLI 0.163.0); `make check` lo incluye si están
+instalados y `make check-strict` los exige.
 
-Lee [CODEX.md](.claude/pipeline/CODEX.md) para modelos, aprobaciones, limitaciones
-del sandbox y reviewer Claude opcional. `python3 scripts/check-codex.py` verifica
-la configuración y las reglas sin inferencia; requiere Python 3.11+ y Codex CLI
-0.163.0 (versión validada). `make check` lo incluye si están instalados;
-`make check-strict` los exige.
+## Costos
+
+On-demand `m7g.large` solo mientras corre; sin NAT/EIP/endpoints. EBS y
+snapshots se cobran apagado. Presupuesto `agent-host-monthly` con avisos al 80 %
+real y 100 % previsto si `alert_email` está configurado. Cifras orientativas y
+no contractuales.

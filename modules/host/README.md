@@ -1,0 +1,85 @@
+# modules/host
+
+Infraestructura de una única VM efímera: compute, volumen de datos, IAM,
+parámetros SSM, bundle y observabilidad. El core y los runtimes viven en
+`host/` y se resuelven por variables; este módulo no contiene nombres de
+runtime.
+
+## Contrato
+
+Entradas principales: `runtime`, `runtime_version` y `runtime_manifest` (map
+parseado desde `manifest.env`). El módulo deriva `RUNTIME_LOCAL_PORTS` y
+`RUNTIME_REQUIRED_SECRETS` del manifest; el resto de campos se publica en
+`/agent-host/config/*`.
+
+`host/cloud-init.yaml.tftpl` recibe estas variables desde `compute.tf`:
+
+- `region`
+- `host_name`
+- `ssm_prefix` (`/agent-host`)
+- `artifacts_bucket`
+- `bundle_parameter_name` (`/agent-host/config/bundle_key`)
+- `provision_entrypoint` (`/opt/agent-host/core/bin/agent-host-provision`)
+
+Cloud-init es estable: no incluye lógica de runtime. El bundle se resuelve por
+SSM en cada arranque y la key cambia sin recrear `user_data`.
+
+## Cifrado y borrado
+
+- Root y volumen de datos gp3 cifrados con la CMK `alias/agent-host`.
+- El volumen de datos se adjunta en `/dev/sdf` y usa tag `Snapshot=daily`.
+- DLM toma snapshots diarios (03:00) con retención de 7 y los cifra con la
+  misma CMK.
+- `prevent_destroy` en instancia, volumen de datos y parámetros secretos.
+- `disable_api_termination = true`; el humano lo desactiva antes de destruir.
+- `instance_initiated_shutdown_behavior = "stop"`: el apagado desde el SO se
+  convierte en `stopped`, no en `terminated`.
+
+## IMDSv2
+
+`http_tokens = "required"`, hop limit 1, endpoint habilitado y tags de instancia
+habilitados. Los agentes pueden leer IMDS y las credenciales del instance
+profile: se acepta el riesgo y se minimiza el rol.
+
+## IAM (mínimo privilegio)
+
+El rol de instancia permite solo:
+
+- `AmazonSSMManagedInstanceCore` para Session Manager / Run Command.
+- Lectura de parámetros bajo `/agent-host/*`.
+- `kms:Decrypt` de la CMK vía SSM o S3.
+- `s3:GetObject` sobre `<artifacts>/host-bundle/*`.
+- `cloudwatch:PutMetricData` en el namespace `AgentHost`.
+- `sns:Publish` al topic de alertas.
+- Escritura de logs bajo `/agent-host/*` solo si `enable_cloudwatch_logs`.
+
+No hay `ec2:*`, `iam:*`, escritura S3, `ssm:PutParameter` ni `s3:DeleteObject`.
+
+## Secretos
+
+Se crean parámetros SecureString con `REPLACE_ME` e `ignore_changes = [value]`:
+
+- `/agent-host/common/{gh_token,claude_code_oauth_token,anthropic_api_key,openai_api_key}`
+- `/agent-host/runtime/<runtime>/<secret>` según el manifest
+- `/agent-host/remote-start/token` si `enable_remote_start`
+
+El state solo contiene el placeholder. El humano carga los valores reales con
+`aws ssm put-parameter --overwrite`.
+
+## Observabilidad
+
+- SNS `${name}-alerts` con suscripción email opcional.
+- Red A: heartbeat `AgentHost/Heartbeat` faltante 15 min + presencia de CPU;
+  la alarma compuesta ejecuta `arn:aws:automate:<region>:ec2:stop`.
+- Red B: CPU <3 % durante 60 min, deshabilitada por defecto
+  (`enable_cpu_idle_safety = false`).
+- EventBridge publica cambios de estado `running`/`stopped`/`terminated` en SNS.
+- Log group `/agent-host/<name>` opcional con retención 14 días.
+- Budget `${name}-monthly` filtrado por `Project=<name>`, avisos 80 % real y
+  100 % previsto cuando hay `alert_email`.
+
+## Costo
+
+Sin NAT, EIP ni endpoints. La IP pública es efímera. Los costos relevantes son
+EC2 on-demand, EBS gp3 (root + datos), snapshots, CloudWatch opcional, KMS/S3/SNS
+y el budget. `estimated_hourly_usd` es solo una referencia para el CLI.

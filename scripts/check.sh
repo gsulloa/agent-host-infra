@@ -18,6 +18,8 @@ available() {
 }
 
 # Exclude generated caches and Git metadata; preserve whitespace in paths.
+# Besides *.sh/*.bash, include extensionless executables that start with a
+# shell shebang (bin/agent-host, host/core/provision, host/core/bin/*).
 tf_dirs=()
 shell_files=()
 while IFS= read -r -d '' file; do
@@ -31,8 +33,20 @@ while IFS= read -r -d '' file; do
 		if [[ "$found" == 0 ]]; then tf_dirs+=("$dir"); fi
 		;;
 	*.sh | *.bash) shell_files+=("$file") ;;
+	*)
+		# Only extensionless files are candidates; inspect the shebang.
+		if [[ "$(basename "$file")" != *.* ]]; then
+			first_line=""
+			IFS= read -r first_line <"$file" || true
+			case "$first_line" in
+			'#!/usr/bin/env bash' | '#!/usr/bin/env bash '* | '#!/bin/bash' | '#!/bin/bash '* | '#!/usr/bin/env sh' | '#!/usr/bin/env sh '* | '#!/bin/sh' | '#!/bin/sh '*)
+				shell_files+=("$file")
+				;;
+			esac
+		fi
+		;;
 	esac
-done < <(find . -type d \( -name .git -o -name .terraform -o -name node_modules \) -prune -o -type f \( -name '*.tf' -o -name '*.sh' -o -name '*.bash' \) -print0)
+done < <(find . -type d \( -name .git -o -name .terraform -o -name node_modules \) -prune -o -type f \( -name '*.tf' -o -name '*.sh' -o -name '*.bash' -o ! -name '*.*' \) -print0)
 
 if [[ "$mode" == --fmt ]]; then
 	if [[ ${#tf_dirs[@]} -gt 0 ]] && available terraform; then terraform fmt -recursive; fi
@@ -65,7 +79,13 @@ if [[ ${#shell_files[@]} -gt 0 ]]; then
 fi
 if [[ -d tests ]]; then
 	applicable=1
-	if available bats; then bats -r tests; fi
+	if available bats; then
+		bats -r tests
+		for dir in host/runtimes/*/tests; do
+			[[ -d "$dir" ]] || continue
+			bats -r "$dir"
+		done
+	fi
 fi
 if [[ -f .codex/config.toml ]]; then
 	applicable=1

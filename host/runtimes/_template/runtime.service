@@ -1,0 +1,18 @@
+[Unit]
+Description=Agent runtime (template)
+After=network-online.target agent-host-secrets.service
+Wants=network-online.target
+Requires=agent-host-secrets.service
+
+[Service]
+User=agent
+EnvironmentFile=-/run/agent-host/secrets.env
+EnvironmentFile=-/run/agent-host/runtime.env
+ExecStart=/usr/bin/env true
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

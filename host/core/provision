@@ -1,0 +1,308 @@
+#!/usr/bin/env bash
+# Idempotent host provisioner.
+#
+# Runs as root from cloud-init or from `agent-host provision` over SSM. It
+# installs the base toolchain, mounts the data volume, materializes secrets,
+# installs agent CLIs and the selected runtime, then enables the systemd units.
+#
+# Nothing here may contain a runtime name; the runtime is read from SSM.
+
+set -euo pipefail
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck disable=SC1091
+# shellcheck source=lib/common.sh
+source "${script_dir}/lib/common.sh"
+
+AGENT_HOST_ETC=${AGENT_HOST_ETC:-/etc/agent-host}
+AGENT_HOST_STATE_DIR=${AGENT_HOST_STATE_DIR:-/var/lib/agent-host}
+AGENT_HOST_RUNTIME_DIR=${AGENT_HOST_RUNTIME_DIR:-/opt/agent-host}
+AGENT_HOST_RUN_AS=${AGENT_HOST_RUN_AS:-agent}
+AGENT_HOST_SSM_PREFIX=${AGENT_HOST_SSM_PREFIX:-/agent-host}
+AGENT_HOST_DRY_RUN=${AGENT_HOST_DRY_RUN:-0}
+
+dry_run=0
+if [[ "$AGENT_HOST_DRY_RUN" == 1 || "$AGENT_HOST_DRY_RUN" == true ]]; then
+	dry_run=1
+fi
+
+if [[ "${EUID:-$(id -u)}" -ne 0 && "$dry_run" == 0 ]]; then
+	die 'provision must run as root'
+fi
+
+config() {
+	ssm_param "${AGENT_HOST_SSM_PREFIX}/config/$1"
+}
+
+run() {
+	if [[ "$dry_run" == 1 ]]; then
+		log info "dry-run: $*"
+		return 0
+	fi
+	"$@"
+}
+
+apt_install() {
+	run env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
+}
+
+install_base_packages() {
+	run env DEBIAN_FRONTEND=noninteractive apt-get update
+	apt_install ca-certificates curl jq unzip tar rsync gnupg lsb-release \
+		unattended-upgrades
+}
+
+install_awscli_v2() {
+	if command -v aws >/dev/null 2>&1 && aws --version 2>&1 | grep -q 'aws-cli/2'; then
+		return 0
+	fi
+	local arch tmp
+	case "$(uname -m)" in
+	aarch64 | arm64) arch=aarch64 ;;
+	x86_64 | amd64) arch=x86_64 ;;
+	*) die "unsupported architecture: $(uname -m)" ;;
+	esac
+	tmp=$(mktemp -d)
+	run curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip" -o "${tmp}/awscliv2.zip"
+	run unzip -q "${tmp}/awscliv2.zip" -d "$tmp"
+	run "${tmp}/aws/install" --update
+	rm -rf "$tmp"
+}
+
+install_node() {
+	local required=$1 installed
+	if command -v node >/dev/null 2>&1; then
+		installed=$(node --version | sed 's/^v//')
+		if [[ "$(printf '%s\n%s\n' "$required" "$installed" | sort -V | head -n1)" == "$required" ]]; then
+			return 0
+		fi
+	fi
+	local major=${required%%.*}
+	run curl -fsSL "https://deb.nodesource.com/setup_${major}.x" -o /tmp/nodesource_setup.sh
+	run bash /tmp/nodesource_setup.sh
+	apt_install nodejs
+	rm -f /tmp/nodesource_setup.sh
+}
+
+ensure_agent_user() {
+	if id -u "$AGENT_HOST_RUN_AS" >/dev/null 2>&1; then
+		return 0
+	fi
+	run useradd --create-home --shell /bin/bash --user-group "$AGENT_HOST_RUN_AS"
+}
+
+write_host_env() {
+	local runtime=$1
+	local runtime_version=$2
+	local node_version=$3
+	local agent_clis=$4
+	local local_ports=$5
+	local artifact_bucket=$6
+	local artifact_region=$7
+	local data_volume_gb=$8
+	local alerts_topic=$9
+	run install -d "$AGENT_HOST_ETC"
+	if [[ "$dry_run" == 1 ]]; then
+		log info 'dry-run: would write host.env'
+		return 0
+	fi
+	{
+		printf 'RUNTIME=%s\n' "$runtime"
+		printf 'RUNTIME_VERSION=%s\n' "$runtime_version"
+		printf 'NODE_VERSION=%s\n' "$node_version"
+		printf 'AGENT_CLIS=%s\n' "$agent_clis"
+		printf 'LOCAL_PORTS=%s\n' "$local_ports"
+		printf 'ARTIFACT_BUCKET=%s\n' "$artifact_bucket"
+		printf 'ARTIFACT_REGION=%s\n' "$artifact_region"
+		printf 'DATA_VOLUME_GB=%s\n' "$data_volume_gb"
+		printf 'SNS_TOPIC_ARN=%s\n' "$alerts_topic"
+	} >"${AGENT_HOST_ETC}/host.env"
+}
+
+write_versions_env() {
+	local source="${AGENT_HOST_RUNTIME_DIR}/versions.env"
+	if [[ ! -f "$source" ]]; then
+		log warn 'bundle has no versions.env; leaving the installed copy untouched'
+		return 0
+	fi
+	run install -d "$AGENT_HOST_ETC"
+	run install -m 0644 "$source" "${AGENT_HOST_ETC}/versions.env"
+}
+
+render_idle_conf() {
+	local idle_minutes=$1
+	local boot_grace=$2
+	local warn=$3
+	local max_uptime=$4
+	local alerts_topic=$5
+	local metrics_enabled=$6
+	if [[ "$dry_run" == 1 ]]; then
+		log info 'dry-run: would render idle.conf'
+		return 0
+	fi
+	sed \
+		-e "s|__IDLE_MINUTES__|${idle_minutes}|g" \
+		-e "s|__BOOT_GRACE_MINUTES__|${boot_grace}|g" \
+		-e "s|__WARN_MINUTES__|${warn}|g" \
+		-e "s|__MAX_UPTIME_HOURS__|${max_uptime}|g" \
+		-e "s|__SNS_TOPIC_ARN__|${alerts_topic}|g" \
+		-e "s|__METRICS_ENABLED__|${metrics_enabled}|g" \
+		"${AGENT_HOST_RUNTIME_DIR}/core/idle.conf.tmpl" >"${AGENT_HOST_ETC}/idle.conf"
+	chmod 0644 "${AGENT_HOST_ETC}/idle.conf"
+}
+
+install_agent_clis() {
+	local agent_clis=$1
+	local cli
+	local -a clis
+	IFS=',' read -ra clis <<<"$agent_clis"
+	for cli in "${clis[@]}"; do
+		[[ -n "$cli" ]] || continue
+		local installer="${AGENT_HOST_RUNTIME_DIR}/agents/${cli}/install.sh"
+		if [[ -x "$installer" ]]; then
+			log info "installing agent CLI ${cli}"
+			run "$installer"
+		else
+			log warn "agent CLI ${cli} has no installer"
+		fi
+	done
+}
+
+install_runtime() {
+	local runtime=$1
+	local runtime_version=$2
+	local runtime_dir="${AGENT_HOST_RUNTIME_DIR}/runtimes/${runtime}"
+	local current_file="${AGENT_HOST_STATE_DIR}/runtime-current"
+	local current=''
+	if [[ -f "$current_file" ]]; then
+		current=$(cat "$current_file" 2>/dev/null || true)
+	fi
+	[[ -x "${runtime_dir}/install.sh" ]] || die "runtime ${runtime} has no install.sh"
+	[[ -n "$runtime_version" ]] || die "runtime ${runtime} has no version"
+
+	if [[ -n "$current" && "$current" != "$runtime" ]]; then
+		local previous="${AGENT_HOST_RUNTIME_DIR}/runtimes/${current}"
+		if [[ -x "${previous}/uninstall.sh" ]]; then
+			log info "uninstalling previous runtime ${current}"
+			run "${previous}/uninstall.sh" || log warn "uninstall of ${current} failed"
+		fi
+	fi
+
+	run ln -sfn "$runtime_dir" "${AGENT_HOST_RUNTIME_DIR}/runtime"
+	if [[ "$dry_run" == 0 ]]; then
+		RUNTIME_VERSION="$runtime_version" run "$runtime_dir/install.sh"
+	fi
+	run install -d "$AGENT_HOST_STATE_DIR"
+	if [[ "$dry_run" == 0 ]]; then
+		printf '%s\n' "$runtime" >"$current_file"
+	fi
+}
+
+install_units() {
+	local runtime=$1
+	local runtime_dir="${AGENT_HOST_RUNTIME_DIR}/runtimes/${runtime}"
+	run install -m 0644 "${AGENT_HOST_RUNTIME_DIR}/core/systemd/agent-host-secrets.service" /etc/systemd/system/
+	run install -m 0644 "${AGENT_HOST_RUNTIME_DIR}/core/systemd/agent-host-idle.service" /etc/systemd/system/
+	run install -m 0644 "${AGENT_HOST_RUNTIME_DIR}/core/systemd/agent-host-idle.timer" /etc/systemd/system/
+	run install -m 0644 "${runtime_dir}/runtime.service" /etc/systemd/system/agent-host-runtime.service
+	run systemctl daemon-reload
+	run systemctl enable agent-host-secrets.service
+	run systemctl enable agent-host-idle.timer
+	run systemctl enable agent-host-runtime.service
+}
+
+apply_sshd_hardening() {
+	if [[ ! -d /etc/ssh/sshd_config.d ]]; then
+		return 0
+	fi
+	run install -m 0644 "${AGENT_HOST_RUNTIME_DIR}/core/sshd/99-agent-host.conf" /etc/ssh/sshd_config.d/99-agent-host.conf
+	if [[ "$dry_run" == 0 ]] && sshd -t 2>/dev/null; then
+		systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
+	fi
+}
+
+apply_unattended_upgrades() {
+	if [[ "$dry_run" == 1 ]]; then
+		log info 'dry-run: would configure unattended-upgrades'
+		return 0
+	fi
+	cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+EOF
+	cat >/etc/apt/apt.conf.d/51-agent-host-security <<'EOF'
+Unattended-Upgrade::Automatic-Reboot "false";
+EOF
+}
+
+clear_stale_hold() {
+	local boot_id_file="${AGENT_HOST_STATE_DIR}/boot-id"
+	local current_boot=''
+	if [[ -r /proc/sys/kernel/random/boot_id ]]; then
+		current_boot=$(cat /proc/sys/kernel/random/boot_id)
+	fi
+	local previous_boot=''
+	if [[ -f "$boot_id_file" ]]; then
+		previous_boot=$(cat "$boot_id_file" 2>/dev/null || true)
+	fi
+	if [[ -n "$current_boot" && "$current_boot" != "$previous_boot" ]]; then
+		run rm -f "${AGENT_HOST_STATE_DIR}/hold-until"
+		if [[ "$dry_run" == 0 ]]; then
+			printf '%s\n' "$current_boot" >"$boot_id_file"
+		fi
+	fi
+}
+
+runtime=$(config runtime)
+runtime_version=$(config runtime_version)
+node_version=$(config node_version)
+agent_clis=$(config agent_clis)
+local_ports=$(config runtime_local_ports)
+idle_minutes=$(config idle_minutes)
+boot_grace=$(config boot_grace_minutes)
+warn_minutes=$(config warn_minutes)
+max_uptime=$(config max_uptime_hours)
+alerts_topic=$(config alerts_topic_arn)
+artifact_bucket=$(config artifact_bucket)
+artifact_region=$(config artifact_region)
+data_volume_gb=$(config data_volume_gb 2>/dev/null || true)
+metrics_enabled=$(config metrics_enabled 2>/dev/null || true)
+
+data_volume_gb=${data_volume_gb:-100}
+metrics_enabled=${metrics_enabled:-1}
+[[ -n "$runtime" ]] || die 'runtime is empty in SSM'
+[[ -n "$runtime_version" ]] || die 'runtime_version is empty in SSM'
+[[ -n "$node_version" ]] || node_version=22.16.0
+
+log info "provisioning runtime ${runtime} ${runtime_version}"
+ensure_agent_user
+install_base_packages
+install_awscli_v2
+install_node "$node_version"
+
+export AGENT_HOST_DATA_VOLUME_GB=$data_volume_gb
+"${AGENT_HOST_RUNTIME_DIR}/core/bin/agent-host-mount-data"
+
+# The mount helper needs host.env for the volume size on later boots.
+write_host_env "$runtime" "$runtime_version" "$node_version" "$agent_clis" \
+	"$local_ports" "$artifact_bucket" "$artifact_region" "$data_volume_gb" "$alerts_topic"
+write_versions_env
+render_idle_conf "$idle_minutes" "$boot_grace" "$warn_minutes" "$max_uptime" \
+	"$alerts_topic" "$metrics_enabled"
+
+# secrets.env is needed by the runtime unit. It is safe to run before the
+# runtime exists because it only reads SSM.
+run "${AGENT_HOST_RUNTIME_DIR}/core/bin/agent-host-secrets"
+
+install_agent_clis "$agent_clis"
+install_runtime "$runtime" "$runtime_version"
+install_units "$runtime"
+apply_sshd_hardening
+apply_unattended_upgrades
+clear_stale_hold
+
+run systemctl restart agent-host-secrets.service
+run systemctl start agent-host-idle.timer
+run systemctl restart agent-host-runtime.service
+
+log info 'provisioning complete'

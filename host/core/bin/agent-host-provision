@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Stable SSM entrypoint: refresh the bundle and run the provisioner.
+
+set -euo pipefail
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck disable=SC1091
+# shellcheck source=../lib/common.sh
+source "${script_dir}/../lib/common.sh"
+
+"${script_dir}/agent-host-fetch-bundle"
+exec "$(dirname "$script_dir")/provision"

@@ -1,0 +1,11 @@
+region                     = "us-east-1"
+name                       = "agent-host"
+arch                       = "arm64"
+instance_type              = "m7g.large"
+agent_host_runtime         = "paseo"
+agent_host_runtime_version = null
+enable_remote_start        = true
+enable_tailscale           = false
+enable_cloudwatch_logs     = false
+max_uptime_hours           = 12
+monthly_budget_usd         = 40

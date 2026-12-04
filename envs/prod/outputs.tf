@@ -1,0 +1,60 @@
+output "instance_id" {
+  description = "EC2 instance id for the agent host."
+  value       = module.host.instance_id
+}
+
+output "region" {
+  description = "AWS region."
+  value       = var.region
+}
+
+output "runtime" {
+  description = "Active runtime adapter."
+  value       = module.host.runtime
+}
+
+output "data_volume_id" {
+  description = "Persistent data EBS volume id."
+  value       = module.host.data_volume_id
+}
+
+output "ssm_session_command" {
+  description = "SSM Session Manager command to open a shell on the host."
+  value       = module.host.ssm_session_command
+}
+
+output "ssh_config_snippet" {
+  description = "Optional ~/.ssh/config snippet that tunnels SSH over SSM."
+  value       = module.host.ssh_config_snippet
+}
+
+output "alerts_topic_arn" {
+  description = "SNS topic for host alerts."
+  value       = module.host.alerts_topic_arn
+}
+
+output "artifacts_bucket" {
+  description = "S3 bucket that stores host bundles."
+  value       = data.aws_s3_bucket.artifacts.bucket
+}
+
+output "estimated_hourly_usd" {
+  description = "Reference hourly price used for status output."
+  value       = module.host.estimated_hourly_usd
+}
+
+output "runtime_local_ports" {
+  description = "Local ports exposed by the runtime adapter."
+  value       = module.host.runtime_local_ports
+}
+
+output "remote_start_url" {
+  description = "Lambda Function URL for remote start, or null when disabled."
+  value       = try(module.remote_start[0].function_url, null)
+  sensitive   = true
+}
+
+output "remote_start_token_param" {
+  description = "SSM parameter that holds the remote-start token."
+  value       = module.host.remote_start_token_param
+}
