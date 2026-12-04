@@ -10,6 +10,7 @@ locals {
     boot_grace_minutes  = tostring(var.boot_grace_minutes)
     warn_minutes        = tostring(var.warn_minutes)
     max_uptime_hours    = tostring(var.max_uptime_hours)
+    data_volume_gb      = tostring(var.data_volume_gb)
     node_version        = var.node_version
     agent_clis          = join(",", var.agent_clis)
     runtime_local_ports = join(",", local.runtime_local_ports)

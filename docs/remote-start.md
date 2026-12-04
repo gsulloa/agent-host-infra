@@ -11,7 +11,8 @@ idle; this only covers start.
 
    ```sh
    aws ssm put-parameter --name /agent-host/remote-start/token \
-     --type SecureString --value "$(openssl rand -hex 32)" --overwrite
+     --type SecureString --key-id alias/agent-host \
+     --value "$(openssl rand -hex 32)" --overwrite
    ```
 
 3. Read the URL (it is a sensitive Terraform output):

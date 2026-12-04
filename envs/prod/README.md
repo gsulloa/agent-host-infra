@@ -27,7 +27,7 @@ son secretos y viven en `terraform.tfvars`.
 
    ```sh
    aws ssm put-parameter --overwrite --name /agent-host/common/gh_token \
-     --type SecureString --value '<pat>'
+     --type SecureString --key-id alias/agent-host --value '<pat>'
    ```
 
    Rutas: `/agent-host/common/{gh_token,claude_code_oauth_token,anthropic_api_key,openai_api_key}`,

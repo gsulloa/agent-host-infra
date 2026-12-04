@@ -182,6 +182,35 @@ EOF
 	[ "$(wc -l <"$FAKE_WALL_LOG" | tr -d ' ')" -eq 1 ]
 }
 
+@test "interactive shell sessions do not keep the host alive" {
+	export AGENT_HOST_NOW=1699993000
+	export AGENT_HOST_SHELL_SESSIONS=1
+	export FAKE_ACTIVITY_JSON='{"runtime":"fake","status":"ok","active":false,"signals":{},"reasons":[]}'
+
+	run "$CHECK"
+
+	[ "$status" -eq 0 ]
+	[ "$(state '.decision')" = "shutdown" ]
+	[ "$(state '.reason')" = "idle" ]
+	[ "$(state '.core_signals.shell_sessions_active')" = "1" ]
+}
+
+@test "a new activity episode warns again near T-5" {
+	export AGENT_HOST_NOW=1699991600
+	export FAKE_ACTIVITY_JSON='{"runtime":"fake","status":"ok","active":false,"signals":{},"reasons":[]}'
+	run "$CHECK"
+
+	export AGENT_HOST_NOW=1699991620
+	export FAKE_ACTIVITY_JSON='{"runtime":"fake","status":"ok","active":true,"signals":{},"reasons":[]}'
+	run "$CHECK"
+
+	export AGENT_HOST_NOW=1699993200
+	export FAKE_ACTIVITY_JSON='{"runtime":"fake","status":"ok","active":false,"signals":{},"reasons":[]}'
+	run "$CHECK"
+
+	[ "$(wc -l <"$FAKE_WALL_LOG" | tr -d ' ')" -eq 2 ]
+}
+
 @test "a concurrent run exits without touching state" {
 	export FAKE_ACTIVITY_SLEEP=2
 	"$CHECK" >/dev/null 2>&1 &

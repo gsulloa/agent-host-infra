@@ -55,7 +55,7 @@ añadir uno está en [docs/runtimes.md](docs/runtimes.md).
 3. **Secretos** (fuera del repo; Terraform crea placeholders `REPLACE_ME`):
 
    ```sh
-   aws ssm put-parameter --overwrite --type SecureString \
+   aws ssm put-parameter --overwrite --type SecureString --key-id alias/agent-host \
      --name /agent-host/common/gh_token --value '<pat>'
    ```
 

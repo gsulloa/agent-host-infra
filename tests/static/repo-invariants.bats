@@ -58,6 +58,22 @@ setup() {
 	done
 }
 
+@test "EC2 safety and encryption defaults are enforced" {
+	grep -q 'http_tokens *= *"required"' modules/host/compute.tf
+	grep -q 'instance_initiated_shutdown_behavior *= *"stop"' modules/host/compute.tf
+	grep -q 'disable_api_termination *= *true' modules/host/compute.tf
+	grep -q 'encrypted *= *true' modules/host/storage.tf
+	grep -q 'prevent_destroy *= *true' modules/host/storage.tf
+}
+
+@test "SSM publishes the data volume size used by the mount helper" {
+	grep -q 'data_volume_gb *= *tostring(var.data_volume_gb)' modules/host/ssm.tf
+}
+
+@test "terraform plan artifacts are not tracked" {
+	! git ls-files | grep -E '\.tfplan$'
+}
+
 @test "no AWS access keys are committed" {
 	! git grep -qE 'AKIA[0-9A-Z]{16}' -- . ':(exclude)*.md'
 }

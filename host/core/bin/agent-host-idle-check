@@ -129,8 +129,12 @@ if shell_sessions_active; then
 fi
 core_signals=$(printf '{"shell_sessions_active":%s,"runtime_status":"%s"}' "$shell_active" "$runtime_status")
 
-if [[ "$runtime_active" == 1 || "$shell_active" == 1 ]]; then
+# Only a running agent keeps the host alive (plan decision 6). Interactive
+# shells are reported in core_signals for diagnostics but do not reset idle.
+if [[ "$runtime_active" == 1 ]]; then
 	last_activity=$now
+	# A new activity episode should warn again when it next approaches T-5.
+	rm -f "${AGENT_HOST_STATE_DIR}/notified-idle-${boot_time}-"* 2>/dev/null || true
 fi
 
 pinned=0
@@ -164,7 +168,7 @@ elif [[ "$uptime_seconds" -lt $((BOOT_GRACE_MIN * 60)) ]]; then
 	reason=boot_grace
 elif [[ "$hold_active" == 1 ]]; then
 	reason=hold
-elif [[ "$runtime_active" == 1 || "$shell_active" == 1 ]]; then
+elif [[ "$runtime_active" == 1 ]]; then
 	reason=active
 elif [[ "$idle_seconds" -ge $((IDLE_LIMIT_MIN * 60)) ]]; then
 	decision=shutdown
@@ -173,7 +177,7 @@ fi
 
 warn_seconds=$(((IDLE_LIMIT_MIN - WARN_MIN) * 60))
 if [[ "$decision" == keep && "$pinned" == 0 && "$hold_active" == 0 &&
-	"$runtime_active" == 0 && "$shell_active" == 0 &&
+	"$runtime_active" == 0 &&
 	"$idle_seconds" -ge "$warn_seconds" && "$idle_seconds" -lt $((IDLE_LIMIT_MIN * 60)) ]]; then
 	notify_once "idle-${boot_time}-${warn_seconds}" \
 		"Agent host will shut down in ${WARN_MIN} minutes. Run 'agent-host hold 1h' to keep it up."

@@ -72,7 +72,7 @@ values outside the repo:
 
 ```sh
 aws ssm put-parameter --overwrite --name /agent-host/common/gh_token \
-  --type SecureString --value '<pat>'
+  --type SecureString --key-id alias/agent-host --value '<pat>'
 ```
 
 Then restart the materializer and the runtime:

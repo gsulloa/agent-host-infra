@@ -48,6 +48,13 @@ teardown() {
 	done
 }
 
+@test "uninstall preserves persistent runtime state" {
+	for dir in "$RUNTIMES"/*; do
+		[[ -d "$dir" ]] || continue
+		! grep -q 'rm -rf' "$dir/uninstall.sh"
+	done
+}
+
 @test "activity returns valid contract JSON in under 10 seconds" {
 	fake_bin "$TMPDIR_TEST/bin" "$REPO_ROOT/host/runtimes/paseo/fixtures/paseo-ls-running.json" reachable 0 0
 	export PATH="$TMPDIR_TEST/bin:$PATH"

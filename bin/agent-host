@@ -16,6 +16,7 @@ RUNTIME=${RUNTIME:-}
 LOCAL_PORTS=${LOCAL_PORTS:-6767}
 HOURLY_PRICE=${HOURLY_PRICE:-}
 REMOTE_START_URL=${REMOTE_START_URL:-}
+SSH_CONFIG_SNIPPET=${SSH_CONFIG_SNIPPET:-}
 SSM_ONLINE_TIMEOUT=${SSM_ONLINE_TIMEOUT:-180}
 HEALTH_RETRIES=${HEALTH_RETRIES:-60}
 HEALTH_INTERVAL=${HEALTH_INTERVAL:-5}
@@ -65,6 +66,7 @@ load_config() {
 	LOCAL_PORTS=${LOCAL_PORTS:-6767}
 	HOURLY_PRICE=${HOURLY_PRICE:-}
 	REMOTE_START_URL=${REMOTE_START_URL:-}
+	SSH_CONFIG_SNIPPET=${SSH_CONFIG_SNIPPET:-}
 }
 
 aws_cli() {
@@ -173,12 +175,16 @@ cmd_status() {
 	if [[ "$state" == "running" ]]; then
 		output=$(ssm_run 30 'sudo -u agent /opt/agent-host/runtime/health.sh >/dev/null 2>&1 && echo healthy || echo unhealthy; cat /var/lib/agent-host/state.json 2>/dev/null || true' 2>/dev/null || true)
 		printf '%s\n' "$output"
-		local launched uptime
+		local launched uptime_seconds
 		launched=$(aws_cli ec2 describe-instances --instance-ids "$INSTANCE_ID" \
 			--query 'Reservations[0].Instances[0].LaunchTime' --output text)
-		uptime=$(aws_cli ec2 describe-instances --instance-ids "$INSTANCE_ID" \
-			--query 'Reservations[0].Instances[0].StateTransitionReason' --output text)
-		printf 'launched: %s\n%s\n' "$launched" "$uptime"
+		printf 'launched: %s\n' "$launched"
+		uptime_seconds=$(jq -nr --arg t "$launched" \
+			'(now - ($t | fromdateiso8601)) | floor' 2>/dev/null || true)
+		if [[ "$uptime_seconds" =~ ^[0-9]+$ ]]; then
+			printf 'uptime:   %dh %dm\n' \
+				$((uptime_seconds / 3600)) $(((uptime_seconds % 3600) / 60))
+		fi
 		if [[ -n "$HOURLY_PRICE" ]]; then
 			printf 'hourly:   $%s\n' "$HOURLY_PRICE"
 		fi
@@ -188,6 +194,12 @@ cmd_status() {
 cmd_ssh() {
 	require_cmd aws
 	require_instance
+	if [[ -n "$SSH_CONFIG_SNIPPET" ]]; then
+		log 'add this to ~/.ssh/config:'
+		printf '%b\n' "$SSH_CONFIG_SNIPPET" >&2
+	else
+		log 'no ssh snippet cached; run agent-host refresh-config to print it'
+	fi
 	aws_cli ssm start-session --target "$INSTANCE_ID"
 }
 
@@ -239,7 +251,7 @@ cmd_hold() {
 	local seconds until
 	seconds=$(parse_duration "$1")
 	until=$(($(date +%s) + seconds))
-	ssm_run 30 "sudo mkdir -p /var/lib/agent-host && echo ${until} | sudo tee /var/lib/agent-host/hold-until >/dev/null" >/dev/null ||
+	ssm_run 30 "sudo mkdir -p /var/lib/agent-host && printf '%s\n' ${until} | sudo tee /var/lib/agent-host/hold-until.tmp >/dev/null && sudo mv /var/lib/agent-host/hold-until.tmp /var/lib/agent-host/hold-until" >/dev/null ||
 		die 'could not write the hold file'
 	log "idle shutdown held until epoch ${until}"
 }
@@ -301,6 +313,8 @@ cmd_refresh() {
 		printf 'LOCAL_PORTS=%s\n' "$(jq -r '(.runtime_local_ports.value // []) | join(",")' <<<"$json" 2>/dev/null || echo 6767)"
 		printf 'HOURLY_PRICE=%s\n' "$(jq -r '.estimated_hourly_usd.value // empty' <<<"$json")"
 		printf 'REMOTE_START_URL=%s\n' "$(jq -r '.remote_start_url.value // empty' <<<"$json")"
+		printf 'SSH_CONFIG_SNIPPET=%s\n' \
+			"$(jq -r '(.ssh_config_snippet.value // empty) | gsub("\n"; "\\n")' <<<"$json")"
 	} >"$CONFIG_FILE"
 	chmod 0600 "$CONFIG_FILE"
 	log "wrote ${CONFIG_FILE}"
