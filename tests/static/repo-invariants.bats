@@ -6,11 +6,39 @@ setup() {
 	cd "$REPO_ROOT"
 }
 
+# Only scan source trees, including untracked sources, and prune generated caches.
+generic_layers_clean() {
+ local root=$1 dir
+ for dir in modules bin host/core host/agents; do
+  [[ -d "$root/$dir" ]] || continue
+  if grep -ri --exclude-dir=.terraform --exclude-dir=.git --exclude-dir=node_modules 'paseo' "$root/$dir"; then
+   return 1
+  fi
+ done
+}
+
 @test "generic layers do not embed a runtime name" {
-	for dir in modules bin host/core host/agents; do
-		[[ -d "$dir" ]] || continue
-		! grep -ri 'paseo' "$dir"
-	done
+ generic_layers_clean "$REPO_ROOT"
+}
+
+@test "generic scan ignores provider caches but detects real source" {
+ local tree
+ tree=$(mktemp -d)
+ mkdir -p "$tree/modules/example/.terraform/providers/nested"
+ printf 'paseo\000provider' > "$tree/modules/example/.terraform/providers/nested/provider"
+ run generic_layers_clean "$tree"
+ [ "$status" -eq 0 ]
+ printf 'paseo\n' > "$tree/modules/example/main.tf"
+ run generic_layers_clean "$tree"
+ rm -rf "$tree"
+ [ "$status" -ne 0 ]
+}
+
+@test "required daemon fixtures are tracked and other logs ignored" {
+ for name in daemon-log-empty daemon-log-metrics; do
+  git ls-files --error-unmatch "host/runtimes/paseo/fixtures/$name.log"
+ done
+ git check-ignore -q host/runtimes/paseo/fixtures/operational.log
 }
 
 @test "network module has no ingress rules" {

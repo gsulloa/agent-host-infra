@@ -5,7 +5,8 @@ Run with `bats` (not installed in every environment; the gate prints an
 
 ```sh
 bats -r tests                      # all tests
-bats tests/core                    # idle watcher + secrets
+bats tests/core                    # idle watcher + secrets + data mounting
+bats tests/cli                     # literal config and precedence
 bats tests/contract                # every runtime adapter
 bats tests/static                  # repo invariants
 bats host/runtimes/paseo/tests     # Paseo adapter fixtures
@@ -19,14 +20,23 @@ make runtime-check                 # contract tests only
   uptime, T-5 warning once, concurrent-run lock. Uses
   `tests/fixtures/runtime-fake` and fake `systemctl`/`wall`; the test creates a
   fake `timeout` itself.
+- `tests/core/mount-data.bats`: delayed/missing attachment, bounded retries,
+  block identity/root ancestry, aliases, ambiguity, signatures/partitions/busy
+  disks, probe failure, UUID mounting, idempotency, dry-run and stale fstab.
+  The Python fake journals every command and never accesses real devices.
+- `tests/cli/config.bats`: fake AWS argv verifies file/env/default precedence,
+  empty env, tunnel overrides, literal parsing, key allowlist and timeouts.
 - `tests/core/secrets.bats`: env materialization, `REPLACE_ME` skip, `0600`,
   no values in output, clear failure without a runtime.
 - `tests/contract/runtime-contract.bats`: manifest keys, executable scripts and
   shebangs, activity JSON contract and degradation, `connect --info` secrecy,
-  health success/failure, `shellcheck`.
+  health success/failure, persistent mount dependencies/guard/lifetime and
+  preserved unit hardening, `shellcheck`.
 - `tests/static/repo-invariants.bats`: no runtime name in generic layers, no
   ingress, cloud-init size, sshd hardening, idle template keys, untracked
-  generated/secret files, executable entrypoints, no AWS access keys.
+  generated/secret files, executable entrypoints, no AWS access keys. Source
+  scanning excludes provider caches and still catches real generic-layer code;
+  the two daemon-log fixtures must be tracked (stage them before the gate).
 - `tests/static/remote-start.bats`: the start handler returns `401` before any
   EC2 call and the token/URL configuration stays start-only.
 - `host/runtimes/paseo/tests`: fixture-driven activity and health/connect tests.

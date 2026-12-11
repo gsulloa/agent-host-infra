@@ -126,3 +126,18 @@ teardown() {
 		fi
 	done
 }
+
+@test "runtime units require and track the persistent home mount" {
+ for dir in "$RUNTIMES"/*; do
+  [[ -d "$dir" ]] || continue
+  unit="$dir/runtime.service"
+  grep -qx 'RequiresMountsFor=/home/agent' "$unit"
+  grep -qx 'ConditionPathIsMountPoint=/home/agent' "$unit"
+  grep -qx 'BindsTo=home-agent.mount' "$unit"
+  grep '^After=' "$unit" | grep -qw home-agent.mount
+  grep '^After=' "$unit" | grep -qw agent-host-secrets.service
+  grep -qx 'Requires=agent-host-secrets.service' "$unit"
+ done
+ grep -qx 'NoNewPrivileges=true' "$RUNTIMES/paseo/runtime.service"
+ grep -qx 'ProtectSystem=full' "$RUNTIMES/paseo/runtime.service"
+}

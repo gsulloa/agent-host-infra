@@ -12,6 +12,8 @@ backend.hcl
 override.tf
 crash.log
 *.log
+!host/runtimes/paseo/fixtures/daemon-log-empty.log
+!host/runtimes/paseo/fixtures/daemon-log-metrics.log
 logs/
 __pycache__/
 *.pyc

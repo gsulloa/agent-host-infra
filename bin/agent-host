@@ -10,17 +10,6 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd "${SCRIPT_DIR}/.." && pwd)
 CONFIG_FILE="${AGENT_HOST_CONFIG:-${REPO_ROOT}/.agent-host.env}"
 
-AWS_REGION=${AWS_REGION:-us-east-1}
-INSTANCE_ID=${INSTANCE_ID:-}
-RUNTIME=${RUNTIME:-}
-LOCAL_PORTS=${LOCAL_PORTS:-6767}
-HOURLY_PRICE=${HOURLY_PRICE:-}
-REMOTE_START_URL=${REMOTE_START_URL:-}
-SSH_CONFIG_SNIPPET=${SSH_CONFIG_SNIPPET:-}
-SSM_ONLINE_TIMEOUT=${SSM_ONLINE_TIMEOUT:-180}
-HEALTH_RETRIES=${HEALTH_RETRIES:-60}
-HEALTH_INTERVAL=${HEALTH_INTERVAL:-5}
-
 usage() {
 	cat <<'EOF'
 Usage: agent-host <command> [options]
@@ -51,15 +40,19 @@ require_cmd() {
 }
 
 load_config() {
-	[[ -r "$CONFIG_FILE" ]] || return 0
 	local key value
-	while IFS='=' read -r key value; do
-		[[ -n "$key" && "$key" != \#* ]] || continue
-		[[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] || continue
-		if [[ -z "${!key:-}" ]]; then
-			export "$key=$value"
-		fi
-	done <"$CONFIG_FILE"
+	if [[ -r "$CONFIG_FILE" ]]; then
+		while IFS='=' read -r key value || [[ -n "$key" ]]; do
+			case "$key" in
+			AWS_REGION | INSTANCE_ID | RUNTIME | LOCAL_PORTS | HOURLY_PRICE | REMOTE_START_URL | SSH_CONFIG_SNIPPET | SSM_ONLINE_TIMEOUT | HEALTH_RETRIES | HEALTH_INTERVAL)
+				# Presence, rather than a nonempty value, preserves explicit empty env.
+				if [[ -z "${!key+x}" ]]; then
+					export "$key=$value"
+				fi
+				;;
+			esac
+		done <"$CONFIG_FILE"
+	fi
 	AWS_REGION=${AWS_REGION:-us-east-1}
 	INSTANCE_ID=${INSTANCE_ID:-}
 	RUNTIME=${RUNTIME:-}
@@ -67,6 +60,9 @@ load_config() {
 	HOURLY_PRICE=${HOURLY_PRICE:-}
 	REMOTE_START_URL=${REMOTE_START_URL:-}
 	SSH_CONFIG_SNIPPET=${SSH_CONFIG_SNIPPET:-}
+	SSM_ONLINE_TIMEOUT=${SSM_ONLINE_TIMEOUT:-180}
+	HEALTH_RETRIES=${HEALTH_RETRIES:-60}
+	HEALTH_INTERVAL=${HEALTH_INTERVAL:-5}
 }
 
 aws_cli() {

@@ -68,6 +68,11 @@ RUNTIME_SUPPORTS_RELAY=true
 
 - `User=agent`, `EnvironmentFile=-/run/agent-host/secrets.env` and
   `EnvironmentFile=-/run/agent-host/runtime.env`.
+- `RequiresMountsFor=/home/agent` orders and requires the persistent mount
+  from fstab, and `ConditionPathIsMountPoint=/home/agent` prevents writing on
+  root when that fstab entry is missing. `BindsTo=home-agent.mount` with
+  `After=home-agent.mount` stops the runtime if the mount disappears. Keep the
+  existing network and secrets dependencies. This applies to `_template` too.
 - `Restart=on-failure`, `KillSignal=SIGTERM`, `TimeoutStopSec=60`.
 - Bind to `127.0.0.1`; the host has no ingress. Remote access is relay or SSM.
 - Do not store secrets in the unit; they come from `/run` (tmpfs).

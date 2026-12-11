@@ -1,14 +1,6 @@
 #!/usr/bin/env bash
-# Mount the persistent data volume on /home/agent.
-#
-# Resolution order:
-#   1. filesystem label agent-host-data
-#   2. the only non-root disk without a filesystem whose size is close to
-#      AGENT_HOST_DATA_VOLUME_GB (from host.env)
-#   3. fail with an actionable message if the choice is ambiguous
-#
-# The root device is never formatted.
-
+# Discover the persistent filesystem without guessing an NVMe device number.
+# Block identities and ancestry must be known before any mount/format operation.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -16,92 +8,180 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../lib/common.sh
 source "${script_dir}/../lib/common.sh"
 
-AGENT_HOST_ETC=${AGENT_HOST_ETC:-/etc/agent-host}
 AGENT_HOST_DATA_VOLUME_GB=${AGENT_HOST_DATA_VOLUME_GB:-}
-AGENT_HOST_DRY_RUN=${AGENT_HOST_DRY_RUN:-0}
-
-dry_run=0
-if [[ "$AGENT_HOST_DRY_RUN" == 1 || "$AGENT_HOST_DRY_RUN" == true ]]; then
-	dry_run=1
-fi
+AGENT_HOST_DATA_ATTEMPTS=${AGENT_HOST_DATA_ATTEMPTS:-25}
+AGENT_HOST_DATA_INTERVAL=${AGENT_HOST_DATA_INTERVAL:-5}
+mountpoint=${AGENT_HOST_DATA_MOUNTPOINT:-/home/agent}
+fstab=${AGENT_HOST_DATA_FSTAB:-/etc/fstab}
+state_file="${AGENT_HOST_ETC}/data-volume.env"
+label=agent-host-data
 
 if [[ -z "$AGENT_HOST_DATA_VOLUME_GB" && -f "${AGENT_HOST_ETC}/host.env" ]]; then
 	AGENT_HOST_DATA_VOLUME_GB=$(read_kv "${AGENT_HOST_ETC}/host.env" DATA_VOLUME_GB)
 fi
-[[ -n "$AGENT_HOST_DATA_VOLUME_GB" ]] || AGENT_HOST_DATA_VOLUME_GB=100
+AGENT_HOST_DATA_VOLUME_GB=${AGENT_HOST_DATA_VOLUME_GB:-100}
+# Bound input length before arithmetic, including leading zeroes, to avoid overflow.
+for value in "$AGENT_HOST_DATA_ATTEMPTS" "$AGENT_HOST_DATA_INTERVAL" "$AGENT_HOST_DATA_VOLUME_GB"; do
+	[[ "$value" =~ ^[0-9]{1,5}$ ]] || die 'data size and wait settings must be bounded integers'
+done
+attempts=$((10#$AGENT_HOST_DATA_ATTEMPTS))
+interval=$((10#$AGENT_HOST_DATA_INTERVAL))
+expected=$((10#$AGENT_HOST_DATA_VOLUME_GB))
+((attempts >= 1 && attempts <= 1000 && interval <= 300 && expected >= 1)) ||
+	die 'data attempts must be 1..1000, interval 0..300 seconds, and size positive'
 
-mountpoint=/home/agent
-state_file="${AGENT_HOST_ETC}/data-volume.env"
+# Probe all signatures, including partition tables, not only filesystem TYPE.
+probe() {
+	local rc=0
+	signature=$(blkid -p -o export "$1" 2>/dev/null) || rc=$?
+	case "$rc" in
+	0) [[ -n "$signature" ]] || die "empty successful blkid result for $1" ;;
+	2) [[ -z "$signature" ]] || die "unrecognized signature on $1" ;;
+	*) die "cannot safely probe $1 (blkid exit $rc); inspect the attachment manually" ;;
+	esac
+}
 
-if mountpoint -q "$mountpoint"; then
-	if [[ -n "$AGENT_HOST_RUN_AS" ]] && id -u "$AGENT_HOST_RUN_AS" >/dev/null 2>&1; then
-		chown "$AGENT_HOST_RUN_AS:$AGENT_HOST_RUN_AS" "$mountpoint"
+# Each discovery is a fresh snapshot; retry only a safely established absence.
+discover() {
+	local topology root_id root_ids matches count candidate children mounts type size delta blocked=0
+	device=''
+	uuid=''
+	root_id=$(findmnt -rn -o MAJ:MIN --target /) || die 'cannot identify root filesystem'
+	[[ "$root_id" =~ ^[0-9]+:[0-9]+$ ]] || die 'cannot identify root block identity'
+	topology=$(lsblk --bytes --paths --json --output NAME,MAJ:MIN,SIZE,TYPE,FSTYPE,LABEL,UUID,MOUNTPOINTS) ||
+		die 'cannot read block topology'
+	# Keep ancestors for every node, including device-mapper roots with several parents.
+	nodes=$(jq -ce '
+  def walknodes($parents): .[] | . as $n |
+   {node: $n, ancestors: $parents}, (($n.children // []) | walknodes($parents + [$n["maj:min"]]));
+  .blockdevices | select(type == "array" and length > 0) | [walknodes([])] |
+  select(all(.[]; (.node.name | type == "string") and
+    (.node["maj:min"] | test("^[0-9]+:[0-9]+$")) and
+    (.node.type | type == "string") and
+    (.node.name | startswith("/dev/")) and
+    (.node.mountpoints | type == "array") and
+    (all(.node.mountpoints[]; . == null or type == "string")) and
+    (.node | has("fstype") and has("label") and has("uuid"))))' <<<"$topology") || die 'uninterpretable block topology'
+	root_ids=$(jq -ce --arg root "$root_id" '
+  [.[] | select(.node["maj:min"] == $root) | .ancestors + [$root]] |
+  select(length > 0) | add | unique' <<<"$nodes") || die 'root not found in block topology'
+	matches=$(jq -c --arg label "$label" '[.[].node | select(.label == $label)] | unique_by(.["maj:min"])' <<<"$nodes")
+	count=$(jq 'length' <<<"$matches")
+	((count <= 1)) || die "multiple filesystems labeled $label; detach extra volumes or correct labels"
+	if ((count == 1)); then
+		candidate=$(jq -c '.[0]' <<<"$matches")
+		device=$(jq -r '.name' <<<"$candidate")
+		# Refuse the root, ancestors, partitions and any disk containing children.
+		jq -e --argjson roots "$root_ids" '
+   .["maj:min"] as $id | ($roots | index($id) | not)' <<<"$candidate" >/dev/null ||
+			die "data label resolves to root or its ancestor: $device"
+		jq -e '.type == "disk" and ((.children // []) | length == 0) and
+   .fstype == "ext4" and (.uuid | type == "string" and length > 0)' <<<"$candidate" >/dev/null ||
+			die "labeled data disk $device has unexpected topology/filesystem; inspect manually"
+		mounts=$(jq -c '[.mountpoints[]? | select(. != null)]' <<<"$candidate")
+		jq -e --arg target "$mountpoint" 'all(.[]; . == $target)' <<<"$mounts" >/dev/null ||
+			die "data disk $device is mounted elsewhere"
+		probe "$device"
+		if ! grep -qx 'TYPE=ext4' <<<"$signature" || ! grep -qx "LABEL=$label" <<<"$signature"; then
+			die "data label/filesystem probe disagrees for $device"
+		fi
+		uuid=$(jq -r '.uuid' <<<"$candidate")
+		grep -qx "UUID=$uuid" <<<"$signature" || die "data UUID probe disagrees for $device"
+		needs_format=0
+		return
 	fi
-	log info "${mountpoint} is already mounted"
-	exit 0
-fi
-
-device=''
-if command -v blkid >/dev/null 2>&1; then
-	device=$(blkid -L agent-host-data 2>/dev/null || true)
-fi
-
-if [[ -z "$device" ]]; then
-	root_source=$(findmnt -n -o SOURCE / 2>/dev/null || true)
-	root_disk=''
-	if [[ -n "$root_source" ]]; then
-		root_disk=$(lsblk -no PKNAME "$root_source" 2>/dev/null | head -n1 || true)
-	fi
-	[[ -n "$root_disk" ]] || root_disk=$(basename "$root_source")
 
 	candidates=()
-	while read -r name size type; do
+	while IFS= read -r candidate; do
+		type=$(jq -r '.type' <<<"$candidate")
 		[[ "$type" == disk ]] || continue
-		[[ "$(basename "$name")" == "$root_disk" ]] && continue
-		# Skip disks that already contain a filesystem; those need a human.
-		[[ -n "$(blkid -p -o value -s TYPE "$name" 2>/dev/null || true)" ]] && continue
-		size_gb=$((size / 1024 / 1024 / 1024))
-		delta=$((size_gb - AGENT_HOST_DATA_VOLUME_GB))
-		if [[ "$delta" -lt 0 ]]; then
-			delta=$((-delta))
+		jq -e --argjson roots "$root_ids" '
+   .["maj:min"] as $id | ($roots | index($id) | not)' <<<"$candidate" >/dev/null || continue
+		size=$(jq -r '.size' <<<"$candidate")
+		[[ "$size" =~ ^[0-9]{1,18}$ ]] || die 'invalid block size'
+		delta=$((size / 1024 / 1024 / 1024 - expected))
+		((delta >= 0)) || delta=$((-delta))
+		((delta <= 5)) || continue
+		children=$(jq '(.children // []) | length' <<<"$candidate")
+		mounts=$(jq '[.mountpoints[]? | select(. != null)] | length' <<<"$candidate")
+		if ((children > 0 || mounts > 0)) || [[ "$(jq -r '.fstype // ""' <<<"$candidate")" != '' ]]; then
+			blocked=1
+			continue
 		fi
-		if [[ "$delta" -le 5 ]]; then
-			candidates+=("$name")
+		device=$(jq -r '.name' <<<"$candidate")
+		probe "$device"
+		if [[ -n "$signature" ]]; then
+			blocked=1
+			continue
 		fi
-	done < <(lsblk -bdpno NAME,SIZE,TYPE 2>/dev/null)
-
-	if [[ ${#candidates[@]} -eq 1 ]]; then
+		candidates+=("$device")
+	done < <(jq -c '[.[].node] | unique_by(.["maj:min"])[]' <<<"$nodes")
+	((${#candidates[@]} <= 1)) || die 'ambiguous data disks; label the intended filesystem or detach extra disks'
+	((blocked == 0)) || die 'data-sized disk contains partitions, signatures or mounts; inspect attachment/label manually'
+	device=''
+	if ((${#candidates[@]} == 1)); then
 		device=${candidates[0]}
-	elif [[ ${#candidates[@]} -gt 1 ]]; then
-		die "ambiguous data disk: ${candidates[*]}; label the volume agent-host-data or detach the extra disks"
+		needs_format=1
 	fi
-fi
+}
 
-[[ -n "$device" ]] || die "could not find the data disk (expected ~${AGENT_HOST_DATA_VOLUME_GB} GiB); attach it and retry"
+for ((attempt = 1; attempt <= attempts; attempt++)); do
+	discover
+	[[ -z "$device" ]] || break
+	((attempt == attempts)) || sleep "$interval"
+done
+[[ -n "$device" ]] || die "data disk wait exhausted after $attempts attempts (expected ~$expected GiB); check EBS attachment/label and run make provision"
 
-if [[ "$dry_run" == 1 ]]; then
-	log info "dry-run: would format and mount ${device} on ${mountpoint}"
+if mountpoint -q "$mountpoint"; then
+	mounted_id=$(findmnt -rn -o MAJ:MIN --mountpoint "$mountpoint") || die 'cannot identify existing data mount'
+	selected_id=$(jq -r --arg dev "$device" '.[] | select(.node.name == $dev) | .node["maj:min"]' <<<"$nodes" | sort -u)
+	[[ "$needs_format" == 0 && "$mounted_id" == "$selected_id" ]] || die 'unexpected filesystem at data mountpoint; refusing root/bind mount'
+	if [[ "$AGENT_HOST_DRY_RUN" != 1 && "$AGENT_HOST_DRY_RUN" != true ]] &&
+		[[ -n "$AGENT_HOST_RUN_AS" ]] && id -u "$AGENT_HOST_RUN_AS" >/dev/null 2>&1; then
+		chown "$AGENT_HOST_RUN_AS:$AGENT_HOST_RUN_AS" "$mountpoint"
+	fi
+	log info "$mountpoint already contains the expected persistent filesystem"
 	exit 0
 fi
 
-if [[ -z "$(blkid -p -o value -s TYPE "$device" 2>/dev/null || true)" ]]; then
-	log info "formatting ${device} with ext4 label agent-host-data"
-	mkfs.ext4 -F -L agent-host-data "$device"
+# An existing target must already refer to the selected filesystem. A blank
+# disk has no UUID yet, so any preexisting target requires human inspection.
+if [[ -f "$fstab" ]]; then
+	awk -v target="$mountpoint" -v source="UUID=$uuid" '
+  $1 !~ /^#/ && $2 == target && $1 != source {bad=1}
+  END {exit bad}' "$fstab" || die 'fstab data mount points to another filesystem; inspect and correct it manually'
 fi
 
-uuid=$(blkid -p -o value -s UUID "$device")
-[[ -n "$uuid" ]] || die "could not read the filesystem UUID of ${device}"
-
-install -d "$AGENT_HOST_ETC"
-printf 'DATA_DEVICE=%s\nDATA_UUID=%s\n' "$device" "$uuid" >"$state_file"
-
-if ! grep -q "UUID=${uuid}[[:space:]]" /etc/fstab 2>/dev/null; then
-	printf 'UUID=%s %s ext4 defaults,nofail 0 2\n' "$uuid" "$mountpoint" >>/etc/fstab
+if [[ "$AGENT_HOST_DRY_RUN" == 1 || "$AGENT_HOST_DRY_RUN" == true ]]; then
+	log info "dry-run: selected $device for $mountpoint (format=$needs_format)"
+	exit 0
 fi
-
+if [[ "$needs_format" == 1 ]]; then
+	# Probe again immediately before mkfs; never force past existing signatures.
+	probe "$device"
+	[[ -z "$signature" ]] || die "signature appeared on $device; refusing format"
+	mkfs.ext4 -L "$label" "$device"
+	uuid=$(blkid -p -o value -s UUID "$device")
+fi
+[[ "$uuid" =~ ^[a-zA-Z0-9-]+$ ]] || die "could not read a valid filesystem UUID of $device"
+# Refuse a stale fstab target rather than silently mounting another filesystem.
+if [[ -f "$fstab" ]]; then
+	awk -v target="$mountpoint" -v source="UUID=$uuid" '
+  $1 !~ /^#/ && $2 == target && $1 != source {bad=1}
+  END {exit bad}' "$fstab" || die 'fstab data mount points to another filesystem; inspect and correct it manually'
+fi
+install -d "$AGENT_HOST_ETC" "$mountpoint"
+mount --source "UUID=$uuid" --target "$mountpoint"
+mounted_id=$(findmnt -rn -o MAJ:MIN --mountpoint "$mountpoint") || die 'cannot verify mounted data filesystem'
+selected_id=$(jq -r --arg dev "$device" '.[] | select(.node.name == $dev) | .node["maj:min"]' <<<"$nodes" | sort -u)
+[[ "$mounted_id" == "$selected_id" ]] || die 'mounted filesystem does not match the selected data disk'
+if ! awk -v target="$mountpoint" -v source="UUID=$uuid" '
+ $1 == source && $2 == target {found=1} END {exit !found}' "$fstab" 2>/dev/null; then
+	printf 'UUID=%s %s ext4 defaults,nofail 0 2\n' "$uuid" "$mountpoint" >>"$fstab"
+fi
 systemctl daemon-reload 2>/dev/null || true
-mount "$mountpoint"
+printf 'DATA_DEVICE=%s\nDATA_UUID=%s\n' "$device" "$uuid" >"$state_file"
 if [[ -n "$AGENT_HOST_RUN_AS" ]] && id -u "$AGENT_HOST_RUN_AS" >/dev/null 2>&1; then
 	chown "$AGENT_HOST_RUN_AS:$AGENT_HOST_RUN_AS" "$mountpoint"
 fi
-log info "mounted ${device} on ${mountpoint}"
+log info "mounted $device on $mountpoint"
