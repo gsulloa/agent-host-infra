@@ -59,12 +59,17 @@ añadir uno está en [docs/runtimes.md](docs/runtimes.md).
      --name /agent-host/common/gh_token --value '<pat>'
    ```
 
-   Rutas en [envs/prod/README.md](envs/prod/README.md).
+   Completa también la contraseña del runtime, la autenticación de los agentes
+   elegidos y el token de remote start si se habilita. Después de sustituir los
+   placeholders, refresca el CLI y vuelve a provisionar como indica el paso 4.
+   Rutas en
+   [envs/prod/README.md](envs/prod/README.md).
 
 4. **CLI local**:
 
    ```sh
    ./bin/agent-host refresh-config   # cachea outputs en .agent-host.env
+   ./bin/agent-host provision        # con la instancia inicial aún online en SSM
    ./bin/agent-host up               # inicia, espera SSM y health
    ./bin/agent-host status
    ./bin/agent-host ssh
@@ -74,8 +79,16 @@ añadir uno está en [docs/runtimes.md](docs/runtimes.md).
    Atajos: `make up`, `make down`, `make status`, `make ssh`, `make tunnel`,
    `make logs`, `make hold`, `make pin`, `make provision`, `make connect`.
 
+   El CLI usa entorno explícito > archivo > defaults. `AGENT_HOST_CONFIG`
+   permite elegir otro archivo; este se lee como pares literales, sin ejecutar
+   comandos. Una variable explícitamente vacía no toma el valor del archivo:
+   los campos con default usan ese default y `INSTANCE_ID` requiere valor.
+
 5. **Encendido remoto** (opcional): Function URL + token; ver
    [docs/remote-start.md](docs/remote-start.md).
+
+Antes de darlo por operativo, completa el [ensayo humano del primer uso](docs/operations.md#first-use-acceptance-human).
+El gate local no valida AWS, pairing, formatos reales de actividad ni apagado.
 
 ## Operación
 

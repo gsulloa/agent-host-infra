@@ -1,0 +1,4 @@
+{"time":1700000090,"msg":"ws_runtime_metrics","inboundSessionRequestTypesTop":{"send_message":4,"client_heartbeat":120,"ping":15,"fetch_agents_request":30}}
+{"time":1700000080,"msg":"ws_runtime_metrics","payload":{"inboundSessionRequestTypesTop":{"resume_session":2}}}
+{"time":1699999000,"msg":"ws_runtime_metrics","inboundSessionRequestTypesTop":{"send_message":90}}
+{"time":1700000095,"msg":"unrelated","inboundSessionRequestTypesTop":{"send_message":70}}

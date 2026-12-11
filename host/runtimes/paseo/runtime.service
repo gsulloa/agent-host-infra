@@ -1,6 +1,9 @@
 [Unit]
 Description=Paseo daemon
-After=network-online.target agent-host-secrets.service
+After=network-online.target agent-host-secrets.service home-agent.mount
+RequiresMountsFor=/home/agent
+ConditionPathIsMountPoint=/home/agent
+BindsTo=home-agent.mount
 Wants=network-online.target
 Requires=agent-host-secrets.service
 
