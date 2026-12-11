@@ -15,6 +15,14 @@ The parser preserves literal spaces and `=` in values and never executes shell
 code. Unsupported keys such as `PATH`, `HOME` and `BASH_ENV` are ignored.
 `agent-host tunnel <port>` overrides `LOCAL_PORTS`.
 
+Timing settings accept only decimal integers with at most nine digits:
+`SSM_ONLINE_TIMEOUT` is 0..86400 seconds, `HEALTH_RETRIES` is 0..1000 attempts,
+and `HEALTH_INTERVAL` is 0..300 seconds. Leading zeroes are normalized as decimal
+(for example `000008` becomes `8`). Zero timeout/retries perform no poll and
+make that startup wait fail; zero interval removes its delay. Empty explicit values use the defaults
+180/60/5. Invalid syntax or excessive values stop the CLI before any AWS call;
+shell or arithmetic expressions are never accepted as timing settings.
+
 ## Start and stop
 
 ```sh
@@ -121,7 +129,10 @@ Unknown root identity, ambiguous labels/disks, unexpected signatures, partitions
 mounts or probe errors stop provisioning immediately without formatting.
 Only a single empty, unmounted non-root disk near the configured size can be
 formatted. A labeled ext4 filesystem is reused with its UUID. A stale fstab
-target requires manual inspection; the helper will not overwrite it.
+target requires manual inspection; the helper will not overwrite it, including
+in dry-run. If provisioning was interrupted after mounting, a rerun verifies
+the mounted block identity and reconciles missing fstab/state without mounting
+or formatting again. Dry-run performs validation and leaves both files intact.
 
 At reboot, systemd requires the fstab mount before starting the runtime. Missing
 mounts skip/fail runtime startup; losing `home-agent.mount` also stops it. The

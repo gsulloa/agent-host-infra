@@ -39,6 +39,17 @@ require_cmd() {
 	command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
 }
 
+# Bash recursively evaluates variables in arithmetic contexts. Accept only
+# bounded decimal digits before normalizing values that polling will consume.
+normalize_timing() {
+	local key=$1 max=$2 value number
+	value=${!key}
+	[[ "$value" =~ ^[0-9]{1,9}$ ]] || die "$key must be a decimal integer in 0..$max (at most 9 digits)"
+	number=$((10#$value))
+	((number <= max)) || die "$key must be a decimal integer in 0..$max (at most 9 digits)"
+	printf -v "$key" '%s' "$number"
+}
+
 load_config() {
 	local key value
 	if [[ -r "$CONFIG_FILE" ]]; then
@@ -63,6 +74,9 @@ load_config() {
 	SSM_ONLINE_TIMEOUT=${SSM_ONLINE_TIMEOUT:-180}
 	HEALTH_RETRIES=${HEALTH_RETRIES:-60}
 	HEALTH_INTERVAL=${HEALTH_INTERVAL:-5}
+	normalize_timing SSM_ONLINE_TIMEOUT 86400
+	normalize_timing HEALTH_RETRIES 1000
+	normalize_timing HEALTH_INTERVAL 300
 }
 
 aws_cli() {

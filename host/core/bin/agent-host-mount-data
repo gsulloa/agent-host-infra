@@ -125,6 +125,15 @@ discover() {
 	fi
 }
 
+# Both fresh mounts and interrupted provisioning must satisfy this check.
+validate_fstab() {
+	if [[ -f "$fstab" ]]; then
+		awk -v target="$mountpoint" -v source="UUID=$uuid" '
+   $1 !~ /^#/ && $2 == target && $1 != source {bad=1}
+   END {exit bad}' "$fstab" || die 'fstab data mount points to another filesystem; inspect and correct it manually'
+	fi
+}
+
 for ((attempt = 1; attempt <= attempts; attempt++)); do
 	discover
 	[[ -z "$device" ]] || break
@@ -132,25 +141,16 @@ for ((attempt = 1; attempt <= attempts; attempt++)); do
 done
 [[ -n "$device" ]] || die "data disk wait exhausted after $attempts attempts (expected ~$expected GiB); check EBS attachment/label and run make provision"
 
+already_mounted=0
+selected_id=$(jq -r --arg dev "$device" '.[] | select(.node.name == $dev) | .node["maj:min"]' <<<"$nodes" | sort -u)
 if mountpoint -q "$mountpoint"; then
 	mounted_id=$(findmnt -rn -o MAJ:MIN --mountpoint "$mountpoint") || die 'cannot identify existing data mount'
-	selected_id=$(jq -r --arg dev "$device" '.[] | select(.node.name == $dev) | .node["maj:min"]' <<<"$nodes" | sort -u)
 	[[ "$needs_format" == 0 && "$mounted_id" == "$selected_id" ]] || die 'unexpected filesystem at data mountpoint; refusing root/bind mount'
-	if [[ "$AGENT_HOST_DRY_RUN" != 1 && "$AGENT_HOST_DRY_RUN" != true ]] &&
-		[[ -n "$AGENT_HOST_RUN_AS" ]] && id -u "$AGENT_HOST_RUN_AS" >/dev/null 2>&1; then
-		chown "$AGENT_HOST_RUN_AS:$AGENT_HOST_RUN_AS" "$mountpoint"
-	fi
-	log info "$mountpoint already contains the expected persistent filesystem"
-	exit 0
+	already_mounted=1
 fi
 
-# An existing target must already refer to the selected filesystem. A blank
-# disk has no UUID yet, so any preexisting target requires human inspection.
-if [[ -f "$fstab" ]]; then
-	awk -v target="$mountpoint" -v source="UUID=$uuid" '
-  $1 !~ /^#/ && $2 == target && $1 != source {bad=1}
-  END {exit bad}' "$fstab" || die 'fstab data mount points to another filesystem; inspect and correct it manually'
-fi
+# A blank disk has no UUID yet, so any preexisting target requires inspection.
+validate_fstab
 
 if [[ "$AGENT_HOST_DRY_RUN" == 1 || "$AGENT_HOST_DRY_RUN" == true ]]; then
 	log info "dry-run: selected $device for $mountpoint (format=$needs_format)"
@@ -164,23 +164,23 @@ if [[ "$needs_format" == 1 ]]; then
 	uuid=$(blkid -p -o value -s UUID "$device")
 fi
 [[ "$uuid" =~ ^[a-zA-Z0-9-]+$ ]] || die "could not read a valid filesystem UUID of $device"
-# Refuse a stale fstab target rather than silently mounting another filesystem.
-if [[ -f "$fstab" ]]; then
-	awk -v target="$mountpoint" -v source="UUID=$uuid" '
-  $1 !~ /^#/ && $2 == target && $1 != source {bad=1}
-  END {exit bad}' "$fstab" || die 'fstab data mount points to another filesystem; inspect and correct it manually'
-fi
+validate_fstab
 install -d "$AGENT_HOST_ETC" "$mountpoint"
-mount --source "UUID=$uuid" --target "$mountpoint"
-mounted_id=$(findmnt -rn -o MAJ:MIN --mountpoint "$mountpoint") || die 'cannot verify mounted data filesystem'
-selected_id=$(jq -r --arg dev "$device" '.[] | select(.node.name == $dev) | .node["maj:min"]' <<<"$nodes" | sort -u)
-[[ "$mounted_id" == "$selected_id" ]] || die 'mounted filesystem does not match the selected data disk'
+if [[ "$already_mounted" == 0 ]]; then
+	mount --source "UUID=$uuid" --target "$mountpoint"
+	mounted_id=$(findmnt -rn -o MAJ:MIN --mountpoint "$mountpoint") || die 'cannot verify mounted data filesystem'
+	[[ "$mounted_id" == "$selected_id" ]] || die 'mounted filesystem does not match the selected data disk'
+fi
+# Reconcile after mount too: reruns recover interruption between mount and these
+# writes, while an already mounted filesystem is never remounted or formatted.
+validate_fstab
 if ! awk -v target="$mountpoint" -v source="UUID=$uuid" '
  $1 == source && $2 == target {found=1} END {exit !found}' "$fstab" 2>/dev/null; then
 	printf 'UUID=%s %s ext4 defaults,nofail 0 2\n' "$uuid" "$mountpoint" >>"$fstab"
 fi
 systemctl daemon-reload 2>/dev/null || true
-printf 'DATA_DEVICE=%s\nDATA_UUID=%s\n' "$device" "$uuid" >"$state_file"
+printf 'DATA_DEVICE=%s\nDATA_UUID=%s\n' "$device" "$uuid" >"${state_file}.tmp.$$"
+mv "${state_file}.tmp.$$" "$state_file"
 if [[ -n "$AGENT_HOST_RUN_AS" ]] && id -u "$AGENT_HOST_RUN_AS" >/dev/null 2>&1; then
 	chown "$AGENT_HOST_RUN_AS:$AGENT_HOST_RUN_AS" "$mountpoint"
 fi

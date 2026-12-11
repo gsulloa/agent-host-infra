@@ -165,3 +165,47 @@ no_effects() {
   ! grep -q '"mkfs.ext4"' "$TEST_TMP/journal"
  done
 }
+
+@test "mounted volume recovers missing fstab and state without remounting" {
+ export DISK_SCENARIO=mounted
+ run "$HELPER"
+ [ "$status" -eq 0 ]
+ grep -q '^UUID=data-uuid .* ext4 defaults,nofail 0 2$' "$AGENT_HOST_DATA_FSTAB"
+ grep -qx 'DATA_UUID=data-uuid' "$AGENT_HOST_ETC/data-volume.env"
+ ! grep -Eq '"(mkfs.ext4|mount)"' "$TEST_TMP/journal"
+ run "$HELPER"
+ [ "$status" -eq 0 ]
+ [ "$(wc -l < "$AGENT_HOST_DATA_FSTAB" | tr -d ' ')" -eq 1 ]
+}
+
+@test "mounted volume with correct fstab recovers absent state" {
+ export DISK_SCENARIO=mounted
+ printf 'UUID=data-uuid %s ext4 defaults,nofail 0 2\n' "$AGENT_HOST_DATA_MOUNTPOINT" > "$AGENT_HOST_DATA_FSTAB"
+ run "$HELPER"
+ [ "$status" -eq 0 ]
+ grep -qx 'DATA_UUID=data-uuid' "$AGENT_HOST_ETC/data-volume.env"
+ [ "$(wc -l < "$AGENT_HOST_DATA_FSTAB" | tr -d ' ')" -eq 1 ]
+ ! grep -Eq '"(mkfs.ext4|mount)"' "$TEST_TMP/journal"
+}
+
+@test "mounted volume rejects conflicting fstab intact including dry run" {
+ export DISK_SCENARIO=mounted
+ printf 'UUID=wrong %s ext4 defaults,nofail 0 2\n' "$AGENT_HOST_DATA_MOUNTPOINT" > "$AGENT_HOST_DATA_FSTAB"
+ printf 'state-before\n' > "$AGENT_HOST_ETC/data-volume.env"
+ for AGENT_HOST_DRY_RUN in 0 1; do
+  export AGENT_HOST_DRY_RUN
+  run "$HELPER"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'fstab data mount points to another filesystem'* ]]
+  grep -q '^UUID=wrong ' "$AGENT_HOST_DATA_FSTAB"
+  [ "$(cat "$AGENT_HOST_ETC/data-volume.env")" = state-before ]
+  ! grep -Eq '"(mkfs.ext4|mount|systemctl|chown)"' "$TEST_TMP/journal"
+ done
+}
+
+@test "mounted volume dry run validates but never persists missing config" {
+ export DISK_SCENARIO=mounted AGENT_HOST_DRY_RUN=true
+ run "$HELPER"
+ [ "$status" -eq 0 ]
+ no_effects
+}

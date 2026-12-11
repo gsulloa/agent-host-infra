@@ -23,9 +23,13 @@ make runtime-check                 # contract tests only
 - `tests/core/mount-data.bats`: delayed/missing attachment, bounded retries,
   block identity/root ancestry, aliases, ambiguity, signatures/partitions/busy
   disks, probe failure, UUID mounting, idempotency, dry-run and stale fstab.
+  Already mounted volumes recover missing fstab/state after interruption, refuse
+  conflicting fstab even in dry-run, and never remount or reformat.
   The Python fake journals every command and never accesses real devices.
 - `tests/cli/config.bats`: fake AWS argv verifies file/env/default precedence,
   empty env, tunnel overrides, literal parsing, key allowlist and timeouts.
+  Numeric payloads for both arithmetic inputs are rejected before AWS, with
+  syntax/range validation, decimal normalization and empty/env/file coverage.
 - `tests/core/secrets.bats`: env materialization, `REPLACE_ME` skip, `0600`,
   no values in output, clear failure without a runtime.
 - `tests/contract/runtime-contract.bats`: manifest keys, executable scripts and

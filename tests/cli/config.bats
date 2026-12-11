@@ -132,3 +132,80 @@ CONFIG
  [ "$status" -eq 1 ]
  [ "$(cat "$CLI_SLEEP_CALLS")" = 9 ]
 }
+
+assert_rejected_before_aws() {
+ [ "$status" -eq 1 ]
+ [[ "$output" == *'must be a decimal integer'* ]]
+ [ ! -e "$AWS_CALLS" ]
+ [ ! -e "$CLI_SLEEP_CALLS" ]
+ [ ! -e "$TEST_TMP/payload-marker" ]
+}
+
+@test "SSM timeout arithmetic payload is rejected literally from file and env" {
+ local payload='BASH_VERSINFO[$(touch '"$TEST_TMP"'/payload-marker)0]*0'
+ for source in file env; do
+  printf 'INSTANCE_ID=i-file\nSSM_ONLINE_TIMEOUT=%s\n' "$payload" > "$AGENT_HOST_CONFIG"
+  if [[ "$source" == env ]]; then
+   export SSM_ONLINE_TIMEOUT="$payload"
+  fi
+  run timeout 3 "$CLI" start
+  assert_rejected_before_aws
+ done
+}
+
+@test "health retries arithmetic payload is rejected literally from file and env" {
+ local payload='BASH_VERSINFO[$(touch '"$TEST_TMP"'/payload-marker)0]*0'
+ export CLI_AWS_MODE=health-fail
+ for source in file env; do
+  printf 'INSTANCE_ID=i-file\nHEALTH_RETRIES=%s\n' "$payload" > "$AGENT_HOST_CONFIG"
+  if [[ "$source" == env ]]; then
+   export HEALTH_RETRIES="$payload"
+  fi
+  run timeout 3 "$CLI" start
+  assert_rejected_before_aws
+ done
+}
+
+@test "timing values reject invalid syntax and excessive ranges before AWS" {
+ local key value max source
+ for key in SSM_ONLINE_TIMEOUT HEALTH_RETRIES HEALTH_INTERVAL; do
+  case "$key" in
+   SSM_ONLINE_TIMEOUT) max=86401 ;;
+   HEALTH_RETRIES) max=1001 ;;
+   HEALTH_INTERVAL) max=301 ;;
+  esac
+  for value in nope -1 1+1 1.5 999999999999999999999999 "$max"; do
+   for source in file env; do
+    printf 'INSTANCE_ID=i-file\n%s=%s\n' "$key" "$value" > "$AGENT_HOST_CONFIG"
+    if [[ "$source" == env ]]; then
+     export "$key=$value"
+    fi
+    run "$CLI" tunnel
+    assert_rejected_before_aws
+    unset "$key"
+   done
+  done
+ done
+}
+
+@test "leading zero timings normalize to decimal with environment precedence" {
+ printf 'INSTANCE_ID=i-file\nSSM_ONLINE_TIMEOUT=000008\nHEALTH_RETRIES=000002\nHEALTH_INTERVAL=000009\n' > "$AGENT_HOST_CONFIG"
+ export CLI_AWS_MODE=health-fail
+ run timeout 5 "$CLI" start
+ [ "$status" -eq 1 ]
+ [[ "$output" == *'runtime health did not pass in time'* ]]
+ [ "$(cat "$CLI_SLEEP_CALLS")" = $'9\n9' ]
+ rm "$CLI_SLEEP_CALLS"
+ export SSM_ONLINE_TIMEOUT=000008 HEALTH_RETRIES=000001 HEALTH_INTERVAL=000008
+ run timeout 5 "$CLI" start
+ [ "$status" -eq 1 ]
+ [ "$(cat "$CLI_SLEEP_CALLS")" = 8 ]
+}
+
+@test "explicit empty timings use defaults instead of invalid file values" {
+ printf 'INSTANCE_ID=i-file\nSSM_ONLINE_TIMEOUT=invalid\nHEALTH_RETRIES=invalid\nHEALTH_INTERVAL=invalid\n' > "$AGENT_HOST_CONFIG"
+ export SSM_ONLINE_TIMEOUT='' HEALTH_RETRIES='' HEALTH_INTERVAL=''
+ run "$CLI" tunnel
+ [ "$status" -eq 0 ]
+ assert_call us-east-1 i-file 6767
+}
