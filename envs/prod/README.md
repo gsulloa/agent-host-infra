@@ -6,7 +6,7 @@ son secretos y viven en `terraform.tfvars`.
 
 ## Orden de operación
 
-1. Aplica `bootstrap/` como humano y genera el backend:
+1. Revisa/aplica `bootstrap/` durante un despliegue autorizado y genera el backend:
 
    ```sh
    (cd bootstrap && terraform output -raw backend_hcl) > envs/prod/backend.hcl
@@ -33,14 +33,17 @@ son secretos y viven en `terraform.tfvars`.
    Rutas: `/agent-host/common/{gh_token,claude_code_oauth_token,anthropic_api_key,openai_api_key}`,
    `/agent-host/runtime/<runtime>/<secret>` y `/agent-host/remote-start/token`.
 
-4. Revisa y aplica como humano:
+4. Revisa y aplica durante el despliegue expresamente autorizado:
 
    ```sh
    terraform plan
    terraform apply
    ```
 
-   Los agentes nunca ejecutan apply/destroy/state/import.
+   Planner/coder/reviewer no ejecutan Terraform mutante. Un colaborador general
+   o el orquestador pueden desplegar si el usuario lo solicita explícitamente,
+   con cuenta/perfil verificados. No aplicar eliminaciones ni reemplazos;
+   destruir y reescribir state requieren intervención humana.
 
 5. Consulta outputs:
 

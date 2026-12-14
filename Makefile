@@ -26,7 +26,7 @@ plan:
 	@terraform -chdir=envs/prod init -backend-config=backend.hcl
 	@terraform -chdir=envs/prod plan
 
-# Terraform apply is a human action. This target never runs terraform.
+# This helper never applies: deployment requires reviewing the actual plan.
 apply:
 	@printf '%s\n' "WARNING: 'make apply' does not apply infrastructure." >&2
-	@printf '%s\n' "A human must review the plan and run terraform apply from envs/prod." >&2
+	@printf '%s\n' "Review the plan, then run terraform apply from envs/prod during an authorized deployment." >&2

@@ -1,21 +1,65 @@
 # Native Codex execution policy. Applies to requests outside the sandbox.
-# Prefix matching is literal argv matching; role instructions cover other forms.
+# Only destructive commands are blocked here. Ordinary commands have no rule;
+# sandbox, approval settings and role instructions still apply.
+# Prefix matching is literal, not a complete parser of flags or plan contents.
 prefix_rule(
-    pattern = ["aws"],
+    pattern = ["terraform", ["destroy", "taint", "force-unlock"]],
     decision = "forbidden",
-    justification = "Las operaciones AWS las hace el humano.",
+    justification = "No destruir infraestructura, programar reemplazos ni forzar locks.",
 )
 
 prefix_rule(
-    pattern = ["terraform", ["apply", "destroy", "state", "import", "taint", "untaint", "force-unlock"]],
+    pattern = ["terraform", "apply", "-destroy"],
     decision = "forbidden",
-    justification = "Solo fmt, init -backend=false y validate; el humano aplica infraestructura.",
+    justification = "Un apply destructivo requiere intervención humana.",
 )
 
 prefix_rule(
-    pattern = ["gh", "release"],
+    pattern = ["terraform", "state", ["rm", "mv", "push", "replace-provider"]],
     decision = "forbidden",
-    justification = "No publicar releases desde el pipeline.",
+    justification = "No borrar ni reescribir asociaciones del state.",
+)
+
+prefix_rule(
+    pattern = ["terraform", "workspace", "delete"],
+    decision = "forbidden",
+    justification = "No eliminar workspaces de Terraform.",
+)
+
+prefix_rule(
+    pattern = ["aws", "ec2", ["terminate-instances", "delete-volume", "delete-snapshot"]],
+    decision = "forbidden",
+    justification = "No terminar instancias ni eliminar discos o snapshots.",
+)
+
+prefix_rule(
+    pattern = ["aws", "s3", ["rm", "rb"]],
+    decision = "forbidden",
+    justification = "No eliminar objetos ni buckets S3.",
+)
+
+prefix_rule(
+    pattern = ["aws", "s3api", ["delete-bucket", "delete-object", "delete-objects"]],
+    decision = "forbidden",
+    justification = "No eliminar objetos ni buckets S3 mediante la API.",
+)
+
+prefix_rule(
+    pattern = ["aws", "kms", "schedule-key-deletion"],
+    decision = "forbidden",
+    justification = "No programar la eliminación de llaves de cifrado.",
+)
+
+prefix_rule(
+    pattern = ["aws", "ssm", ["delete-parameter", "delete-parameters"]],
+    decision = "forbidden",
+    justification = "No eliminar parámetros de configuración ni secretos.",
+)
+
+prefix_rule(
+    pattern = ["gh", "release", "delete"],
+    decision = "forbidden",
+    justification = "No eliminar releases publicados.",
 )
 
 prefix_rule(
@@ -40,34 +84,4 @@ prefix_rule(
     pattern = ["git", "push", "-f"],
     decision = "forbidden",
     justification = "No force-push; publicar commits normalmente.",
-)
-
-prefix_rule(
-    pattern = ["git", "push", "origin", "main"],
-    decision = "forbidden",
-    justification = "Publicar una rama de issue; main cambia mediante PR.",
-)
-
-prefix_rule(
-    pattern = ["git", "push", "origin", "HEAD:main"],
-    decision = "forbidden",
-    justification = "Publicar una rama de issue; main cambia mediante PR.",
-)
-
-prefix_rule(
-    pattern = ["git", "push", "origin", "HEAD:refs/heads/main"],
-    decision = "forbidden",
-    justification = "Publicar una rama de issue; main cambia mediante PR.",
-)
-
-prefix_rule(
-    pattern = ["git", "push"],
-    decision = "prompt",
-    justification = "Solo el orquestador publica ramas de issue tras revisar el diff.",
-)
-
-prefix_rule(
-    pattern = ["gh", "pr", ["create", "ready", "merge"]],
-    decision = "prompt",
-    justification = "Solo el orquestador puede publicar o cerrar una PR bajo los gates G1–G4.",
 )

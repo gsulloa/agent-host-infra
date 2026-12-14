@@ -71,12 +71,28 @@ reviewer nativo solo si el usuario acepta ese cambio.
 
 Los agentes heredan sandbox, aprobaciones y proveedor del padre. Las instrucciones
 prohíben a planner/reviewer editar código; sus TOML no crean sandboxes por rol.
-Las reglas `.codex/rules/infra.rules` prohíben comandos peligrosos directos y piden
-aprobación para push y operaciones de PR fuera del sandbox. No distinguen roles,
-no son filtros universales de argv y no controlan código indirecto ni comandos
-ya permitidos dentro del sandbox. No son equivalentes a una frontera de seguridad.
+Las reglas `.codex/rules/infra.rules` bloquean solo prefijos destructivos:
+Terraform destroy/taint/force-unlock, apply -destroy, reescritura de state y
+eliminación de workspaces; eliminación de instancias, volúmenes, snapshots,
+objetos/buckets S3, llaves KMS y parámetros SSM; force-push, reset --hard y
+eliminación de releases. No hay reglas adicionales de prompt para push o PR,
+ni prohibiciones generales de AWS, apply, import o consultas del state.
+El sandbox, las aprobaciones del cliente y los requisitos administrados siguen
+vigentes; ninguna ausencia de regla autoriza una acción por sí sola.
+
+No distinguen roles, no son filtros universales de argv y no controlan código
+indirecto ni comandos ya permitidos dentro del sandbox. La lista no cubre todos
+los servicios AWS ni todas las posiciones de flags. Un apply normal también
+puede destruir recursos: revisar el plan completo y no aplicar eliminaciones o
+reemplazos. No son equivalentes a una frontera de seguridad.
 No usar aliases, `git -C`, `terraform -chdir`, wrappers o scripts para saltarse
-las prohibiciones. No conceder acceso de producción a la sesión.
+las prohibiciones. Para un despliegue solicitado, usar únicamente el perfil y
+cuenta autorizados; no imprimir ni versionar credenciales.
+
+Tras cambiar las reglas, reiniciar Codex para que las cargue. Esta política no
+modifica la configuración global ni los permisos de Claude/OpenCode. Una sesión
+con aprobaciones deshabilitadas o restricciones superiores puede seguir
+rechazando operaciones; no intentar evadir esos controles.
 
 ## Comprobaciones de configuración
 

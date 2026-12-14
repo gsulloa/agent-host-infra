@@ -2,7 +2,8 @@
 
 Crea la raíz que debe existir **antes** del state remoto: bucket de state,
 bucket de artifacts, CMK `alias/agent-host` y roles OIDC de GitHub para una
-futura CI. El apply lo ejecuta un humano; los agentes no lo hacen.
+futura CI. El apply requiere revisión del plan y un despliegue expresamente
+autorizado; no lo ejecutan planner, coder ni reviewer.
 
 ## Orden
 
@@ -19,7 +20,7 @@ futura CI. El apply lo ejecuta un humano; los agentes no lo hacen.
    terraform plan
    ```
 
-3. Revisa el plan y aplica como humano:
+3. Revisa el plan y aplica como humano o mediante un colaborador autorizado:
 
    ```sh
    terraform apply
