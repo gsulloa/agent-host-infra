@@ -22,11 +22,16 @@ MODELS.md es la fuente de verdad. Ver `.claude/pipeline/CODEX.md` para Codex.
 
 ## Seguridad y costos
 
-Ningún secreto en repo, tfvars, planes o state; usar SSM/entorno. No incluir
-credenciales de producción. No ejecutar terraform apply/destroy/state/import,
-taint/force-unlock ni operaciones AWS. Los agentes proponen; el humano hace apply.
+Ningún secreto en repo, tfvars, planes o state; usar SSM/entorno. No exponer
+credenciales. Planner, coder y reviewer preparan/verifican cambios sin operar AWS
+ni ejecutar Terraform mutante. Fuera de esas etapas, el colaborador general o
+el orquestador pueden desplegar ante una solicitud explícita del usuario,
+con el perfil/cuenta autorizados y después de revisar el plan completo.
+No aplicar planes que eliminen o reemplacen recursos sin intervención humana.
+Destrucción, reescritura de state, taint y force-unlock siguen bloqueados.
 Sin ingress en security groups; IMDSv2 obligatorio; IAM de mínimo privilegio;
 cifrado y prevent_destroy donde corresponda. Sin NAT, EIP ni recursos siempre
 encendidos. Cada plan explica costos, apagado y blast radius IAM/SG/secretos.
-Nunca force-push, push directo a main, reset --hard ni publicar releases.
+Nunca force-push ni reset --hard. El pipeline publica en main mediante PR y
+sus gates; publicar releases requiere una solicitud explícita del usuario.
 No modificar controles de seguridad para conseguir que una comprobación pase.

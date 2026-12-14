@@ -54,8 +54,13 @@ HEAD y pruebas. No inventar sub-issues ni marcar resuelta antes del merge.
 
 ## Invariantes
 
-Nunca force-push a main. Ningún agente ejecuta apply/destroy/state/import,
-operaciones AWS o usa credenciales de producción. El humano hace el apply.
+Nunca force-push ni reset --hard. Planner, coder y reviewer no ejecutan
+operaciones AWS ni Terraform mutante. Un despliegue no forma parte implícita del
+pipeline: el colaborador general o el orquestador solo lo ejecutan si el usuario
+lo solicita expresamente, con perfil/cuenta verificados y plan revisado.
+No aplicar planes con eliminación o reemplazo de recursos; las acciones
+destructivas, la reescritura de state y force-unlock requieren intervención humana.
+Una regla ausente no amplía el rol ni autoriza publicar sin los gates.
 No reducir planificación, análisis de blast radius (IAM, SG, secretos) ni
 la envolvente de costo para ahorrar tokens o usar modelos gratuitos.
 Los permisos son defensa adicional: shell puede ejecutar código arbitrario;

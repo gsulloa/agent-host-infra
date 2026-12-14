@@ -2,8 +2,9 @@
 
 VM on-demand en AWS para orquestadores de agentes (Paseo, T3 Code, etc.), con
 apagado automático por inactividad, estado persistente, acceso solo por SSM y
-un CLI local. Terraform fija `1.11.4`; no hay GitHub Actions: el `apply` lo hace
-un humano y los agentes solo preparan cambios.
+un CLI local. Terraform fija `1.11.4`; no hay GitHub Actions. El despliegue se
+ejecuta expresamente, por un humano o por un colaborador autorizado tras revisar
+el plan; las etapas planner/coder/reviewer solo preparan y verifican cambios.
 
 ## Arquitectura
 
@@ -39,7 +40,7 @@ añadir uno está en [docs/runtimes.md](docs/runtimes.md).
    cd bootstrap
    cp terraform.tfvars.example terraform.tfvars   # revisa sin secretos
    terraform init && terraform plan
-   terraform apply                                # humano
+   terraform apply                                # plan revisado; despliegue autorizado
    terraform output -raw backend_hcl > ../envs/prod/backend.hcl
    ```
 
@@ -49,7 +50,7 @@ añadir uno está en [docs/runtimes.md](docs/runtimes.md).
    cd envs/prod
    terraform init -backend-config=backend.hcl
    terraform plan
-   terraform apply                                  # humano
+   terraform apply                                  # plan revisado; despliegue autorizado
    ```
 
 3. **Secretos** (fuera del repo; Terraform crea placeholders `REPLACE_ME`):
@@ -109,7 +110,9 @@ formatea Terraform y Bash. `make runtime-check` corre el contrato de runtimes.
 Lee [CLAUDE.md](CLAUDE.md), el [contrato del pipeline](.claude/pipeline/PIPELINE.md)
 y la [política de modelos](.claude/pipeline/MODELS.md). Los agentes implementan
 solo el plan aprobado en su rama, ejecutan `make check`, commitean y entregan
-handoff; nunca hacen push, PR, merge ni operaciones AWS mutables.
+handoff. Planner/coder/reviewer no publican ni operan AWS, salvo los comentarios
+de revisión autorizados. Solo el orquestador publica/mergea bajo los gates.
+Desplegar requiere una solicitud explícita independiente del pipeline.
 
 Reinicia la sesión de OpenCode tras añadir agentes para que descubra
 `.opencode/agents/`. Los defaults requieren OpenCode V2; consulta MODELS.md para
@@ -125,6 +128,12 @@ planner, coder y reviewer secuencialmente”. Lee
 sandbox. `python3 scripts/check-codex.py` valida la configuración sin inferencia
 (requiere Python 3.11+ y Codex CLI 0.163.0); `make check` lo incluye si están
 instalados y `make check-strict` los exige.
+
+Las reglas de comandos de Codex bloquean acciones destructivas; AWS normal,
+`terraform apply` y push/PR no tienen prohibiciones generales ni prompts extra
+del repo. El sandbox y las aprobaciones del entorno siguen aplicando. Reinicia
+la sesión tras cambiar reglas; detalles y límites en
+[CODEX.md](.claude/pipeline/CODEX.md#alcance-de-las-restricciones).
 
 ## Costos
 

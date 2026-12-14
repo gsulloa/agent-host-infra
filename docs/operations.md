@@ -167,8 +167,9 @@ These checks are pending until performed on the real host. Local tests do not
 validate AWS/SSM timing, relay, pairing, actual metrics, snapshots or EC2 shutdown.
 
 1. Copy/review non-secret bootstrap variables, initialize bootstrap and review
-   its plan; a human applies it and generates `envs/prod/backend.hcl`. Initialize
-   prod with that backend, review its plan and apply as a human. Never commit
+   its plan; a human or explicitly authorized operator applies it and generates
+   `envs/prod/backend.hcl`. Initialize prod with that backend, review its plan
+   and apply under that authorization. Never commit
    local tfvars, backend configuration, state or secrets.
 2. Once Terraform has created SSM placeholders, replace the runtime password,
    chosen agents' authentication and optional remote-start token outside the
@@ -192,7 +193,7 @@ validate AWS/SSM timing, relay, pairing, actual metrics, snapshots or EC2 shutdo
 
 1. Edit `agent_host_runtime` (and optionally `agent_host_runtime_version`) in
    `envs/prod/terraform.tfvars`.
-2. Review and apply with a human.
+2. Review and apply during an explicitly authorized deployment.
 3. Run `make provision`. The provisioner runs the previous `uninstall.sh`,
    switches the `runtime` symlink, installs the new runtime and restarts the
    unit. State under `/home/agent` is preserved.
@@ -214,7 +215,18 @@ On-demand `m7g.large` ≈ `estimated_hourly_usd` while running; no NAT, EIP or
 endpoints. EBS and snapshots bill while stopped. The budget alerts at 80 %
 actual and 100 % forecast when `alert_email` is set.
 
-## Human-only actions
+## Deployment authorization and destructive actions
 
-`terraform apply`, `destroy`, `state`, `import` and any mutating AWS operation
-outside the CLI are human actions. The agent never runs them.
+Planner, coder and reviewer never operate AWS or run mutating Terraform commands.
+A general collaborator or the orchestrator may deploy only when the user
+explicitly requests it, after verifying the selected AWS profile/account and
+reviewing the complete plan. Never apply planned deletions or replacements.
+
+Codex command rules block destructive prefixes such as Terraform destroy,
+state rewrites, taint, force-unlock, deleting persistent AWS resources,
+force-push and hard reset. These actions require human intervention. Ordinary
+AWS commands, apply, import, state reads and push/PR have no extra repository
+command restriction; the sandbox, environment approvals and pipeline roles/gates
+still apply. Rules are prefix-based and do not cover every flag ordering or AWS
+service; inspect the operation rather than relying solely on a rule match.
+Restart Codex after changing rules; this does not change higher-level policies.
