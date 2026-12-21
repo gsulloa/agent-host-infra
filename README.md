@@ -111,6 +111,7 @@ El gate local no valida AWS, pairing, formatos reales de actividad ni apagado.
 
 - Apagado por inactividad: 30 min con el runtime inactivo; tope de 12 h.
   `make hold ARGS=2h` o `make pin ARGS=on` para excepciones.
+- App web para el teléfono (encender, apagar, hold, pin): [docs/control-app.md](docs/control-app.md).
 - Datos en `/home/agent` (EBS `gp3`), snapshot diario DLM con retención 7 días.
 - Sin SSH público (puerto 22 cerrado), sin NAT, sin EIP ni endpoints. SSM es el
   único camino de administración; Tailscale está documentado y deshabilitado.
