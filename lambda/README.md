@@ -29,3 +29,11 @@ The `Authorization` header is matched case-insensitively, must start with
 ```sh
 python3 -m py_compile lambda/start.py
 ```
+
+## lambda/stop.py
+
+Handler `stop.handler` of `${name}-heartbeat-stop`, deployed by `modules/host`
+as the action of the composite heartbeat alarm. It stops the instance in
+`INSTANCE_ID` only when the event comes from `aws.cloudwatch`, matches
+`ALARM_ARN` and the new state is `ALARM`; otherwise it returns
+`{"stopped": false}`. Tested by `tests/static/heartbeat-stop.bats`.

@@ -70,7 +70,11 @@ El state solo contiene el placeholder. El humano carga los valores reales con
 
 - SNS `${name}-alerts` con suscripción email opcional.
 - Red A: heartbeat `AgentHost/Heartbeat` faltante 15 min + presencia de CPU;
-  la alarma compuesta ejecuta `arn:aws:automate:<region>:ec2:stop`.
+  la alarma compuesta invoca la Lambda `${name}-heartbeat-stop`
+  (`lambda/stop.py`), cuyo rol solo permite `ec2:StopInstances` sobre esta
+  instancia y logs; el permiso de invocación se limita al ARN de la alarma.
+  La presencia de CPU exige muestras de 5 min durante la gracia de arranque
+  (`ceil(boot_grace_minutes/5)+1`). Los log groups usan la CMK.
 - Red B: CPU <3 % durante 60 min, deshabilitada por defecto
   (`enable_cpu_idle_safety = false`).
 - EventBridge publica cambios de estado `running`/`stopped`/`terminated` en SNS.

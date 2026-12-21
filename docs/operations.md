@@ -225,7 +225,14 @@ signal aggregation, which is out of scope.
 
 On-demand `m7g.large` ≈ `estimated_hourly_usd` while running; no NAT, EIP or
 endpoints. EBS and snapshots bill while stopped. The budget alerts at 80 %
-actual and 100 % forecast when `alert_email` is set.
+actual and 100 % forecast when `alert_email` is set. The default monthly
+budget is $10.
+
+The missing-heartbeat safety net (alarm `<name>-heartbeat`) stops the host through
+the `<name>-heartbeat-stop` Lambda (`lambda/stop.py`, `ec2:StopInstances` on the
+host only, 14-day CMK-encrypted logs), not through the EC2 automate action. The
+host installs AWS CLI v2 from the official installer at first boot because
+Ubuntu 24.04 has no `awscli` apt package.
 
 ## Deployment authorization and destructive actions
 

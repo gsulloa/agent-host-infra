@@ -73,7 +73,7 @@ host up for up to 12 h but never beats max uptime. Pin disables idle shutdown an
 max uptime until you turn it off.
 
 **Pin cost.** A pinned `m7g.large` costs about $1.97 per day (about $59 per
-month), above the $40 budget. The app asks for confirmation and shows a banner
+month), above the $10 budget. The app asks for confirmation and shows a banner
 while pinned.
 
 ## Rotation and revocation

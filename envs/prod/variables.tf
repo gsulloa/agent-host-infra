@@ -160,7 +160,7 @@ variable "alert_email" {
 variable "monthly_budget_usd" {
   description = "Monthly AWS budget limit in USD."
   type        = number
-  default     = 40
+  default     = 10
 
   validation {
     condition     = var.monthly_budget_usd > 0
