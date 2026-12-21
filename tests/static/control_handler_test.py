@@ -537,6 +537,34 @@ class ControlTest(unittest.TestCase):
         self.call(event("GET", "/api/status", cookie=c))
         self.assertEqual(self.ssm.param_calls.count(ENV["SESSION_KEY_PARAM_NAME"]), 2)
 
+    # 18
+    def test_static_and_security_headers(self):
+        index = self.call(event("GET", "/"))
+        self.assertEqual(index["statusCode"], 200)
+        self.assertTrue(index["headers"]["content-type"].startswith("text/html"))
+        sw = self.call(event("GET", "/sw.js"))
+        self.assertEqual(sw["headers"]["cache-control"], "no-cache")
+        icon = self.call(event("GET", "/icons/icon-192.png"))
+        self.assertTrue(icon["isBase64Encoded"])
+        self.assertEqual(base64.b64decode(icon["body"])[:8], b"\x89PNG\r\n\x1a\n")
+        responses = [index, sw, icon,
+                     self.call(event("GET", "/api/status")),
+                     self.call(event("GET", "/nope")),
+                     self.call(event("POST", "/api/session", body={"token": TOKEN}))]
+        for response in responses:
+            headers = response["headers"]
+            for name in app.SECURITY_HEADERS:
+                self.assertIn(name, headers)
+            self.assertFalse([h for h in headers if h.startswith("access-control-")])
+        self.assertEqual(responses[3]["headers"]["cache-control"], "no-store")
+        self.assertEqual(responses[3]["headers"]["content-type"], "application/json")
+
+    def test_all_static_files_are_present_and_versions_match(self):
+        for path in app._STATIC_FILES:
+            self.assertIn(path, app.STATIC, path)
+        sw = (ROOT / "lambda/control/static/sw.js").read_text()
+        self.assertIn(f'const CACHE = "ah-v{app.APP_VERSION}";', sw)
+
     def test_logout_expires_cookie_without_session(self):
         response = self.call(event("DELETE", "/api/session"))
         self.assertEqual(response["statusCode"], 204)
