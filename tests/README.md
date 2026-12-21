@@ -57,3 +57,27 @@ make runtime-check                 # contract tests only
 Real AWS behavior needs a human: apply, SSM timing, idle poweroff, DLM
 snapshots, SNS delivery, Function URL 401/405, nmap (zero ingress) and pairing.
 See the acceptance table in the plan and `docs/operations.md`.
+
+## Setup fixtures
+
+`tests/cli/setup.bats` and `tests/core/setup.bats` use
+`tests/fixtures/setup/{aws,tool,pty.py}`. The Python standard-library PTY gives
+stdin/stdout/stderr real terminal descriptors. Fake AWS records only argv and
+returns documents, health, bundle capability and session status without network
+access. Fake CLIs model OAuth/API/absent/failing sessions and temporary diagnostic
+canaries. Fake Git delegates only configuration to real Git under a temporary
+HOME; clone, nvm downloads and all logins are fakes.
+
+Coverage includes recording/default/unknown SSM preferences, TTY/identity errors,
+clean environment, literal Git identity, unsafe repositories and symlink escapes,
+partial/existing clones, no global URL rewrites, idempotent nvm profiles and
+system PATH isolation, versioned login flags, cache privacy, retry/skip/quit,
+summary confidentiality, exact lease cleanup/signals and bounded expiry.
+`tests/core/idle-check.bats` covers setup leases alongside operator hold, pin and
+max uptime. These tests require Python 3 and Git, with no AWS, root or live login.
+
+The privileged supervisor's Linux systemd/proc/mount checks and actual signed
+package/download installation are not exercised end to end on the workstation.
+Only an explicitly authorized host rehearsal can validate those integrations,
+provider/device policies, real shell profiles, browser flows and disconnect
+behavior. Keep that operational acceptance pending.

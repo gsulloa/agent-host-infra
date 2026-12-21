@@ -230,3 +230,136 @@ command restriction; the sandbox, environment approvals and pipeline roles/gates
 still apply. Rules are prefix-based and do not cover every flag ordering or AWS
 service; inspect the operation rather than relying solely on a rule match.
 Restart Codex after changing rules; this does not change higher-level policies.
+
+## Interactive personal setup
+
+After an explicitly authorized deployment/provisioning has installed the updated
+bundle, run from a real terminal on the workstation:
+
+```sh
+AWS_PROFILE=GulloaAdmin make setup
+# equivalent: AWS_PROFILE=GulloaAdmin ./bin/agent-host setup
+```
+
+This preserves the selected profile, starts the host if needed, waits for SSM
+and runtime health, and opens an interactive SSM command. A missing setup
+entrypoint reports **update pending**; setup does not upload a local script,
+publish a bundle, deploy, restart services or copy workstation credentials.
+Do not put personal answers in `ARGS`, environment files or Run Command.
+All three terminal descriptors must be TTYs. Local requirements are AWS CLI,
+Session Manager plugin, jq, cached INSTANCE_ID and the existing start/SSM
+permissions, plus `ssm:GetDocument` for `AWS-StartInteractiveCommand` and
+`SSM-SessionManagerRunShell`. AccessDenied requires a deliberate operator policy
+review; setup does not grant itself permissions.
+
+Before personal input, setup verifies the known AWS interactive document and
+Session Manager preferences, then checks the running host agent, its installed
+configuration template and the effective-on-start configuration. The known
+absence of preferences (`InvalidDocument`) and defaults without recording are
+supported. S3/CloudWatch destinations, recording shell profiles, disk session
+logs, custom agent arguments, unreadable/unknown configuration, or configuration
+modified after agent startup stop setup. It does not change logging globally
+and has no bypass flag. Resolve such policy requirements deliberately with the
+operator before retrying. This check is conservative: a future document/agent
+schema may need a reviewed compatibility update. Other organizational or
+third-party terminal recording is outside these checks.
+
+The supervisor requires agent's existing `/home/agent` mount to match the
+provisioned UUID, ext4 label and owner. No fallback home, mount/format operation
+or recursive ownership change occurs. It offers explicit root-level repair of
+Git and the existing versioned CLI installers. Skipping/unavailable pins are
+pending, never an implicit downgrade. Git uses the Ubuntu 24.04 archive pin
+from `host/versions.env`, with matching git-man; retired pins must be refreshed
+in a reviewed bundle. Installers never authenticate.
+
+Personal steps run with uid/gid `agent`, cwd/HOME `/home/agent`, umask 077 and a
+clean environment, without API keys, AWS variables, BASH_ENV or login profiles:
+
+1. Configure Git name/email, conserving existing values by default. Replacement
+   needs an explicit `r`; control characters are rejected.
+2. Install pinned nvm and project Node under `~/.nvm`. Foreign/modified nvm,
+   profile symlinks, and an npmrc `prefix`/`globalconfig` are left for inspection.
+   Managed Bash blocks use `--no-use`; existing content/default aliases remain.
+   Use `nvm use 22.16.0`, or a project's `.nvmrc`, in your project shell. The
+   assistant uses a subshell for nvm; system Node/global CLIs and systemd PATH
+   retain their original environment.
+3. GitHub: approve `gh auth login --hostname github.com --git-protocol https
+   --web` using the link/code on your local browser. After success, configure
+   the credential helper for github.com only. No SSH keys or PAT prompt.
+4. Codex: approve device code using your ChatGPT subscription. Enable device
+   login in account/workspace settings first if required. If policy blocks it,
+   retry after the human change or skip; setup does not fall back to API keys.
+5. Claude: approve `claude auth login --claudeai` with your subscription. On a
+   headless host, open its URL locally and complete the manual code flow in the
+   terminal. No Console billing, `setup-token` or inference is used.
+6. Optionally clone `OWNER/REPO` or `https://github.com/OWNER/REPO[.git]` into
+   `~/worktrees/<owner>/<repo>`. Existing destinations and failed partial clones
+   are preserved; inspect partial directories yourself before retrying. Symlink
+   escapes, credentials in URLs, SSH, other hosts/protocols and shell payloads
+   are rejected. Cloning ignores URL rewrites/templates/hooks from global Git
+   configuration, uses a fixed gh HTTPS helper, disables redirects, and never
+   executes a project or initializes submodules.
+
+Each step supports execute/retry, skip (the default) or quit. Valid sessions are
+checked again and preserved; an existing API/other authentication method is
+reported pending instead of being replaced/logout. Unrecognized CLI versions and
+Claude managed settings that could override diagnostic routing remain pending
+for a reviewed compatibility check before inspecting/login to that provider. The final status is based
+on the CLIs, without dumping raw account/token data. A conflict detected in the
+service's materialized API/provider variables remains pending: setup neither
+removes those variables nor claims that systemd has switched to subscriptions.
+Review the service environment separately before assuming subscription usage.
+
+Run the same `make setup` to resume. Successful prior changes remain; there is
+no authoritative “login complete” marker. CLI return codes are 0 complete,
+2 completed with pending/skipped steps or deadline, 1 preflight/session failure,
+and 130 interruption/quit/EOF. `make` itself normally wraps a failing recipe as
+exit 2; use `./bin/agent-host setup` when scripting return-code handling.
+
+OAuth caches and identity live under `/home/agent`, persist across stops, and
+can be included in the existing encrypted snapshots. On Linux without a
+keyring gh may use its normal private file cache. Revoke sessions through each
+provider and manage snapshot retention when decommissioning. Codex login logs
+(`log_dir`) and Claude debug logs are directed to a private per-run tmpfs
+folder; the supervisor removes only its own diagnostics on exit. Normal OAuth
+caches persist. Links/codes appear directly in the interactive terminal, never
+Run Command, Terraform, summaries or issue/PR evidence. Do not record that
+terminal or paste login output into support artifacts. A hard kill can leave
+tmpfs diagnostics until reboot or a deliberate root cleanup; provider-side and
+other third-party logs are governed separately.
+
+A root-owned, independent lease in `/run/agent-host/setup-holds` suppresses idle
+shutdown for **at most 60 minutes from that execution's start**. The personal
+process also has that deadline; there is no automatic renewal. EXIT/HUP/INT/TERM
+clean only the current lease and diagnostics, conserving operator hold/pin and
+other leases. After SIGKILL/disconnection that prevents cleanup, the lease
+expires by itself and `/run` clears at reboot. Pin retains precedence over max
+uptime; max uptime still wins over setup. A pre-existing pin can therefore keep
+the VM on after setup: it is never disabled automatically.
+
+Leaving setup releases its hold without stopping the VM or resetting the idle
+counter. The watcher may stop it at its next tick if it was already idle.
+Use `make status` and, deliberately, `make down`. Incremental setup compute is
+up to roughly one hour per execution at configured HOURLY_PRICE, plus watcher
+cadence/startup and download/storage costs. Repeated executions, active agents
+or a pin can extend total use; this is not an account spending cap. EBS and
+snapshots continue billing when stopped. No resources, IAM, ingress, NAT or EIP
+are added by setup.
+
+Human acceptance after an authorized deployment remains pending: verify real
+SSM preferences/agent compatibility, uid/TTY/HOME/UUID, each browser login and
+service conflicts, re-run without credential/repository loss, select another
+project Node without changing runtime health, cancel/disconnect and observe
+lease expiry/idle shutdown and persistence after wake. Local mocks establish
+none of the account, device-policy, provider eligibility or AWS timing facts.
+
+References for pinned behavior: [SSM agent template](https://github.com/aws/amazon-ssm-agent/blob/mainline/amazon-ssm-agent.json.template),
+[SSM logging](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-logging.html),
+[Codex login](https://learn.chatgpt.com/docs/auth),
+[Codex 0.173.0 login logging](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/cli/src/login.rs),
+[Claude auth](https://code.claude.com/docs/en/authentication),
+[Claude debug directory](https://code.claude.com/docs/en/env-vars),
+[gh login](https://cli.github.com/manual/gh_auth_login),
+[nvm v0.42.0](https://github.com/nvm-sh/nvm/tree/v0.42.0),
+[Ubuntu Git amd64](https://packages.ubuntu.com/noble-updates/amd64/git) and
+[arm64](https://packages.ubuntu.com/noble-updates/arm64/git).

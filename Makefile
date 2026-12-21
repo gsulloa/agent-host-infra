@@ -1,5 +1,5 @@
 .PHONY: check check-strict fmt test lint runtime-check \
-	up down status ssh tunnel connect hold pin logs provision plan apply
+	up down status ssh tunnel connect setup hold pin logs provision plan apply
 
 ARGS ?=
 
@@ -21,6 +21,10 @@ runtime-check:
 # ARGS, e.g. `make hold ARGS=2h`, `make pin ARGS=on`, `make down ARGS=--force`.
 up down status ssh tunnel connect hold pin logs provision:
 	@./bin/agent-host $@ $(ARGS)
+
+# Personal answers are read only inside the remote terminal.
+setup:
+	@./bin/agent-host setup
 
 plan:
 	@terraform -chdir=envs/prod init -backend-config=backend.hcl

@@ -223,3 +223,50 @@ EOF
 	[ "$status" -eq 0 ]
 	echo "$output" | grep -q 'already running'
 }
+
+@test "setup lease keeps idle host until bounded deadline without touching operator hold" {
+ export AGENT_HOST_NOW=1699993000
+ export FAKE_ACTIVITY_JSON='{"status":"ok","active":false}'
+ mkdir -p "$AGENT_HOST_RUN_DIR/setup-holds/session.test"
+ chmod 755 "$AGENT_HOST_RUN_DIR/setup-holds/session.test"
+ printf 1699992900 > "$AGENT_HOST_RUN_DIR/setup-holds/session.test/start"
+ printf 1699996500 > "$AGENT_HOST_RUN_DIR/setup-holds/session.test/until"
+ printf 1699992999 > "$AGENT_HOST_STATE_DIR/hold-until"
+ run "$CHECK"
+ [ "$status" -eq 0 ]
+ [ "$(state '.reason')" = setup ]
+ [ "$(cat "$AGENT_HOST_STATE_DIR/hold-until")" = 1699992999 ]
+ export AGENT_HOST_NOW=1699996500
+ run "$CHECK"
+ [ "$(state '.reason')" = idle ]
+}
+
+@test "corrupt and unbounded setup leases never pin a host" {
+ export AGENT_HOST_NOW=1699993000
+ mkdir -p "$AGENT_HOST_RUN_DIR/setup-holds/session.test"
+ printf 1699992900 > "$AGENT_HOST_RUN_DIR/setup-holds/session.test/start"
+ for until in 1699996501 invalid 999999999999999999999999999; do
+  printf '%s' "$until" > "$AGENT_HOST_RUN_DIR/setup-holds/session.test/until"
+  run "$CHECK"
+  [ "$(state '.reason')" = idle ]
+ done
+}
+
+@test "pin max uptime and operator hold retain priority over setup lease" {
+ export AGENT_HOST_NOW=1700040000
+ mkdir -p "$AGENT_HOST_RUN_DIR/setup-holds/session.test"
+ printf 1700039900 > "$AGENT_HOST_RUN_DIR/setup-holds/session.test/start"
+ printf 1700043500 > "$AGENT_HOST_RUN_DIR/setup-holds/session.test/until"
+ run "$CHECK"
+ [ "$(state '.reason')" = max_uptime ]
+ printf disabled > "$AGENT_HOST_IMDS_TAG_DIR/IdleShutdown"
+ run "$CHECK"
+ [ "$(state '.reason')" = pinned ]
+ printf enabled > "$AGENT_HOST_IMDS_TAG_DIR/IdleShutdown"
+ export AGENT_HOST_NOW=1699993000
+ printf 1699992900 > "$AGENT_HOST_RUN_DIR/setup-holds/session.test/start"
+ printf 1699996500 > "$AGENT_HOST_RUN_DIR/setup-holds/session.test/until"
+ printf 1699996000 > "$AGENT_HOST_STATE_DIR/hold-until"
+ run "$CHECK"
+ [ "$(state '.reason')" = hold ]
+}

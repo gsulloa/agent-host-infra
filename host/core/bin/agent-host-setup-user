@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+# Personal assistant. Always launched by the fixed supervisor as agent.
+set +x
+set -euo pipefail
+umask 077
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck disable=SC1091
+# shellcheck source=../lib/setup.sh
+source "$script_dir/../lib/setup.sh"
+
+codex_cli() { codex -c "log_dir=\"$diagnostics/codex\"" "$@"; }
+claude_cli() {
+	CLAUDE_CODE_DEBUG_LOGS_DIR="$diagnostics/claude" \
+		CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+		CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1 \
+		claude --setting-sources '' "$@"
+}
+
+auth_state() {
+	local provider=$1 output version
+	command -v "$provider" >/dev/null 2>&1 || {
+		printf absent; return
+	}
+	# Only the pinned, verified logging controls may inspect auth/cache state.
+	case "$provider" in
+	codex)
+		version=$(codex --version 2>/dev/null | awk '{print $2}')
+		[[ "$version" == "${CODEX_VERSION:-}" ]] || {
+			printf unsupported; return
+		}
+		;;
+	claude)
+		version=$(claude --version 2>/dev/null | awk '{print $1}')
+		[[ "$version" == "${CLAUDE_CODE_VERSION:-}" ]] || {
+			printf unsupported; return
+		}
+		if [[ -e /etc/claude-code/managed-settings.json || -d /etc/claude-code/managed-settings.d ]]; then
+			printf managed-settings-pending; return
+		fi
+		;;
+	esac
+	case "$provider" in
+	gh)
+		if gh auth status --hostname github.com >/dev/null 2>&1; then printf authenticated; else printf absent; fi
+		;;
+	codex)
+		if output=$(codex_cli login status 2>&1); then
+			case "$output" in *'Logged in using ChatGPT'*) printf subscription ;; *) printf other ;; esac
+		else printf absent; fi
+		;;
+	claude)
+		if output=$(claude_cli auth status --json 2>/dev/null); then
+			if jq -e '.loggedIn == true and .authMethod == "claude.ai" and (.subscriptionType | type == "string" and length > 0)' >/dev/null 2>&1 <<<"$output"; then
+				printf subscription
+			elif jq -e '.loggedIn == true' >/dev/null 2>&1 <<<"$output"; then
+				printf other
+			else printf absent; fi
+		else printf absent; fi
+		;;
+	esac
+}
+
+setup_identity() {
+	local key current value answer
+	command -v git >/dev/null 2>&1 || return 1
+	setup_home_path "$HOME" "$HOME/.gitconfig" || return 1
+	for key in user.name user.email; do
+		current=$(git config --global --get "$key" 2>/dev/null || true)
+		if [[ -n "$current" ]]; then
+			# Existing values can contain control characters: never print them raw.
+			printf '%s ya configurado; conservar [Enter] o reemplazar [r]: ' "$key"
+			IFS= read -r answer || return 1
+			[[ "$answer" == r ]] || continue
+		fi
+		printf 'Nuevo %s: ' "$key"
+		IFS= read -r value || return 1
+		setup_text "$value" || {
+			printf 'Valor vacío/control no permitido.\n'; return 1
+		}
+		git config --global "$key" "$value" || return 1
+	done
+}
+
+setup_projects() { setup_nvm "$HOME" "$NVM_VERSION" "$NVM_COMMIT" "$PROJECT_NODE_VERSION"; }
+
+setup_auth() {
+	local provider=$1 state version path
+	for path in .codex .codex/auth.json .codex/config.toml .claude .claude.json .config .config/gh .config/gh/hosts.yml; do
+		setup_home_path "$HOME" "$HOME/$path" || {
+			printf "Cache/config con symlink; revisión manual pendiente.\n"; return 1
+		}
+	done
+	command -v "$provider" >/dev/null 2>&1 || return 1
+	state=$(auth_state "$provider")
+	if [[ "$state" == unsupported || "$state" == managed-settings-pending ]]; then
+		printf '%s: versión o configuración administrada requiere revisión para garantizar diagnósticos temporales.\n' "$provider"
+		return 1
+	fi
+	if [[ "$state" == other ]]; then
+		printf '%s: otro método existente conservado. Revise su configuración antes de usar suscripción.\n' "$provider"
+		return 1
+	fi
+	if [[ "$state" != absent ]]; then
+		printf '%s: sesión válida conservada.\n' "$provider"
+	else
+		case "$provider" in
+		gh)
+			version=$(gh --version | awk 'NR==1 {print $3}')
+			[[ "$version" == "$GH_VERSION" ]] || {
+				printf 'gh requiere el pin del bundle.\n'; return 1
+			}
+			gh auth login --hostname github.com --git-protocol https --web || return 1
+			;;
+		codex)
+			version=$(codex --version | awk '{print $2}')
+			[[ "$version" == "$CODEX_VERSION" ]] || {
+				printf 'Codex requiere el pin del bundle para log_dir/device auth.\n'; return 1
+			}
+			codex_cli login --help 2>/dev/null | grep -q -- --device-auth || return 1
+			printf 'Abra el enlace/código en su navegador local. Device auth debe estar permitido por su cuenta/workspace.\n'
+			codex_cli login --device-auth || return 1
+			;;
+		claude)
+			version=$(claude --version | awk '{print $1}')
+			[[ "$version" == "$CLAUDE_CODE_VERSION" ]] || {
+				printf 'Claude requiere el pin del bundle para diagnóstico temporal.\n'; return 1
+			}
+			claude_cli auth login --help 2>/dev/null | grep -q -- --claudeai || return 1
+			printf 'Use su suscripción; complete URL/código manual en el navegador local cuando no haya navegador remoto.\n'
+			claude_cli auth login --claudeai || return 1
+			;;
+		esac
+	fi
+	state=$(auth_state "$provider")
+	case "$provider:$state" in gh:authenticated | codex:subscription | claude:subscription) ;; *) return 1 ;; esac
+	if [[ "$provider" == gh ]]; then
+		setup_home_path "$HOME" "$HOME/.gitconfig" || return 1
+		gh auth setup-git --hostname github.com || return 1
+	fi
+}
+setup_github() { setup_auth gh; }
+setup_codex() { setup_auth codex; }
+setup_claude() { setup_auth claude; }
+
+setup_repos() {
+	local input
+	while true; do
+		printf 'Repositorio OWNER/REPO o HTTPS github.com (Enter termina): '
+		IFS= read -r input || return 1
+		[[ -n "$input" ]] || return 0
+		setup_clone "$HOME" "$input" || return 1
+	done
+}
+
+setup_summary() {
+	local code=$? provider current name location version
+	trap - EXIT
+	printf '\nResumen de setup (sin datos de login):\n'
+	for name in git node gh codex claude; do
+		location=$(command -v "$name" || true)
+		version='ausente'
+		if [[ -n "$location" ]]; then
+			case "$name" in
+			git | node | codex) version=$("$name" --version 2>/dev/null || printf desconocida) ;;
+			gh) version=$(gh --version 2>/dev/null | head -n1) ;;
+			claude) version=$(claude --version 2>/dev/null || printf desconocida) ;;
+			esac
+		fi
+		printf '  %s: %s (%s)\n' "$name" "$version" "${location:-sin ruta}"
+	done
+	if [[ ! -x "$HOME/.nvm/versions/node/v$PROJECT_NODE_VERSION/bin/node" ]]; then
+		pending=1
+		printf '  Node proyectos: pendiente\n'
+	else printf '  Node proyectos: v%s bajo ~/.nvm (Node sistema conservado)\n' "$PROJECT_NODE_VERSION"; fi
+	printf '  Git identidad: '
+	if git config --global --get user.name >/dev/null 2>&1 && git config --global --get user.email >/dev/null 2>&1; then printf 'configurada\n'; else
+		printf 'pendiente\n'
+		pending=1
+	fi
+	for provider in gh codex claude; do
+		current=$(auth_state "$provider")
+		printf '  %s: %s\n' "$provider" "$current"
+		case "$provider:$current" in gh:authenticated | codex:subscription | claude:subscription) ;; *) pending=1 ;; esac
+	done
+	printf '  Etapas: %s\n' "$stages"
+	printf 'Reanudar: make setup. Operación deliberada: make status / make down.\n'
+	if [[ "$code" == 0 && "$pending" == 0 ]]; then
+		printf 'Completo.\n'
+	elif [[ "$code" == 130 ]]; then
+		printf 'Interrumpido; cambios previos conservados.\n'
+	else
+		printf 'Completado con pendientes; cambios previos conservados.\n'
+		[[ "$code" != 0 ]] || code=2
+	fi
+	exit "$code"
+}
+
+setup_user_flow() {
+	local label action rc
+	pending=${service_conflict:-0}
+	stages=''
+	trap setup_summary EXIT
+	trap 'exit 130' HUP INT TERM
+	printf 'Las credenciales persisten en su HOME cifrado. Los enlaces/códigos se muestran solo en esta TTY.\n'
+	printf 'Puede omitir cualquier paso y reanudar; no se ejecutan inferencias ni proyectos.\n'
+	while IFS=: read -r label action <&7; do
+		rc=0
+		setup_step "$label" "$action" || rc=$?
+		[[ "$rc" != 130 ]] || exit 130
+		if [[ "$rc" == 0 ]]; then stages+="$label=ok; "; else
+			stages+="$label=omitido; "
+			pending=1
+		fi
+	done 7<<'STEPS'
+Identidad Git:setup_identity
+nvm y Node de proyectos:setup_projects
+GitHub HTTPS y helper:setup_github
+Codex con ChatGPT:setup_codex
+Claude con suscripción:setup_claude
+Clonar repositorios:setup_repos
+STEPS
+}
+
+setup_user_main() {
+	setup_tty || {
+		printf 'Se requiere TTY.\n' >&2; return 1
+	}
+	[[ "$(id -un)" == agent && "$(id -u)" != 0 && "$HOME" == /home/agent && "$USER" == agent && "$LOGNAME" == agent && "$PWD" == /home/agent ]] || {
+		printf 'Identidad/HOME/cwd incorrecto.\n' >&2; return 1
+	}
+	[[ $# == 2 && "$1" =~ ^/run/agent-host/setup-logs\.[A-Za-z0-9]+$ && -d "$1" && ! -L "$1" ]] || return 1
+	[[ "$(stat -c %u "$1")" == "$(id -u)" && "$(findmnt -rn -o FSTYPE --mountpoint /run)" == tmpfs ]] || return 1
+	diagnostics=$1 service_conflict=$2
+	export PATH=/usr/local/bin:/usr/bin:/bin
+	export GH_BROWSER=/bin/true BROWSER=/bin/true
+	unset BASH_ENV ENV
+	# shellcheck source=/dev/null
+	source /etc/agent-host/versions.env
+	setup_user_flow
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then setup_user_main "$@"; fi

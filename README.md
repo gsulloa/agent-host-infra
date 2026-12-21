@@ -15,7 +15,7 @@ modules/network/      VPC 10.42.0.0/16, sin ingress, sin NAT ni endpoints
 modules/host/         Ubuntu 24.04 arm64, SSM, EBS de datos, DLM, alarmas
 modules/remote_start/ Lambda + Function URL para despertar el host
 host/core/            provisioner, secrets, mount, fetcher, idle watcher
-host/agents/          instaladores de claude-code, codex y gh
+host/agents/          instaladores de Git, claude-code, codex y gh
 host/runtimes/        adaptadores por runtime (contrato + Paseo)
 bin/agent-host        CLI de operación
 lambda/start.py       handler de la Function URL
@@ -78,7 +78,7 @@ añadir uno está en [docs/runtimes.md](docs/runtimes.md).
    ```
 
    Atajos: `make up`, `make down`, `make status`, `make ssh`, `make tunnel`,
-   `make logs`, `make hold`, `make pin`, `make provision`, `make connect`.
+   `make logs`, `make hold`, `make pin`, `make provision`, `make connect`, `make setup`.
 
    El CLI usa entorno explícito > archivo > defaults. `AGENT_HOST_CONFIG`
    permite elegir otro archivo; este se lee como pares literales, sin ejecutar
@@ -87,6 +87,22 @@ añadir uno está en [docs/runtimes.md](docs/runtimes.md).
 
 5. **Encendido remoto** (opcional): Function URL + token; ver
    [docs/remote-start.md](docs/remote-start.md).
+
+Para preparar su entorno personal después de desplegar el bundle actualizado:
+
+```sh
+AWS_PROFILE=GulloaAdmin make setup
+```
+
+El asistente enciende y espera el host, verifica que la sesión no tenga logging
+SSM habilitado y guía Git, nvm/Node de proyectos y los logins GitHub, Codex con
+ChatGPT y Claude con suscripción como `agent`. Las aprobaciones ocurren en su
+navegador local; puede omitir pasos y reanudar con el mismo comando sin borrar
+sesiones/repos. Los datos quedan en `/home/agent` cifrado y una lease propia
+acota el hold de setup a 60 minutos, conservando pin y max uptime. No despliega
+un bundle faltante ni cambia credenciales del servicio. Lea el
+[primer uso y reanudación](docs/operations.md#interactive-personal-setup),
+incluidos los requisitos de logging, cachés persistentes y costos.
 
 Antes de darlo por operativo, completa el [ensayo humano del primer uso](docs/operations.md#first-use-acceptance-human).
 El gate local no valida AWS, pairing, formatos reales de actividad ni apagado.

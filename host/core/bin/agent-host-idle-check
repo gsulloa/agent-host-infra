@@ -18,6 +18,9 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck disable=SC1091
 # shellcheck source=../lib/common.sh
 source "${script_dir}/../lib/common.sh"
+# shellcheck disable=SC1091
+# shellcheck source=../lib/setup.sh
+source "${script_dir}/../lib/setup.sh"
 
 AGENT_HOST_ETC=${AGENT_HOST_ETC:-/etc/agent-host}
 AGENT_HOST_STATE_DIR=${AGENT_HOST_STATE_DIR:-/var/lib/agent-host}
@@ -154,6 +157,15 @@ if [[ "$hold_until" -gt "$now" ]]; then
 	hold_active=1
 fi
 
+# Setup leases live independently of the operator hold. Expired/corrupt leases
+# cannot keep the instance alive, and max uptime/pin retain their precedence.
+setup_hold_active=0
+for lease in "$AGENT_HOST_RUN_DIR"/setup-holds/session.*; do
+	if setup_lease_active "$lease" "$now"; then
+		setup_hold_active=1; break
+	fi
+done
+
 uptime_seconds=$((now - boot_time))
 idle_seconds=$((now - last_activity))
 
@@ -168,6 +180,8 @@ elif [[ "$uptime_seconds" -lt $((BOOT_GRACE_MIN * 60)) ]]; then
 	reason=boot_grace
 elif [[ "$hold_active" == 1 ]]; then
 	reason=hold
+elif [[ "$setup_hold_active" == 1 ]]; then
+	reason=setup
 elif [[ "$runtime_active" == 1 ]]; then
 	reason=active
 elif [[ "$idle_seconds" -ge $((IDLE_LIMIT_MIN * 60)) ]]; then
@@ -177,7 +191,7 @@ fi
 
 warn_seconds=$(((IDLE_LIMIT_MIN - WARN_MIN) * 60))
 if [[ "$decision" == keep && "$pinned" == 0 && "$hold_active" == 0 &&
-	"$runtime_active" == 0 &&
+	"$runtime_active" == 0 && "$setup_hold_active" == 0 &&
 	"$idle_seconds" -ge "$warn_seconds" && "$idle_seconds" -lt $((IDLE_LIMIT_MIN * 60)) ]]; then
 	notify_once "idle-${boot_time}-${warn_seconds}" \
 		"Agent host will shut down in ${WARN_MIN} minutes. Run 'agent-host hold 1h' to keep it up."

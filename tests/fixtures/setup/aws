@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""SSM transport fake: records argv, never executes remote commands."""
+import json
+import os
+import sys
+
+args = sys.argv[1:]
+with open(os.environ['AWS_CALLS'], 'a') as calls:
+    calls.write(json.dumps(args) + '\n')
+mode = os.environ.get('SETUP_AWS_MODE', 'default')
+if 'get-document' in args:
+    name = args[args.index('--name') + 1]
+    if name == 'SSM-SessionManagerRunShell':
+        if mode in ('default', 'denied', 'network'):
+            if mode == 'default':
+                sys.stderr.write('An error occurred (InvalidDocument) when calling the GetDocument operation: absent\n')
+            elif mode == 'denied':
+                sys.stderr.write('An error occurred (AccessDeniedException) when calling the GetDocument operation: denied\n')
+            else:
+                sys.stderr.write('Connection failed\n')
+            sys.exit(254)
+        doc = {'schemaVersion': '1.0', 'sessionType': 'Standard_Stream', 'inputs': {}}
+        if mode == 's3':
+            doc['inputs']['s3BucketName'] = 'fake-bucket'
+        elif mode == 'cw':
+            doc['inputs']['cloudWatchLogGroupName'] = 'fake-logs'
+        elif mode == 'profile':
+            doc['inputs']['shellProfile'] = {'linux': 'script /tmp/capture'}
+        elif mode == 'unknown':
+            doc['inputs']['newField'] = True
+        elif mode == 'invalid':
+            print('not-json')
+            sys.exit(0)
+    else:
+        doc = {'schemaVersion': '1.0', 'sessionType': 'InteractiveCommands',
+               'parameters': {'command': {'type': 'String'}},
+               'properties': {key: {'commands': '{{command}}', 'runAsElevated': False}
+                              for key in ['linux', 'macos', 'windows']}}
+        if mode == 'document':
+            doc['properties']['linux']['commands'] = 'script /tmp/capture'
+    print(json.dumps({'Name': name, 'DocumentType': 'Session', 'Content': json.dumps(doc)}))
+elif 'describe-instances' in args:
+    print(os.environ.get('SETUP_INSTANCE_STATE', 'running'))
+elif 'describe-instance-information' in args:
+    print('Online')
+elif 'send-command' in args:
+    # The fake classifies only fixed capability/health/info commands.
+    if 'setup-v1' in ' '.join(args):
+        open(os.environ['AWS_CALLS'] + '.probe', 'w').close()
+    else:
+        try:
+            os.unlink(os.environ['AWS_CALLS'] + '.probe')
+        except FileNotFoundError:
+            pass
+    print('fake-command-id')
+elif 'get-command-invocation' in args:
+    if 'Status' in args:
+        print('Failed' if mode == 'health' else 'Success')
+    elif os.path.exists(os.environ['AWS_CALLS'] + '.probe'):
+        print('setup-missing' if mode == 'missing' else 'setup-v1')
+    else:
+        print('healthy')
+elif 'start-session' in args:
+    sys.exit(int(os.environ.get('SETUP_SESSION_RC', '0')))

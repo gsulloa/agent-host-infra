@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Pinned CLI and Git fakes; all persistence is under the test HOME."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+name = Path(sys.argv[0]).name
+args = sys.argv[1:]
+home = Path(os.environ['HOME'])
+state = Path(os.environ['SETUP_AUTH_STATE_DIR'])
+state.mkdir(exist_ok=True)
+with open(os.environ['SETUP_TOOL_CALLS'], 'a') as calls:
+    calls.write(json.dumps({'tool': name, 'args': args,
+                           'home': str(home), 'path': os.environ['PATH'],
+                           'protocol': os.environ.get('GIT_ALLOW_PROTOCOL'),
+                           'global': os.environ.get('GIT_CONFIG_GLOBAL'),
+                           'api': bool(os.environ.get('OPENAI_API_KEY'))}) + '\n')
+if name == 'git':
+    if 'clone' in args:
+        dest = Path(args[-1])
+        dest.mkdir(parents=True, exist_ok=True)
+        if 'https://github.com/nvm-sh/nvm.git' in args:
+            (dest / '.git').mkdir(exist_ok=True)
+            (dest / 'nvm.sh').write_text('''nvm() {
+ if [[ "$1" == version ]]; then
+  if [[ -x "$NVM_DIR/versions/node/v$2/bin/node" ]]; then printf 'v%s\\n' "$2"; else printf 'N/A\\n'; fi
+  return
+ fi
+ printf '%s\\n' "$*" >> "$SETUP_NVM_CALLS"
+ mkdir -p "$NVM_DIR/versions/node/v$2/bin"
+ printf '#!/usr/bin/env bash\\nprintf "v%s\\\\n"\\n' "$2" > "$NVM_DIR/versions/node/v$2/bin/node"
+ chmod +x "$NVM_DIR/versions/node/v$2/bin/node"
+ export PATH="$NVM_DIR/versions/node/v$2/bin:$PATH"
+}
+''')
+        sys.exit(int(os.environ.get('SETUP_CLONE_RC', '0')))
+    if 'rev-parse' in args:
+        print(os.environ.get('SETUP_NVM_COMMIT', 'd849570131111dc1c5bc7aac5f7c1fb4de8fbe86'))
+    elif 'status' in args:
+        print(os.environ.get('SETUP_NVM_DIRTY', ''), end='')
+    else:
+        sys.exit(subprocess.call([os.environ['SETUP_REAL_GIT'], *args]))
+    sys.exit(0)
+if '--version' in args:
+    print({'gh': 'gh version 2.105.0', 'codex': 'codex-cli 0.173.0',
+           'claude': '2.1.335 (Claude Code)'}[name])
+    sys.exit(0)
+if '--help' in args:
+    print('--device-auth --claudeai --setting-sources')
+    sys.exit(0)
+if name == 'codex':
+    logarg = args[args.index('-c') + 1]
+    logdir = Path(logarg.split('=', 1)[1].strip('"'))
+    logdir.mkdir(parents=True, exist_ok=True)
+    (logdir / 'codex-login.log').write_text('SETUP_FAKE_CODE_726')
+if name == 'claude':
+    logdir = Path(os.environ['CLAUDE_CODE_DEBUG_LOGS_DIR'])
+    logdir.mkdir(parents=True, exist_ok=True)
+    (logdir / 'debug.txt').write_text('SETUP_FAKE_CODE_726')
+marker = state / name
+current = marker.read_text() if marker.exists() else 'absent'
+if 'status' in args:
+    if name == 'claude':
+        print(json.dumps({'loggedIn': current != 'absent',
+                          'authMethod': 'claude.ai' if current == 'subscription' else 'api_key',
+                          'subscriptionType': 'pro' if current == 'subscription' else None}))
+    elif name == 'codex':
+        print('Logged in using ChatGPT' if current == 'subscription' else 'API key configured - FAKE')
+    else:
+        print('github.com fake account' if current != 'absent' else 'absent')
+    sys.exit(0 if current != 'absent' else 1)
+if 'login' in args:
+    print('https://example.invalid/login SETUP_FAKE_CODE_726')
+    if os.environ.get('SETUP_LOGIN_RC'):
+        sys.exit(int(os.environ['SETUP_LOGIN_RC']))
+    marker.write_text('subscription')
+    # Model normal private persistent CLI OAuth cache without real credentials.
+    cache = home / { 'gh': '.config/gh', 'codex': '.codex', 'claude': '.claude' }[name]
+    cache.mkdir(parents=True, exist_ok=True)
+    (cache / 'mock-cache').write_text('FAKE_OAUTH_CACHE')
+    sys.exit(0)
+if 'setup-git' in args:
+    sys.exit(0)
+raise SystemExit('Unexpected fake CLI operation')

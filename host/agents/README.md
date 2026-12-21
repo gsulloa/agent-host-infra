@@ -18,3 +18,15 @@ runs `install.sh` for every name listed in the `agent_clis` Terraform variable
 Pins live in `host/versions.env`. Bump them there and publish a new bundle;
 the provisioner copies the file to `/etc/agent-host/versions.env` on the next
 run, so no instance recreation is needed.
+
+## Interactive setup
+
+`make setup` reuses these installers with a clean system PATH, after explicit
+consent for missing/mismatched tools. `git/install.sh` adds the controlled Ubuntu
+24.04 archive Git/git-man package pin, supports amd64/arm64 and refuses a silent
+downgrade. It is not added to unattended `agent_clis` by this feature.
+Pins for nvm and project Node are separate from system Node in `versions.env`.
+Project nvm runs only as agent; global CLI installations continue using system
+Node. No installer logs in or modifies personal profiles. The interactive
+`core/bin/agent-host-setup-user` owns that work; see the
+[setup runbook](../../docs/operations.md#interactive-personal-setup).
