@@ -276,7 +276,12 @@ Personal steps run with uid/gid `agent`, cwd/HOME `/home/agent`, umask 077 and a
 clean environment, without API keys, AWS variables, BASH_ENV or login profiles:
 
 1. Configure Git name/email, conserving existing values by default. Replacement
-   needs an explicit `r`; control characters are rejected.
+   needs an explicit `r`; control characters are rejected. Both `~/.gitconfig`
+   and the XDG global file (`~/.config/git/config` by default), including all
+   ancestors, are checked before identity reads/writes and GitHub helper setup.
+   Symlinks or overrides outside HOME leave the step pending without following
+   them. An existing regular XDG configuration stays in place and retains
+   unrelated keys; setup does not force migration to `~/.gitconfig`.
 2. Install pinned nvm and project Node under `~/.nvm`. Foreign/modified nvm,
    profile symlinks, and an npmrc `prefix`/`globalconfig` are left for inspection.
    Managed Bash blocks use `--no-use`; existing content/default aliases remain.
@@ -315,6 +320,29 @@ no authoritative “login complete” marker. CLI return codes are 0 complete,
 2 completed with pending/skipped steps or deadline, 1 preflight/session failure,
 and 130 interruption/quit/EOF. `make` itself normally wraps a failing recipe as
 exit 2; use `./bin/agent-host setup` when scripting return-code handling.
+Root tool-preparation quit/EOF also means 130; its deadline means 2.
+
+The SSM shell plugin's transport return code does not report the remote command's
+exit. Setup therefore requires bundle **result protocol v2** and generates a new
+internal 32-character lowercase hexadecimal request id per execution. The only
+variable shell word passed to SSM is that validated id, serialized with jq; no
+personal input is included. The supervisor publishes only a protocol tag, id and
+code 0/1/2/130 in a private root-owned directory under the `/run` tmpfs, after
+cleaning its process group, diagnostics and own hold. A separate fixed Run
+Command query reads and consumes that execution's record. Terminal/login output
+continues directly through the TTY; it is never captured or parsed for status.
+
+A successful transport without a matching valid final record is **unconfirmed**
+and exits 1. Corrupt/missing/stale state, another request's record and read or
+publication failures cannot report success. Local interruption remains 130 even
+if the plugin exits 0; other transport failures exit 1. A disconnected/killed
+supervisor may publish no record, so do not infer completion from session close;
+re-run setup to inspect actual installations and sessions. Its existing maximum
+lease/deadline still applies and no reader creates/renews a hold. Uncollected
+state contains only non-sensitive epoch/id/enum metadata: validity is bounded to
+70 minutes, stale owned records are removed on the next setup, and `/run` clears
+on reboot. Invalid metadata requires root inspection/reboot if automatic cleanup
+cannot establish its ownership/age. This channel adds no AWS/IAM resources.
 
 OAuth caches and identity live under `/home/agent`, persist across stops, and
 can be included in the existing encrypted snapshots. On Linux without a

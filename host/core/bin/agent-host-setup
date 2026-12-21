@@ -11,9 +11,50 @@ source "$script_dir/../lib/setup.sh"
 fail() {
 	printf 'Setup detenido: %s\n' "$*" >&2; exit 1
 }
+# Protocol/result modes never open a personal session or require a TTY.
+case "${1:-}" in
+--protocol)
+	[[ $# == 1 && $EUID == 0 ]] || fail 'protocolo requiere root'
+	printf setup-v2
+	exit 0
+	;;
+--result)
+	if [[ $# != 2 || $EUID != 0 ]] || ! setup_request_id "$2"; then fail 'consulta de estado inválida'; fi
+	[[ "$(findmnt -rn -o FSTYPE --mountpoint /run)" == tmpfs ]] || fail '/run no es tmpfs'
+	setup_result_take /run/agent-host/setup-results "$2" "$(date +%s)" || fail 'resultado ausente, vencido o inválido'
+	exit 0
+	;;
+--request)
+	if [[ $# != 2 ]] || ! setup_request_id "$2"; then fail 'identificador de ejecución inválido'; fi
+	;;
+*) fail 'se requiere --request con identificador interno' ;;
+esac
 setup_tty || fail 'se requiere TTY en los tres descriptores'
 [[ $EUID == 0 ]] || fail 'el supervisor requiere root mediante SSM/sudo'
 [[ "$script_dir" == /opt/agent-host/core/bin ]] || fail 'bundle instalado incorrecto; actualización pendiente'
+[[ "$(findmnt -rn -o FSTYPE --mountpoint /run)" == tmpfs ]] || fail '/run no es tmpfs'
+request_id=$2
+result_dir=$(setup_result_begin /run/agent-host/setup-results "$request_id" "$(date +%s)") || fail 'no se pudo crear canal de resultado'
+lease='' diagnostics='' child=''
+# Publish even preflight failures, but only after bounded process/hold cleanup.
+# shellcheck disable=SC2329
+cleanup() {
+	local code=$?
+	trap - EXIT HUP INT TERM
+	if [[ -n "$child" ]]; then
+		kill -TERM -- "-$child" 2>/dev/null || true
+		sleep 1
+		kill -KILL -- "-$child" 2>/dev/null || true
+		wait "$child" 2>/dev/null || true
+	fi
+	if [[ -n "$diagnostics" ]]; then rm -rf -- "$diagnostics" || code=1; fi
+	if [[ -n "$lease" ]]; then setup_lease_remove "$lease" || code=1; fi
+	case "$code" in 0 | 1 | 2 | 130) ;; *) code=1 ;; esac
+	setup_result_publish "$result_dir" "$request_id" "$code" || code=1
+	exit "$code"
+}
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
 [[ -x "$script_dir/agent-host-setup-user" ]] || fail 'bundle incompleto; actualización pendiente'
 [[ "$(getent passwd agent | cut -d: -f6)" == /home/agent ]] || fail 'HOME de agent incorrecto'
 agent_uid=$(id -u agent) || fail 'falta usuario agent'
@@ -50,26 +91,6 @@ exec 9>/run/agent-host/setup.lock
 flock -n 9 || fail 'ya hay otro setup en curso'
 start=$(date +%s)
 lease=$(setup_lease_create /run/agent-host/setup-holds "$start") || fail 'no se pudo crear lease'
-diagnostics=''
-child=''
-# Called by traps on all exit paths.
-# shellcheck disable=SC2329
-cleanup() {
-	local code=$?
-	trap - EXIT HUP INT TERM
-	if [[ -n "$child" ]]; then
-		kill -TERM -- "-$child" 2>/dev/null || true
-		sleep 1
-		kill -KILL -- "-$child" 2>/dev/null || true
-		wait "$child" 2>/dev/null || true
-	fi
-	# Private mktemp directory, never a CLI credential/cache directory.
-	if [[ -n "$diagnostics" ]]; then rm -rf -- "$diagnostics"; fi
-	setup_lease_remove "$lease"
-	exit "$code"
-}
-trap cleanup EXIT
-trap 'exit 130' HUP INT TERM
 diagnostics=$(mktemp -d /run/agent-host/setup-logs.XXXXXXXXXX)
 chown agent:agent "$diagnostics"
 remaining() {
@@ -114,7 +135,7 @@ for key in GIT_PACKAGE_VERSION GH_VERSION CODEX_VERSION CLAUDE_CODE_VERSION NVM_
 	[[ -n "${!key:-}" ]] || fail 'pins de setup ausentes; bundle/provision actualizado pendiente'
 done
 prepare_tool() {
-	local name=$1 installer=$2 wanted=$3 current='' answer rc seconds
+	local name=$1 installer=$2 wanted=$3 current='' choice rc seconds
 	if command -v "$name" >/dev/null 2>&1; then
 		case "$name" in
 		git) current=$(dpkg-query -W -f='${Version}' git 2>/dev/null || true) ;;
@@ -128,9 +149,10 @@ prepare_tool() {
 	fi
 	printf '%s requiere instalación/reparación explícita de versión %s (sistema). [e/s/q]: ' "$name" "$wanted"
 	seconds=$(remaining) || exit 2
-	IFS= read -r -t "$seconds" answer || exit 2
-	case "$answer" in
-	e)
+	choice=0
+	setup_timed_choice "$seconds" || choice=$?
+	case "$choice" in
+	0)
 		[[ -x "$installer" ]] || {
 			printf 'Instalador pendiente en bundle.\n'
 			preparation_pending=1; return
@@ -144,7 +166,8 @@ prepare_tool() {
 			printf '%s pendiente; reanude setup para reintentar.\n' "$name"
 		fi
 		;;
-	q) exit 2 ;;
+	130) exit 130 ;;
+	3) exit 2 ;;
 	*)
 		preparation_pending=1
 		printf '%s: instalación omitida.\n' "$name"

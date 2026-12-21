@@ -82,5 +82,7 @@ if 'login' in args:
     (cache / 'mock-cache').write_text('FAKE_OAUTH_CACHE')
     sys.exit(0)
 if 'setup-git' in args:
+    if os.environ.get('SETUP_FAKE_GH_WRITE_GIT') == '1':
+        sys.exit(subprocess.call([os.environ['SETUP_REAL_GIT'], 'config', '--global', '--replace-all', 'credential.https://github.com.helper', '!gh auth git-credential']))
     sys.exit(0)
 raise SystemExit('Unexpected fake CLI operation')

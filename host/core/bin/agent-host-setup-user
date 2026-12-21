@@ -63,8 +63,11 @@ auth_state() {
 setup_identity() {
 	local key current value answer
 	command -v git >/dev/null 2>&1 || return 1
-	setup_home_path "$HOME" "$HOME/.gitconfig" || return 1
+	setup_git_global_safe "$HOME" || {
+		printf 'Configuración global Git fuera de HOME o con symlink; pendiente.\n'; return 1
+	}
 	for key in user.name user.email; do
+		setup_git_global_safe "$HOME" || return 1
 		current=$(git config --global --get "$key" 2>/dev/null || true)
 		if [[ -n "$current" ]]; then
 			# Existing values can contain control characters: never print them raw.
@@ -77,6 +80,7 @@ setup_identity() {
 		setup_text "$value" || {
 			printf 'Valor vacío/control no permitido.\n'; return 1
 		}
+		setup_git_global_safe "$HOME" || return 1
 		git config --global "$key" "$value" || return 1
 	done
 }
@@ -91,6 +95,11 @@ setup_auth() {
 		}
 	done
 	command -v "$provider" >/dev/null 2>&1 || return 1
+	if [[ "$provider" == gh ]]; then
+		setup_git_global_safe "$HOME" || {
+			printf 'Configuración global Git insegura; helper pendiente.\n'; return 1
+		}
+	fi
 	state=$(auth_state "$provider")
 	if [[ "$state" == unsupported || "$state" == managed-settings-pending ]]; then
 		printf '%s: versión o configuración administrada requiere revisión para garantizar diagnósticos temporales.\n' "$provider"
@@ -134,7 +143,9 @@ setup_auth() {
 	state=$(auth_state "$provider")
 	case "$provider:$state" in gh:authenticated | codex:subscription | claude:subscription) ;; *) return 1 ;; esac
 	if [[ "$provider" == gh ]]; then
-		setup_home_path "$HOME" "$HOME/.gitconfig" || return 1
+		setup_git_global_safe "$HOME" || {
+			printf 'Configuración global Git fuera de HOME o con symlink; pendiente.\n'; return 1
+		}
 		gh auth setup-git --hostname github.com || return 1
 	fi
 }
@@ -173,7 +184,7 @@ setup_summary() {
 		printf '  Node proyectos: pendiente\n'
 	else printf '  Node proyectos: v%s bajo ~/.nvm (Node sistema conservado)\n' "$PROJECT_NODE_VERSION"; fi
 	printf '  Git identidad: '
-	if git config --global --get user.name >/dev/null 2>&1 && git config --global --get user.email >/dev/null 2>&1; then printf 'configurada\n'; else
+	if setup_git_global_safe "$HOME" && git config --global --get user.name >/dev/null 2>&1 && git config --global --get user.email >/dev/null 2>&1; then printf 'configurada\n'; else
 		printf 'pendiente\n'
 		pending=1
 	fi

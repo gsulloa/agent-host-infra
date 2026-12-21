@@ -150,3 +150,38 @@ El gate generó caches y tres lockfiles no versionados: `modules/host/.terraform
   de campos SSM adyacentes (`s3KeyPrefix`/`s3EncryptionEnabled`). Reordenar la
   allowlist de esquema eliminó el falso positivo; no se cambió el scanner ni
   se añadieron excepciones. El gate siguiente quedó verde sin fugas.
+
+
+## G3 — única ronda de fix (ronda 1)
+
+- Handoff: issue #7, PR draft https://github.com/gsulloa/agent-host-infra/pull/8,
+  misma rama/base; coder `gpt-6.1-sol` high, reviewer `gpt-6-astra` high.
+  Hallazgos P2 de la revisión sobre `c2c1ca0`: el transporte SSM pierde el
+  exit remoto y Git `--global` puede elegir la configuración XDG enlazada.
+- Para comunicar el resultado sin grabar/parsing de login, el CLI genera un id
+  interno de 32 hex minúsculas desde `/dev/urandom`, lo valida y serializa con
+  jq. El comando pasa solo `--request <id>` al supervisor. Una comprobación
+  fija exige protocolo v2, de modo que un bundle anterior no abre un login
+  sin canal compatible. Ninguna respuesta personal llega a Run Command.
+- El supervisor crea estado root-owned privado en `/run/agent-host/setup-results`;
+  almacena solo epoch, id, versión y código enum 0/1/2/130. Su EXIT publica de
+  forma atómica después de limpiar hold/procesos/diagnósticos, también ante
+  fallo de preflight. Una consulta fija `--result <id>` verifica propietario,
+  modos, correlación, edad y enum, y consume el registro una sola vez. Un
+  resultado ausente/corrupto/de otra ejecución o fallo de lectura/publicación
+  jamás implica éxito. La interrupción local prevalece con 130; otro fallo de
+  transporte produce 1. q/EOF en preparación root coincide con 130 y deadline2.
+- Desconexión/SIGKILL puede impedir publicación: se informa resultado no confirmado,
+  conservando el máximo de la lease y el timeout de procesos. La consulta no
+  crea/renueva holds. Los registros no recogidos carecen de información personal,
+  tienen validez de 70 minutos, se purgan al siguiente setup si su propiedad/edad
+  son verificables y se eliminan al reiniciar tmpfs. No se añade servicio,
+  recurso AWS, permiso IAM ni logging; no se captura la salida interactiva.
+- La identidad Git, su resumen y el helper verifican `~/.gitconfig`, la ruta
+  global XDG efectiva y sus ancestros antes de leer o escribir. Se conservan
+  archivos XDG válidos y sus claves ajenas; symlinks/overrides externos quedan
+  pendientes sin modificación. El guard se repite tras las respuestas antes
+  de escribir. Las regresiones usan Git real bajo HOME temporal, sin login.
+- Validación dirigida y gate de esta ronda se entregan sobre el HEAD corregido;
+  no se ejecuta AWS, Terraform mutante, despliegue, login real, push o comentarios.
+  El ensayo humano del host/SSM sigue pendiente; no se sustituye por los mocks.

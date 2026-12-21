@@ -81,3 +81,12 @@ package/download installation are not exercised end to end on the workstation.
 Only an explicitly authorized host rehearsal can validate those integrations,
 provider/device policies, real shell profiles, browser flows and disconnect
 behavior. Keep that operational acceptance pending.
+
+Setup regression tests distinguish the real SSM behavior (transport 0 regardless
+of remote exit) from the result enum channel. Missing/corrupt/mismatched records,
+read/publication failures, one-shot consumption, expiry/stale cleanup and local
+interruption cannot become success; login canaries remain only on the mock TTY.
+Git XDG regressions use real Git and a temporary HOME: file and ancestor symlinks
+remain untouched, while a regular XDG file keeps identity/unrelated settings and
+the fixed GitHub helper. Root choice quit/EOF and deadline are tested separately
+with a real PTY. No remote login/output parsing or AWS operation is used.

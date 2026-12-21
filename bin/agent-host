@@ -282,6 +282,8 @@ cmd_setup() {
 	require_cmd aws
 	require_cmd jq
 	require_cmd session-manager-plugin
+	require_cmd od
+	require_cmd tr
 	require_instance
 	[[ "$INSTANCE_ID" =~ ^i-[a-zA-Z0-9]+$ ]] || die 'invalid INSTANCE_ID'
 	local document error_file
@@ -304,13 +306,31 @@ cmd_setup() {
 	fi
 	rm -f "$error_file"
 	cmd_start
-	# Only the fixed capability probe uses Run Command. No personal data/auth.
-	local capability
-	capability=$(ssm_run 30 'if test -x /opt/agent-host/core/bin/agent-host-setup && test -x /opt/agent-host/core/bin/agent-host-setup-user; then printf setup-v1; else printf setup-missing; fi') || die 'could not check deployed setup bundle'
-	[[ "$capability" == setup-v1 ]] || die 'deployed bundle lacks setup; publish/provision the updated bundle in an explicitly authorized deployment, then retry'
+	# Run Command carries fixed probes and enum results only, never terminal I/O.
+	local capability request_id command parameters transport=0 interrupted=0 result
+	capability=$(ssm_run 30 'if test -x /opt/agent-host/core/bin/agent-host-setup && test -x /opt/agent-host/core/bin/agent-host-setup-user; then sudo /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash --noprofile --norc /opt/agent-host/core/bin/agent-host-setup --protocol; else printf setup-missing; fi') || die 'could not check deployed setup bundle'
+	[[ "$capability" == setup-v2 ]] || die 'deployed bundle lacks setup result protocol; publish/provision the updated bundle in an explicitly authorized deployment, then retry'
+	request_id=$(LC_ALL=C od -An -N16 -tx1 /dev/urandom | tr -d ' \n') || die 'could not create setup request id'
+	[[ "$request_id" =~ ^[a-f0-9]{32}$ ]] || die 'invalid setup request id'
+	# The only variable shell word is generated internally with a hex grammar.
+	command="sudo /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin TERM=xterm-256color /bin/bash --noprofile --norc /opt/agent-host/core/bin/agent-host-setup --request $request_id"
+	parameters=$(jq -cn --arg command "$command" '{command:[$command]}')
+	trap 'interrupted=1' HUP INT TERM
 	aws_cli ssm start-session --target "$INSTANCE_ID" \
-		--document-name AWS-StartInteractiveCommand \
-		--parameters '{"command":["sudo /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin TERM=xterm-256color /bin/bash --noprofile --norc /opt/agent-host/core/bin/agent-host-setup"]}'
+		--document-name AWS-StartInteractiveCommand --parameters "$parameters" || transport=$?
+	trap - HUP INT TERM
+	# ShellSession.Stop can exit 0 regardless of the remote program's code.
+	# Read a one-shot, root-owned enum record correlated with this exact run.
+	result=$(ssm_run 30 "sudo /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash --noprofile --norc /opt/agent-host/core/bin/agent-host-setup --result $request_id" 2>/dev/null) || result=''
+	if [[ "$interrupted" == 1 || "$transport" == 130 ]]; then return 130; fi
+	[[ "$transport" == 0 ]] || die 'interactive setup transport failed; remote result is unconfirmed'
+	case "$result" in
+	"setup-result-v2:$request_id:0") return 0 ;;
+	"setup-result-v2:$request_id:1") return 1 ;;
+	"setup-result-v2:$request_id:2") return 2 ;;
+	"setup-result-v2:$request_id:130") return 130 ;;
+	*) die 'remote setup result missing or invalid; setup completion is unconfirmed, retry make setup' ;;
+	esac
 }
 
 parse_duration() {

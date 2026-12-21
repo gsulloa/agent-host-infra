@@ -11,7 +11,7 @@ setup() {
  export PATH="$TEST_TMP/bin:$PATH"
  CLI="$REPO_ROOT/bin/agent-host"
  PTY="$REPO_ROOT/tests/fixtures/setup/pty.py"
- unset SETUP_AWS_MODE SETUP_INSTANCE_STATE SETUP_SESSION_RC
+ unset SETUP_AWS_MODE SETUP_INSTANCE_STATE SETUP_SESSION_RC SETUP_REMOTE_RC SETUP_RESULT_MODE SETUP_SESSION_CANARY SETUP_SIGNAL_LOCAL
 }
 teardown() { rm -rf "$TEST_TMP"; }
 
@@ -26,7 +26,9 @@ teardown() { rm -rf "$TEST_TMP"; }
  run python3 "$PTY" "$CLI" setup
  [ "$status" -eq 0 ]
  jq -es 'map(select(index("start-session"))) | length == 1' "$AWS_CALLS"
- jq -es 'map(select(index("start-session"))) | .[0] | last | fromjson | .command | length == 1 and .[0] == "sudo /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin TERM=xterm-256color /bin/bash --noprofile --norc /opt/agent-host/core/bin/agent-host-setup"' "$AWS_CALLS"
+ jq -es 'map(select(index("start-session"))) | .[0] | last | fromjson | .command | length == 1 and (.[0] | test("^sudo /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin TERM=xterm-256color /bin/bash --noprofile --norc /opt/agent-host/core/bin/agent-host-setup --request [a-f0-9]{32}$"))' "$AWS_CALLS"
+ request=$(cat "$AWS_CALLS.request")
+ jq -es --arg id "$request" 'map(select(index("send-command"))) | map(select(any(.[]; contains("--result " + $id)))) | length == 1' "$AWS_CALLS"
  ! rg 'start-instances' "$AWS_CALLS"
  [ "$AWS_PROFILE" = GulloaAdmin ]
 }
@@ -54,7 +56,7 @@ teardown() { rm -rf "$TEST_TMP"; }
  export SETUP_AWS_MODE=missing
  run python3 "$PTY" "$CLI" setup
  [ "$status" -eq 1 ]
- [[ "$output" == *'deployed bundle lacks setup'* ]]
+ [[ "$output" == *'deployed bundle lacks setup result protocol'* ]]
  ! rg 'start-session' "$AWS_CALLS"
  ! rg 'agent-host-provision|fetch-bundle' "$AWS_CALLS"
 }
@@ -79,4 +81,58 @@ teardown() { rm -rf "$TEST_TMP"; }
  run python3 "$PTY" "$CLI" setup
  [ "$status" -eq 1 ]
  [ ! -e "$AWS_CALLS" ]
+}
+
+@test "transport zero propagates independently recorded remote failure pending and cancellation" {
+ export SETUP_SESSION_RC=0 SETUP_SESSION_CANARY=1
+ for code in 0 1 2 130; do
+  export SETUP_REMOTE_RC=$code
+  run python3 "$PTY" "$CLI" setup
+  [ "$status" -eq "$code" ]
+  [[ "$output" == *SETUP_FAKE_CODE_726* ]]
+ done
+ ! rg 'SETUP_FAKE_CODE_726|example.invalid/login' "$AWS_CALLS"
+ jq -es '[.[] | select(index("start-session")) | last | fromjson | .command[0] | capture("--request (?<id>[a-f0-9]{32})$").id] | length == 4 and (unique | length == 4)' "$AWS_CALLS"
+}
+
+@test "missing corrupt mismatched unknown and unreadable remote results never count as success" {
+ export SETUP_SESSION_RC=0
+ for mode in missing corrupt wrong-run; do
+  export SETUP_RESULT_MODE=$mode
+  run python3 "$PTY" "$CLI" setup
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'completion is unconfirmed'* ]]
+  [[ "$output" != *'invalid result'* ]]
+ done
+ export SETUP_RESULT_MODE=valid SETUP_REMOTE_RC=255
+ run python3 "$PTY" "$CLI" setup
+ [ "$status" -eq 1 ]
+ unset SETUP_REMOTE_RC
+ for mode in result-denied result-read-fail; do
+  export SETUP_AWS_MODE=$mode
+  run python3 "$PTY" "$CLI" setup
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'completion is unconfirmed'* ]]
+ done
+}
+
+@test "transport failure cannot be hidden by a remote success record and old bundles stop before login" {
+ export SETUP_SESSION_RC=7 SETUP_REMOTE_RC=0
+ run python3 "$PTY" "$CLI" setup
+ [ "$status" -eq 1 ]
+ [[ "$output" == *'transport failed'* ]]
+ unset SETUP_SESSION_RC
+ export SETUP_AWS_MODE=old
+ before=$(jq -s '[.[] | select(index("start-session"))] | length' "$AWS_CALLS")
+ run python3 "$PTY" "$CLI" setup
+ [ "$status" -eq 1 ]
+ [[ "$output" == *'bundle lacks setup result protocol'* ]]
+ after=$(jq -s '[.[] | select(index("start-session"))] | length' "$AWS_CALLS")
+ [ "$before" = "$after" ]
+}
+
+@test "local interruption remains cancellation even if plugin and remote return zero" {
+ export SETUP_SIGNAL_LOCAL=1 SETUP_SESSION_RC=0 SETUP_REMOTE_RC=0
+ run python3 "$PTY" "$CLI" setup
+ [ "$status" -eq 130 ]
 }

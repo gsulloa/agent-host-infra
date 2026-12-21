@@ -14,12 +14,12 @@ setup() {
  export SETUP_USER_SCRIPT="$USER_SCRIPT" SETUP_LIB="$LIB" SETUP_DIAGNOSTICS="$TEST_TMP/logs"
  source "$REPO_ROOT/host/versions.env"
  export GH_VERSION CODEX_VERSION CLAUDE_CODE_VERSION NVM_VERSION NVM_COMMIT PROJECT_NODE_VERSION
- unset SETUP_INPUT SETUP_LOGIN_RC SETUP_CLONE_RC SETUP_NVM_DIRTY SETUP_NVM_COMMIT
+ unset SETUP_INPUT SETUP_LOGIN_RC SETUP_CLONE_RC SETUP_NVM_DIRTY SETUP_NVM_COMMIT XDG_CONFIG_HOME GIT_CONFIG_GLOBAL SETUP_FAKE_GH_WRITE_GIT
 }
 teardown() { rm -rf "$TEST_TMP"; }
 
 @test "remote entrypoints reject non TTY and personal helper rejects wrong identity under PTY" {
- run "$SUPERVISOR"
+ run "$SUPERVISOR" --request 0123456789abcdef0123456789abcdef
  [ "$status" -eq 1 ]
  [[ "$output" == *'TTY'* ]]
  run "$USER_SCRIPT" "$TEST_TMP/logs" 0
@@ -308,4 +308,172 @@ FAKE
  export SETUP_GIT_ARCH=riscv64
  run bash -c 'source "$SETUP_GIT_INSTALLER"; git_install_package'
  [ "$status" -eq 1 ]
+}
+
+@test "real Git identity and helper refuse XDG file and ancestor symlinks before mutation" {
+ ln -sf "$SETUP_REAL_GIT" "$TEST_TMP/bin/git"
+ export SETUP_FAKE_GH_WRITE_GIT=1
+ printf subscription > "$TEST_TMP/auth/gh"
+ for kind in file git-directory xdg-directory; do
+  case "$kind" in
+   file)
+    mkdir -p "$HOME/.config/git" "$TEST_TMP/outside"
+    printf '[user]\n name = Original\n email = original@example.invalid\n' > "$TEST_TMP/outside/config"
+    ln -s "$TEST_TMP/outside/config" "$HOME/.config/git/config" ;;
+   git-directory)
+    rm "$HOME/.config/git/config"
+    rmdir "$HOME/.config/git"
+    ln -s "$TEST_TMP/outside" "$HOME/.config/git" ;;
+   xdg-directory)
+    rm "$HOME/.config/git"
+    rmdir "$HOME/.config"
+    mkdir "$TEST_TMP/outside/git"
+    cp "$TEST_TMP/outside/config" "$TEST_TMP/outside/git/config"
+    ln -s "$TEST_TMP/outside" "$HOME/.config" ;;
+  esac
+  cp "$TEST_TMP/outside/config" "$TEST_TMP/before"
+  export SETUP_INPUT=$'r\nNew identity\nr\nnew@example.invalid\n'
+  run python3 "$PTY" bash -c 'source "$SETUP_USER_SCRIPT"; setup_identity'
+  [ "$status" -eq 1 ]
+  [ ! -e "$HOME/.gitconfig" ]
+  cmp "$TEST_TMP/outside/config" "$TEST_TMP/before"
+  run python3 "$PTY" bash -c 'source "$SETUP_USER_SCRIPT"; diagnostics=$SETUP_DIAGNOSTICS; setup_github'
+  [ "$status" -eq 1 ]
+  cmp "$TEST_TMP/outside/config" "$TEST_TMP/before"
+  if [[ "$kind" == xdg-directory ]]; then cmp "$TEST_TMP/outside/git/config" "$TEST_TMP/before"; fi
+ done
+ [ ! -e "$SETUP_TOOL_CALLS" ]
+}
+
+@test "real Git preserves valid XDG identity storage and helper without creating gitconfig" {
+ ln -sf "$SETUP_REAL_GIT" "$TEST_TMP/bin/git"
+ mkdir -p "$HOME/.config/git"
+ printf '[user]\n name = Original\n email = original@example.invalid\n[unrelated]\n keep = yes\n' > "$HOME/.config/git/config"
+ export SETUP_INPUT=$'r\nUpdated Person\nr\nupdated@example.invalid\n'
+ run python3 "$PTY" bash -c 'source "$SETUP_USER_SCRIPT"; setup_identity'
+ [ "$status" -eq 0 ]
+ [ ! -e "$HOME/.gitconfig" ]
+ [ "$("$SETUP_REAL_GIT" config --file "$HOME/.config/git/config" --get user.name)" = 'Updated Person' ]
+ [ "$("$SETUP_REAL_GIT" config --file "$HOME/.config/git/config" --get unrelated.keep)" = yes ]
+ printf subscription > "$TEST_TMP/auth/gh"
+ export SETUP_FAKE_GH_WRITE_GIT=1
+ run python3 "$PTY" bash -c 'source "$SETUP_USER_SCRIPT"; diagnostics=$SETUP_DIAGNOSTICS; setup_github'
+ [ "$status" -eq 0 ]
+ [ ! -e "$HOME/.gitconfig" ]
+ [ "$("$SETUP_REAL_GIT" config --file "$HOME/.config/git/config" --get credential.https://github.com.helper)" = '!gh auth git-credential' ]
+ [ "$("$SETUP_REAL_GIT" config --file "$HOME/.config/git/config" --get unrelated.keep)" = yes ]
+}
+
+@test "Git global guard preserves contained XDG override and rejects external config overrides" {
+ export XDG_CONFIG_HOME="$HOME/personal-config"
+ run bash -c 'source "$SETUP_LIB"; setup_git_global_safe "$HOME"'
+ [ "$status" -eq 0 ]
+ export XDG_CONFIG_HOME="$TEST_TMP/external-config"
+ run bash -c 'source "$SETUP_LIB"; setup_git_global_safe "$HOME"'
+ [ "$status" -eq 1 ]
+ unset XDG_CONFIG_HOME
+ export GIT_CONFIG_GLOBAL="$TEST_TMP/external-git"
+ run bash -c 'source "$SETUP_LIB"; setup_git_global_safe "$HOME"'
+ [ "$status" -eq 1 ]
+ [ ! -e "$GIT_CONFIG_GLOBAL" ]
+}
+
+@test "result channel is private correlated one shot and contains only enum metadata" {
+ export SETUP_RESULTS="$TEST_TMP/results" SETUP_REQUEST=0123456789abcdef0123456789abcdef
+ run bash -c 'source "$SETUP_LIB"; dir=$(setup_result_begin "$SETUP_RESULTS" "$SETUP_REQUEST" 1700000000); setup_result_publish "$dir" "$SETUP_REQUEST" 2; setup_result_take "$SETUP_RESULTS" "$SETUP_REQUEST" 1700000100'
+ [ "$status" -eq 0 ]
+ [ "$output" = "setup-result-v2:$SETUP_REQUEST:2" ]
+ [ ! -e "$SETUP_RESULTS/$SETUP_REQUEST" ]
+ run bash -c 'source "$SETUP_LIB"; setup_result_take "$SETUP_RESULTS" "$SETUP_REQUEST" 1700000100'
+ [ "$status" -eq 1 ]
+ export SETUP_REQUEST=abcdef0123456789abcdef0123456789
+ run bash -c 'source "$SETUP_LIB"; dir=$(setup_result_begin "$SETUP_RESULTS" "$SETUP_REQUEST" 1700000000); setup_result_publish "$dir" "$SETUP_REQUEST" 255; setup_result_take "$SETUP_RESULTS" "$SETUP_REQUEST" 1700000100'
+ [ "$status" -eq 0 ]
+ [ "$output" = "setup-result-v2:$SETUP_REQUEST:1" ]
+}
+
+@test "result channel rejects untrusted modes corrupt state replay and expiry and reaps only stale metadata" {
+ export SETUP_RESULTS="$TEST_TMP/results" SETUP_REQUEST=0123456789abcdef0123456789abcdef
+ run bash -c 'source "$SETUP_LIB"; dir=$(setup_result_begin "$SETUP_RESULTS" "$SETUP_REQUEST" 1700000000); setup_result_publish "$dir" "$SETUP_REQUEST" 0'
+ [ "$status" -eq 0 ]
+ for value in "setup-result-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:0" "setup-result-v2:$SETUP_REQUEST:3" invalid; do
+  printf '%s\n' "$value" > "$SETUP_RESULTS/$SETUP_REQUEST/result"
+  run bash -c 'source "$SETUP_LIB"; setup_result_take "$SETUP_RESULTS" "$SETUP_REQUEST" 1700000100'
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+ done
+ printf 'setup-result-v2:%s:0\n' "$SETUP_REQUEST" > "$SETUP_RESULTS/$SETUP_REQUEST/result"
+ chmod 644 "$SETUP_RESULTS/$SETUP_REQUEST/result"
+ run bash -c 'source "$SETUP_LIB"; setup_result_take "$SETUP_RESULTS" "$SETUP_REQUEST" 1700000100'
+ [ "$status" -eq 1 ]
+ chmod 600 "$SETUP_RESULTS/$SETUP_REQUEST/result"
+ run bash -c 'source "$SETUP_LIB"; setup_result_take "$SETUP_RESULTS" "$SETUP_REQUEST" 1700004201'
+ [ "$status" -eq 1 ]
+ mkdir "$SETUP_RESULTS/unrelated"
+ printf preserved > "$SETUP_RESULTS/unrelated/marker"
+ run bash -c 'source "$SETUP_LIB"; setup_result_begin "$SETUP_RESULTS" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 1700004201'
+ [ "$status" -eq 0 ]
+ [ ! -e "$SETUP_RESULTS/$SETUP_REQUEST" ]
+ [ "$(cat "$SETUP_RESULTS/unrelated/marker")" = preserved ]
+}
+
+@test "failed publication and missing result fail closed without modifying other results" {
+ export SETUP_RESULTS="$TEST_TMP/results" SETUP_REQUEST=0123456789abcdef0123456789abcdef
+ run bash -c 'source "$SETUP_LIB"; setup_result_begin "$SETUP_RESULTS" "$SETUP_REQUEST" 1700000000'
+ [ "$status" -eq 0 ]
+ run bash -c 'source "$SETUP_LIB"; setup_result_take "$SETUP_RESULTS" "$SETUP_REQUEST" 1700000100'
+ [ "$status" -eq 1 ]
+ chmod 500 "$SETUP_RESULTS/$SETUP_REQUEST"
+ run bash -c 'source "$SETUP_LIB"; setup_result_publish "$SETUP_RESULTS/$SETUP_REQUEST" "$SETUP_REQUEST" 0'
+ [ "$status" -eq 1 ]
+ [ ! -e "$SETUP_RESULTS/$SETUP_REQUEST/result" ]
+ chmod 700 "$SETUP_RESULTS/$SETUP_REQUEST"
+ run bash -c 'source "$SETUP_LIB"; setup_result_begin "$SETUP_RESULTS" "$SETUP_REQUEST" 1700000010'
+ [ "$status" -eq 1 ]
+ export SETUP_REQUEST='../../outside;touch marker'
+ run bash -c 'source "$SETUP_LIB"; setup_result_begin "$SETUP_RESULTS" "$SETUP_REQUEST" 1700000000'
+ [ "$status" -eq 1 ]
+ [ ! -e marker ]
+}
+
+@test "root tool choice distinguishes deadline from quit EOF and skip" {
+ export SETUP_INPUT=$'q\n'
+ run python3 "$PTY" bash -c 'source "$SETUP_LIB"; setup_timed_choice 2'
+ [ "$status" -eq 130 ]
+ export SETUP_INPUT=$'\004'
+ run python3 "$PTY" bash -c 'source "$SETUP_LIB"; setup_timed_choice 2'
+ [ "$status" -eq 130 ]
+ export SETUP_INPUT=$'s\n'
+ run python3 "$PTY" bash -c 'source "$SETUP_LIB"; setup_timed_choice 2'
+ [ "$status" -eq 2 ]
+ export SETUP_INPUT=''
+ run python3 "$PTY" bash -c 'source "$SETUP_LIB"; setup_timed_choice 1'
+ [ "$status" -eq 3 ]
+}
+
+@test "completion publication follows owned lease cleanup on failure cancellation and deadline" {
+ export SETUP_RESULTS="$TEST_TMP/results" SETUP_REQUEST=0123456789abcdef0123456789abcdef SETUP_LEASE_ROOT="$TEST_TMP/leases"
+ printf preserved > "$TEST_TMP/operator-hold"
+ for code in 0 1 2 130; do
+  export SETUP_FINAL_CODE=$code
+  run bash -c '
+   source "$SETUP_LIB"
+   record=$(setup_result_begin "$SETUP_RESULTS" "$SETUP_REQUEST" 1700000000)
+   lease=$(setup_lease_create "$SETUP_LEASE_ROOT" 1700000000)
+   finish() {
+    local code=$?
+    trap - EXIT
+    setup_lease_remove "$lease" || code=1
+    [[ ! -e "$lease" ]] || code=1
+    setup_result_publish "$record" "$SETUP_REQUEST" "$code"
+   }
+   trap finish EXIT
+   exit "$SETUP_FINAL_CODE"'
+  [ "$status" -eq "$code" ]
+  [ "$(find "$TEST_TMP/leases" -name until | wc -l | tr -d ' ')" -eq 0 ]
+  run bash -c 'source "$SETUP_LIB"; setup_result_take "$SETUP_RESULTS" "$SETUP_REQUEST" 1700000100'
+  [ "$status" -eq 0 ]
+  [ "$output" = "setup-result-v2:$SETUP_REQUEST:$code" ]
+ done
+ [ "$(cat "$TEST_TMP/operator-hold")" = preserved ]
 }

@@ -16,6 +16,16 @@ setup_choice() {
 	done
 }
 
+# Root tool preparation: 0 execute, 2 skip, 3 deadline, 130 quit/EOF.
+setup_timed_choice() {
+	local seconds=$1 answer code=0
+	[[ "$seconds" =~ ^[0-9]{1,4}$ ]] || return 3
+	IFS= read -r -t "$seconds" answer || code=$?
+	if ((code > 128)); then return 3; fi
+	[[ "$code" == 0 ]] || return 130
+	case "$answer" in e) return 0 ;; q) return 130 ;; *) return 2 ;; esac
+}
+
 setup_step() {
 	local label=$1 action=$2 choice
 	while true; do
@@ -41,6 +51,86 @@ setup_home_path() {
 		[[ "$relative" == */* ]] || break
 		relative=${relative#*/}
 	done
+}
+
+# Git --global reads ~/.gitconfig and XDG git/config, and may write the latter
+# when it exists without ~/.gitconfig. Validate both before reads or mutations.
+setup_git_global_safe() {
+	local home=$1 xdg=${XDG_CONFIG_HOME:-$1/.config} file
+	xdg=${xdg%/}
+	for file in "$home/.gitconfig" "$xdg/git/config"; do
+		setup_home_path "$home" "$file" || return 1
+		[[ ! -e "$file" || -f "$file" ]] || return 1
+	done
+	# The production environment is clean, but reject unsafe explicit overrides
+	# too when helpers are invoked from an existing personal shell.
+	if [[ -n "${GIT_CONFIG_GLOBAL+x}" ]]; then
+		setup_home_path "$home" "$GIT_CONFIG_GLOBAL" || return 1
+		[[ ! -e "$GIT_CONFIG_GLOBAL" || -f "$GIT_CONFIG_GLOBAL" ]] || return 1
+	fi
+}
+
+# Result-channel data is only an internal correlation id, epoch and enum code.
+# Callers supply fixed /run paths in production; tests use their own tmp dirs.
+setup_request_id() { [[ "$1" =~ ^[a-f0-9]{32}$ ]]; }
+setup_result_owned() {
+	local path=$1 mode=$2
+	[[ -e "$path" && ! -L "$path" ]] || return 1
+	[[ "$(stat -c %u "$path" 2>/dev/null || stat -f %u "$path")" == "$(id -u)" &&
+		"$(stat -c %a "$path" 2>/dev/null || stat -f %Lp "$path")" == "$mode" ]]
+}
+setup_result_remove() {
+	local dir=$1
+	rm -f "$dir/start" "$dir/result" "$dir/result.tmp"
+	rmdir "$dir"
+}
+setup_result_begin() {
+	local parent=$1 id=$2 now=$3 dir old start
+	setup_request_id "$id" && [[ "$now" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+	[[ ! -L "$parent" ]] || return 1
+	if [[ ! -e "$parent" ]]; then install -d -m 0700 "$parent" || return 1; fi
+	[[ -d "$parent" ]] && setup_result_owned "$parent" 700 || return 1
+	# Uncollected metadata has no secrets. Reap only old, owned protocol dirs;
+	# the 70-minute validity covers the one-hour run and ten minutes to collect.
+	for old in "$parent"/*; do
+		setup_request_id "${old##*/}" || continue
+		if [[ ! -d "$old" || ! -f "$old/start" ]] || ! setup_result_owned "$old" 700 || ! setup_result_owned "$old/start" 600; then continue; fi
+		start=$(cat "$old/start") || continue
+		if [[ "$start" =~ ^[1-9][0-9]{0,9}$ ]] && ((now >= start && now - start > 4200)); then
+			setup_result_remove "$old" || return 1
+		fi
+	done
+	dir="$parent/$id"
+	# No reuse, even if an old record has the same id.
+	mkdir -m 0700 "$dir" || return 1
+	printf '%s\n' "$now" >"$dir/start" || return 1
+	chmod 0600 "$dir/start" || return 1
+	printf '%s\n' "$dir"
+}
+setup_result_publish() {
+	local dir=$1 id=$2 code=$3
+	setup_request_id "$id" && [[ "${dir##*/}" == "$id" && -d "$dir" ]] && setup_result_owned "$dir" 700 || return 1
+	case "$code" in 0 | 1 | 2 | 130) ;; *) code=1 ;; esac
+	# Atomic publication happens after the supervisor has cleaned its own hold.
+	(
+		umask 077
+		printf 'setup-result-v2:%s:%s\n' "$id" "$code" >"$dir/result.tmp"
+	) || return 1
+	mv "$dir/result.tmp" "$dir/result"
+}
+setup_result_take() {
+	local parent=$1 id=$2 now=$3 dir start result
+	setup_request_id "$id" && [[ "$now" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+	dir="$parent/$id"
+	[[ -d "$parent" && -d "$dir" && -f "$dir/start" && -f "$dir/result" ]] &&
+		setup_result_owned "$parent" 700 && setup_result_owned "$dir" 700 &&
+		setup_result_owned "$dir/start" 600 && setup_result_owned "$dir/result" 600 || return 1
+	start=$(cat "$dir/start") || return 1
+	[[ "$start" =~ ^[1-9][0-9]{0,9}$ ]] && ((now >= start && now - start <= 4200)) || return 1
+	result=$(cat "$dir/result") || return 1
+	case "$result" in "setup-result-v2:$id:0" | "setup-result-v2:$id:1" | "setup-result-v2:$id:2" | "setup-result-v2:$id:130") ;; *) return 1 ;; esac
+	setup_result_remove "$dir" || return 1
+	printf '%s\n' "$result"
 }
 
 setup_repo() {
