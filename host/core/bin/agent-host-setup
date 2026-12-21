@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# Fixed privileged supervisor. Personal answers are processed after runuser.
+set +x
+set -euo pipefail
+umask 077
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck disable=SC1091
+# shellcheck source=../lib/setup.sh
+source "$script_dir/../lib/setup.sh"
+fail() {
+	printf 'Setup detenido: %s\n' "$*" >&2; exit 1
+}
+# Protocol/result modes never open a personal session or require a TTY.
+case "${1:-}" in
+--protocol)
+	[[ $# == 1 && $EUID == 0 ]] || fail 'protocolo requiere root'
+	printf setup-v2
+	exit 0
+	;;
+--result)
+	if [[ $# != 2 || $EUID != 0 ]] || ! setup_request_id "$2"; then fail 'consulta de estado inválida'; fi
+	[[ "$(findmnt -rn -o FSTYPE --mountpoint /run)" == tmpfs ]] || fail '/run no es tmpfs'
+	setup_result_take /run/agent-host/setup-results "$2" "$(date +%s)" || fail 'resultado ausente, vencido o inválido'
+	exit 0
+	;;
+--request)
+	if [[ $# != 2 ]] || ! setup_request_id "$2"; then fail 'identificador de ejecución inválido'; fi
+	;;
+*) fail 'se requiere --request con identificador interno' ;;
+esac
+setup_tty || fail 'se requiere TTY en los tres descriptores'
+[[ $EUID == 0 ]] || fail 'el supervisor requiere root mediante SSM/sudo'
+[[ "$script_dir" == /opt/agent-host/core/bin ]] || fail 'bundle instalado incorrecto; actualización pendiente'
+[[ "$(findmnt -rn -o FSTYPE --mountpoint /run)" == tmpfs ]] || fail '/run no es tmpfs'
+request_id=$2
+result_dir=$(setup_result_begin /run/agent-host/setup-results "$request_id" "$(date +%s)") || fail 'no se pudo crear canal de resultado'
+lease='' diagnostics='' child=''
+# Publish even preflight failures, but only after bounded process/hold cleanup.
+# shellcheck disable=SC2329
+cleanup() {
+	local code=$?
+	trap - EXIT HUP INT TERM
+	if [[ -n "$child" ]]; then
+		kill -TERM -- "-$child" 2>/dev/null || true
+		sleep 1
+		kill -KILL -- "-$child" 2>/dev/null || true
+		wait "$child" 2>/dev/null || true
+	fi
+	if [[ -n "$diagnostics" ]]; then rm -rf -- "$diagnostics" || code=1; fi
+	if [[ -n "$lease" ]]; then setup_lease_remove "$lease" || code=1; fi
+	case "$code" in 0 | 1 | 2 | 130) ;; *) code=1 ;; esac
+	setup_result_publish "$result_dir" "$request_id" "$code" || code=1
+	exit "$code"
+}
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
+[[ -x "$script_dir/agent-host-setup-user" ]] || fail 'bundle incompleto; actualización pendiente'
+[[ "$(getent passwd agent | cut -d: -f6)" == /home/agent ]] || fail 'HOME de agent incorrecto'
+agent_uid=$(id -u agent) || fail 'falta usuario agent'
+[[ "$agent_uid" != 0 && ! -L /home/agent ]] || fail 'usuario/montaje incorrecto'
+mountpoint -q /home/agent || fail 'home persistente no montado; no se creará en el disco raíz'
+expected_uuid=$(awk -F= '$1=="DATA_UUID" {print $2}' /etc/agent-host/data-volume.env)
+[[ "$expected_uuid" =~ ^[a-zA-Z0-9-]+$ ]] || fail 'identidad persistente desconocida'
+[[ "$(findmnt -rn -o UUID --mountpoint /home/agent)" == "$expected_uuid" &&
+	"$(findmnt -rn -o FSTYPE --mountpoint /home/agent)" == ext4 &&
+	"$(findmnt -rn -o LABEL --mountpoint /home/agent)" == agent-host-data &&
+	"$(stat -c %u /home/agent)" == "$agent_uid" ]] || fail 'montaje/propietario no coincide con el volumen aprovisionado'
+
+# Validate the installed agent defaults/schema, and reject config changed since
+# startup: on-disk settings would not establish the running agent's settings.
+template=/etc/amazon/ssm/amazon-ssm-agent.json.template
+if [[ ! -f "$template" ]]; then template=/snap/amazon-ssm-agent/current/amazon-ssm-agent.json.template; fi
+config=/etc/amazon/ssm/amazon-ssm-agent.json
+setup_agent_config_safe "$config" "$template" || fail 'logging SSM a disco habilitado o configuración desconocida'
+pid=$(systemctl show amazon-ssm-agent.service -p MainPID --value 2>/dev/null || true)
+if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then pid=$(systemctl show snap.amazon-ssm-agent.amazon-ssm-agent.service -p MainPID --value); fi
+[[ "$pid" =~ ^[1-9][0-9]*$ && -r "/proc/$pid/cmdline" ]] || fail 'agente SSM efectivo desconocido'
+# No custom configuration path/flags, and no unknown executable.
+agent_exe=$(readlink "/proc/$pid/exe")
+case "$agent_exe" in /usr/bin/amazon-ssm-agent | /snap/amazon-ssm-agent/*/amazon-ssm-agent) ;; *) fail 'ejecutable SSM desconocido' ;; esac
+[[ "$(tr '\0' '\n' <"/proc/$pid/cmdline" | wc -l | tr -d ' ')" == 1 ]] || fail 'flags SSM personalizados; verificación manual pendiente'
+if [[ -f "$config" && "$config" -nt "/proc/$pid" ]]; then fail 'configuración SSM cambió después del arranque; verificación pendiente'; fi
+# The installed template must describe the default none supported by this binary.
+agent_version=$("$agent_exe" -version 2>/dev/null)
+[[ "$agent_version" =~ 3\.[3-9]\.[0-9]+\.[0-9]+ ]] || fail 'versión SSM no comprendida'
+[[ "$(findmnt -rn -o FSTYPE --mountpoint /run)" == tmpfs ]] || fail '/run no es tmpfs'
+
+install -d -m 0755 /run/agent-host
+exec 9>/run/agent-host/setup.lock
+flock -n 9 || fail 'ya hay otro setup en curso'
+start=$(date +%s)
+lease=$(setup_lease_create /run/agent-host/setup-holds "$start") || fail 'no se pudo crear lease'
+diagnostics=$(mktemp -d /run/agent-host/setup-logs.XXXXXXXXXX)
+chown agent:agent "$diagnostics"
+remaining() {
+	local value=$((start + 3600 - $(date +%s)))
+	((value > 0)) || return 2
+	printf '%s' "$value"
+}
+printf 'Setup: excepción propia hasta epoch %s (máximo 60 minutos).\n' "$((start + 3600))"
+printf 'Un pin previo seguirá manteniendo la VM encendida; setup no lo retira.\n'
+printf 'Max uptime prevalece sobre setup; salir devuelve el control al watcher.\n'
+
+# Detect key names only. Do not source or display the service's secret file.
+conflict=0
+preparation_pending=0
+if [[ -f /run/agent-host/secrets.env ]] && awk -F= '
+ $1 ~ /^(OPENAI_API_KEY|CODEX_API_KEY|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|GH_TOKEN|GITHUB_TOKEN|CLAUDE_CODE_USE_BEDROCK|CLAUDE_CODE_USE_VERTEX|CLAUDE_CODE_USE_FOUNDRY)$/ && length($2)>2 {found=1}
+ END {exit !found}' /run/agent-host/secrets.env; then
+	conflict=1
+	printf 'Pendiente: el entorno del servicio contiene credenciales/proveedor alternativo. Revíselo por separado; el login no lo cambia.\n'
+fi
+# Inspect the running service's variable names in memory, without exposing any
+# values or executing EnvironmentFile content. Include operator unit overrides.
+service_pid=$(systemctl show agent-host-runtime.service -p MainPID --value 2>/dev/null || true)
+if [[ "$service_pid" =~ ^[1-9][0-9]*$ && -r "/proc/$service_pid/environ" ]]; then
+	while IFS= read -r -d '' entry; do
+		key=${entry%%=*}
+		case "$key" in
+		OPENAI_API_KEY | CODEX_API_KEY | CODEX_ACCESS_TOKEN | ANTHROPIC_API_KEY | ANTHROPIC_AUTH_TOKEN | CLAUDE_CODE_OAUTH_TOKEN | GH_TOKEN | GITHUB_TOKEN | CLAUDE_CODE_USE_BEDROCK | CLAUDE_CODE_USE_VERTEX | CLAUDE_CODE_USE_FOUNDRY)
+			if [[ -n "${entry#*=}" ]]; then conflict=1; fi
+			;;
+		esac
+	done <"/proc/$service_pid/environ"
+	unset entry
+else
+	conflict=1
+	printf 'Pendiente: no se pudo comprobar el entorno efectivo del servicio.\n'
+fi
+if [[ "$conflict" == 1 ]]; then printf 'El servicio requiere revisión separada antes de asumir uso de suscripciones.\n'; fi
+# shellcheck source=/dev/null
+source /etc/agent-host/versions.env
+for key in GIT_PACKAGE_VERSION GH_VERSION CODEX_VERSION CLAUDE_CODE_VERSION NVM_VERSION NVM_COMMIT PROJECT_NODE_VERSION; do
+	[[ -n "${!key:-}" ]] || fail 'pins de setup ausentes; bundle/provision actualizado pendiente'
+done
+prepare_tool() {
+	local name=$1 installer=$2 wanted=$3 current='' choice rc seconds
+	if command -v "$name" >/dev/null 2>&1; then
+		case "$name" in
+		git) current=$(dpkg-query -W -f='${Version}' git 2>/dev/null || true) ;;
+		gh) current=$(gh --version | awk 'NR==1 {print $3}') ;;
+		codex) current=$(codex --version | awk '{print $2}') ;;
+		claude) current=$(claude --version | awk '{print $1}') ;;
+		esac
+	fi
+	if [[ "$current" == "$wanted" ]]; then
+		printf '%s: versión fijada disponible.\n' "$name"; return
+	fi
+	printf '%s requiere instalación/reparación explícita de versión %s (sistema). [e/s/q]: ' "$name" "$wanted"
+	seconds=$(remaining) || exit 2
+	choice=0
+	setup_timed_choice "$seconds" || choice=$?
+	case "$choice" in
+	0)
+		[[ -x "$installer" ]] || {
+			printf 'Instalador pendiente en bundle.\n'
+			preparation_pending=1; return
+		}
+		rc=0
+		seconds=$(remaining) || exit 2
+		setup_foreground timeout -k 5s "$seconds" env -i PATH="$PATH" HOME=/root \
+			AGENT_HOST_ETC=/etc/agent-host "$installer" || rc=$?
+		if [[ "$rc" != 0 ]]; then
+			preparation_pending=1
+			printf '%s pendiente; reanude setup para reintentar.\n' "$name"
+		fi
+		;;
+	130) exit 130 ;;
+	3) exit 2 ;;
+	*)
+		preparation_pending=1
+		printf '%s: instalación omitida.\n' "$name"
+		;;
+	esac
+}
+prepare_tool git /opt/agent-host/agents/git/install.sh "$GIT_PACKAGE_VERSION"
+prepare_tool gh /opt/agent-host/agents/gh/install.sh "$GH_VERSION"
+prepare_tool codex /opt/agent-host/agents/codex/install.sh "$CODEX_VERSION"
+prepare_tool claude /opt/agent-host/agents/claude-code/install.sh "$CLAUDE_CODE_VERSION"
+# Bash starts without login files/BASH_ENV. No AWS credentials, API keys, token
+# variables or local home overrides survive. CLI caches stay in persistent HOME.
+cd /home/agent
+result=0
+seconds=$(remaining) || exit 2
+setup_foreground setup_personal_session "$seconds" "$script_dir/agent-host-setup-user" \
+	"$diagnostics" "$((conflict || preparation_pending))" || result=$?
+if [[ "$result" == 124 || "$result" == 137 ]]; then
+	printf 'Deadline de setup vencido; reanude con make setup.\n'
+	result=2
+fi
+exit "$result"

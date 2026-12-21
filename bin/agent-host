@@ -22,6 +22,7 @@ Commands:
   ssh                     Open an SSM shell and print the ~/.ssh snippet
   tunnel [port]           Port-forward the runtime port over SSM
   connect [--info]        Run the runtime connect helper on the host
+  setup                   Prepare tools and personal logins in an SSM TTY
   hold <duration>         Hold idle shutdown (30m, 1h, 2h30m)
   pin on|off              Enable/disable idle shutdown via instance tags
   logs [runtime|idle|provision] [--follow]
@@ -238,6 +239,100 @@ cmd_connect() {
 		--parameters 'command=["sudo -u agent /opt/agent-host/runtime/connect.sh"]'
 }
 
+# Accept only the known AWS interactive document, and default preferences without
+# recording destinations or shell profiles. Never print raw documents/errors.
+setup_document_safe() {
+	jq -e '
+	 .Name == "AWS-StartInteractiveCommand" and .DocumentType == "Session" and
+	 (.Content | fromjson |
+	 .schemaVersion == "1.0" and .sessionType == "InteractiveCommands" and
+	 ((keys - ["schemaVersion","description","sessionType","parameters","properties"]) | length == 0) and
+	 (.parameters | keys == ["command"]) and .parameters.command.type == "String" and
+	 (.properties | keys == ["linux","macos","windows"]) and
+	 (all(.properties[]; (keys == ["commands","runAsElevated"]) and
+	 (.commands == "{{command}}" or .commands == "{{ command }}") and .runAsElevated == false)))
+	' >/dev/null 2>&1
+}
+
+setup_preferences_safe() {
+	jq -e '
+	 .Name == "SSM-SessionManagerRunShell" and .DocumentType == "Session" and
+	 (.Content | fromjson | .schemaVersion == "1.0" and .sessionType == "Standard_Stream" and
+	 ((keys - ["schemaVersion","description","sessionType","inputs"]) | length == 0) and
+	 (.inputs | type == "object") and
+	 ((.inputs | keys) - ["s3BucketName","s3EncryptionEnabled",
+	 "cloudWatchLogGroupName","cloudWatchEncryptionEnabled","cloudWatchStreamingEnabled",
+	 "kmsKeyId","runAsEnabled","runAsDefaultUser","idleSessionTimeout","maxSessionDuration","shellProfile","s3KeyPrefix"] | length == 0) and
+	 (.inputs | to_entries | all(.[];
+	 if .key == "shellProfile" then
+	   (.value | type == "object" and ((keys - ["linux","macos","windows"]) | length == 0) and all(.[]; . == ""))
+	 elif (.key as $k | ["s3EncryptionEnabled","cloudWatchEncryptionEnabled","cloudWatchStreamingEnabled","runAsEnabled"] | index($k)) != null then
+	   (.value | type == "boolean")
+	 else (.value | type == "string") end)) and
+	 ((.inputs.cloudWatchStreamingEnabled // false) == false) and
+	 ((.inputs.s3BucketName // "") == "") and ((.inputs.cloudWatchLogGroupName // "") == "") and
+	 ((.inputs.shellProfile // {}) | type == "object" and all(.[]; . == "")) and
+	 ((.inputs.runAsEnabled // false) == false))
+	' >/dev/null 2>&1
+}
+
+cmd_setup() {
+	# Check before all AWS operations, including instance startup.
+	[[ -t 0 && -t 1 && -t 2 ]] || die 'setup requires a real terminal on stdin, stdout and stderr'
+	require_cmd aws
+	require_cmd jq
+	require_cmd session-manager-plugin
+	require_cmd od
+	require_cmd tr
+	require_instance
+	[[ "$INSTANCE_ID" =~ ^i-[a-zA-Z0-9]+$ ]] || die 'invalid INSTANCE_ID'
+	local document error_file
+	error_file=$(mktemp)
+	chmod 0600 "$error_file"
+	# These contain document diagnostics only; never credentials or login output.
+	if ! document=$(aws_cli ssm get-document --name AWS-StartInteractiveCommand --document-format JSON --output json 2>"$error_file") ||
+		! setup_document_safe <<<"$document"; then
+		rm -f "$error_file"
+		die 'cannot verify the AWS interactive session document; setup stopped before personal input'
+	fi
+	if document=$(aws_cli ssm get-document --name SSM-SessionManagerRunShell --document-format JSON --output json 2>"$error_file"); then
+		if ! setup_preferences_safe <<<"$document"; then
+			rm -f "$error_file"
+			die 'Session Manager logging/preferences are enabled or unknown; setup requires verified unrecorded preferences'
+		fi
+	elif ! LC_ALL=C grep -q '^An error occurred (InvalidDocument) when calling the GetDocument operation:' "$error_file"; then
+		rm -f "$error_file"
+		die 'cannot read Session Manager preferences (ssm:GetDocument required); setup stopped'
+	fi
+	rm -f "$error_file"
+	cmd_start
+	# Run Command carries fixed probes and enum results only, never terminal I/O.
+	local capability request_id command parameters transport=0 interrupted=0 result
+	capability=$(ssm_run 30 'if test -x /opt/agent-host/core/bin/agent-host-setup && test -x /opt/agent-host/core/bin/agent-host-setup-user; then sudo /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash --noprofile --norc /opt/agent-host/core/bin/agent-host-setup --protocol; else printf setup-missing; fi') || die 'could not check deployed setup bundle'
+	[[ "$capability" == setup-v2 ]] || die 'deployed bundle lacks setup result protocol; publish/provision the updated bundle in an explicitly authorized deployment, then retry'
+	request_id=$(LC_ALL=C od -An -N16 -tx1 /dev/urandom | tr -d ' \n') || die 'could not create setup request id'
+	[[ "$request_id" =~ ^[a-f0-9]{32}$ ]] || die 'invalid setup request id'
+	# The only variable shell word is generated internally with a hex grammar.
+	command="sudo /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin TERM=xterm-256color /bin/bash --noprofile --norc /opt/agent-host/core/bin/agent-host-setup --request $request_id"
+	parameters=$(jq -cn --arg command "$command" '{command:[$command]}')
+	trap 'interrupted=1' HUP INT TERM
+	aws_cli ssm start-session --target "$INSTANCE_ID" \
+		--document-name AWS-StartInteractiveCommand --parameters "$parameters" || transport=$?
+	trap - HUP INT TERM
+	# ShellSession.Stop can exit 0 regardless of the remote program's code.
+	# Read a one-shot, root-owned enum record correlated with this exact run.
+	result=$(ssm_run 30 "sudo /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash --noprofile --norc /opt/agent-host/core/bin/agent-host-setup --result $request_id" 2>/dev/null) || result=''
+	if [[ "$interrupted" == 1 || "$transport" == 130 ]]; then return 130; fi
+	[[ "$transport" == 0 ]] || die 'interactive setup transport failed; remote result is unconfirmed'
+	case "$result" in
+	"setup-result-v2:$request_id:0") return 0 ;;
+	"setup-result-v2:$request_id:1") return 1 ;;
+	"setup-result-v2:$request_id:2") return 2 ;;
+	"setup-result-v2:$request_id:130") return 130 ;;
+	*) die 'remote setup result missing or invalid; setup completion is unconfirmed, retry make setup' ;;
+	esac
+}
+
 parse_duration() {
 	local input=$1 total=0 num unit
 	[[ "$input" =~ ^([0-9]+[hms])+$ ]] || die "invalid duration: $input"
@@ -346,6 +441,7 @@ main() {
 	ssh) cmd_ssh ;;
 	tunnel) cmd_tunnel "${1:-}" ;;
 	connect) cmd_connect "${1:-}" ;;
+	setup) cmd_setup ;;
 	hold) cmd_hold "${1:-}" ;;
 	pin) cmd_pin "${1:-}" ;;
 	logs) cmd_logs "${1:-}" "${2:-}" ;;

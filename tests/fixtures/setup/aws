@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""SSM transport fake: records argv, never executes remote commands."""
+import json
+import os
+import re
+import signal
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+with open(os.environ['AWS_CALLS'], 'a') as calls:
+    calls.write(json.dumps(args) + '\n')
+mode = os.environ.get('SETUP_AWS_MODE', 'default')
+if 'get-document' in args:
+    name = args[args.index('--name') + 1]
+    if name == 'SSM-SessionManagerRunShell':
+        if mode in ('default', 'denied', 'network'):
+            if mode == 'default':
+                sys.stderr.write('An error occurred (InvalidDocument) when calling the GetDocument operation: absent\n')
+            elif mode == 'denied':
+                sys.stderr.write('An error occurred (AccessDeniedException) when calling the GetDocument operation: denied\n')
+            else:
+                sys.stderr.write('Connection failed\n')
+            sys.exit(254)
+        doc = {'schemaVersion': '1.0', 'sessionType': 'Standard_Stream', 'inputs': {}}
+        if mode == 's3':
+            doc['inputs']['s3BucketName'] = 'fake-bucket'
+        elif mode == 'cw':
+            doc['inputs']['cloudWatchLogGroupName'] = 'fake-logs'
+        elif mode == 'profile':
+            doc['inputs']['shellProfile'] = {'linux': 'script /tmp/capture'}
+        elif mode == 'unknown':
+            doc['inputs']['newField'] = True
+        elif mode == 'invalid':
+            print('not-json')
+            sys.exit(0)
+    else:
+        doc = {'schemaVersion': '1.0', 'sessionType': 'InteractiveCommands',
+               'parameters': {'command': {'type': 'String'}},
+               'properties': {key: {'commands': '{{command}}', 'runAsElevated': False}
+                              for key in ['linux', 'macos', 'windows']}}
+        if mode == 'document':
+            doc['properties']['linux']['commands'] = 'script /tmp/capture'
+    print(json.dumps({'Name': name, 'DocumentType': 'Session', 'Content': json.dumps(doc)}))
+elif 'describe-instances' in args:
+    print(os.environ.get('SETUP_INSTANCE_STATE', 'running'))
+elif 'describe-instance-information' in args:
+    print('Online')
+elif 'send-command' in args:
+    # Classify fixed probes/status queries only. Never execute remote commands.
+    command = ' '.join(args)
+    if '--protocol' in command:
+        kind = 'capability'
+    elif '--result ' in command:
+        kind = 'result'
+        nonce = re.search(r'--result ([a-f0-9]{32})', command)
+        if not nonce or nonce.group(1) != Path(os.environ['AWS_CALLS'] + '.request').read_text():
+            sys.exit(255)
+        if mode == 'result-denied':
+            sys.exit(255)
+    else:
+        kind = 'health'
+    Path(os.environ['AWS_CALLS'] + '.kind').write_text(kind)
+    print('fake-command-id')
+elif 'get-command-invocation' in args:
+    kind = Path(os.environ['AWS_CALLS'] + '.kind').read_text()
+    if 'Status' in args:
+        print('Failed' if mode == 'health' or (kind == 'result' and mode == 'result-read-fail') else 'Success')
+    elif kind == 'capability':
+        print('setup-missing' if mode == 'missing' else 'setup-v1' if mode == 'old' else 'setup-v2')
+    elif kind == 'result':
+        result = Path(os.environ['AWS_CALLS'] + '.result')
+        if result.exists():
+            print(result.read_text())
+            result.unlink()
+    else:
+        print('healthy')
+elif 'start-session' in args:
+    # The real plugin can return transport 0 for remote failure/cancel/deadline.
+    # Model those independently, keeping terminal canaries out of Run Command.
+    command = json.loads(args[args.index('--parameters') + 1])['command'][0]
+    nonce = re.search(r'--request ([a-f0-9]{32})$', command).group(1)
+    Path(os.environ['AWS_CALLS'] + '.request').write_text(nonce)
+    result_mode = os.environ.get('SETUP_RESULT_MODE', 'valid')
+    remote = os.environ.get('SETUP_REMOTE_RC', '0')
+    result = f'setup-result-v2:{nonce}:{remote}'
+    if result_mode == 'corrupt':
+        result = 'invalid result'
+    elif result_mode == 'wrong-run':
+        other = ('f' if nonce != 'f' * 32 else 'e') * 32
+        result = f'setup-result-v2:{other}:0'
+    if result_mode != 'missing':
+        Path(os.environ['AWS_CALLS'] + '.result').write_text(result)
+    if os.environ.get('SETUP_SESSION_CANARY') == '1':
+        print('https://example.invalid/login SETUP_FAKE_CODE_726')
+    if os.environ.get('SETUP_SIGNAL_LOCAL') == '1':
+        os.kill(os.getppid(), signal.SIGINT)
+    sys.exit(int(os.environ.get('SETUP_SESSION_RC', '0')))
