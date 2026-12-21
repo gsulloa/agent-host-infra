@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Fake systemd-run for tests. Appends its arguments to FAKE_SYSTEMCTL_LOG.
+
+set -euo pipefail
+
+if [[ -n "${FAKE_SYSTEMCTL_LOG:-}" ]]; then
+	printf 'systemd-run %s\n' "$*" >>"$FAKE_SYSTEMCTL_LOG"
+fi
+exit "${FAKE_SYSTEMD_RUN_RC:-0}"

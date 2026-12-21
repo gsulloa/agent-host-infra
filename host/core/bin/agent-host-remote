@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# Remote control entry point used by the fixed SSM documents of the phone
+# control app. Subcommands: status, hold <seconds>, stop.
+#
+# Every input is validated here again: the SSM document pattern is not the only
+# line of defence. Output is always a single compact JSON line.
+
+set -euo pipefail
+
+# An explicitly empty AGENT_HOST_RUN_AS (tests) must survive common.sh, which
+# would otherwise default it to the agent user.
+run_as=${AGENT_HOST_RUN_AS-agent}
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck disable=SC1091
+# shellcheck source=../lib/common.sh
+source "${script_dir}/../lib/common.sh"
+
+readonly MAX_HOLD_SECONDS=43200
+
+usage() {
+	printf 'usage: agent-host-remote status | hold <seconds> | stop\n' >&2
+	exit 2
+}
+
+# Read a numeric limit from idle.conf without sourcing it.
+limit() {
+	local key=$1 default=$2 value=""
+	if [[ -f "${AGENT_HOST_ETC}/idle.conf" ]]; then
+		value=$(read_kv "${AGENT_HOST_ETC}/idle.conf" "$key" | tr -d '"' || true)
+	fi
+	if [[ "$value" =~ ^[0-9]+$ ]]; then
+		printf '%s' "$value"
+	else
+		printf '%s' "$default"
+	fi
+}
+
+boot_time() {
+	local now=$1 value
+	if [[ -n "$AGENT_HOST_BOOT_TIME" ]]; then
+		printf '%s' "$AGENT_HOST_BOOT_TIME"
+	elif value=$(date -d "$(uptime -s 2>/dev/null)" +%s 2>/dev/null); then
+		printf '%s' "$value"
+	elif value=$(stat -c %Y /proc/1 2>/dev/null); then
+		printf '%s' "$value"
+	else
+		printf '%s' "$now"
+	fi
+}
+
+health() {
+	local probe="${AGENT_HOST_RUNTIME_DIR}/runtime/health.sh"
+	if [[ ! -x "$probe" ]]; then
+		printf 'missing'
+		return
+	fi
+	local rc=0
+	if [[ -n "$run_as" ]]; then
+		run_with_timeout 10 runuser -u "$run_as" -- "$probe" >/dev/null 2>&1 || rc=$?
+	else
+		run_with_timeout 10 "$probe" >/dev/null 2>&1 || rc=$?
+	fi
+	if [[ "$rc" == 0 ]]; then printf 'healthy'; else printf 'unhealthy'; fi
+}
+
+cmd_status() {
+	local now boot hold_until=0 state_json=null
+	now=$(agent_host_now)
+	boot=$(boot_time "$now")
+	[[ "$boot" =~ ^[0-9]+$ ]] || boot=$now
+
+	local hold_file="${AGENT_HOST_STATE_DIR}/hold-until"
+	if [[ -f "$hold_file" ]]; then
+		hold_until=$(head -c 32 "$hold_file" 2>/dev/null | tr -d '[:space:]' || true)
+	fi
+	[[ "$hold_until" =~ ^[0-9]+$ ]] || hold_until=0
+
+	local idle_limit boot_grace warn max_uptime
+	idle_limit=$(limit IDLE_LIMIT_MIN 30)
+	boot_grace=$(limit BOOT_GRACE_MIN 15)
+	warn=$(limit WARN_MIN 5)
+	max_uptime=$(limit MAX_UPTIME_HOURS 12)
+
+	local health_value
+	health_value=$(health)
+
+	local state_file="${AGENT_HOST_STATE_DIR}/state.json"
+	if [[ -f "$state_file" ]] && command -v jq >/dev/null 2>&1; then
+		state_json=$(jq -cs '
+			def uint: if type == "number" and . >= 0 and . == floor then . else null end;
+			def word: if type == "string" and test("^[a-z0-9_.-]{1,32}$") then . else null end;
+			if length == 1 then .[0] | {
+				idle_seconds: (.idle_seconds | uint),
+				decision: (.decision | word),
+				reason: (.reason | word),
+				hold_until: (.hold_until | uint),
+				pinned: (if .pinned | type == "boolean" then .pinned else null end),
+				uptime_seconds: (.uptime_seconds | uint),
+				updated_at: (.updated_at | uint),
+				runtime: (.runtime | word)
+			} else null end' "$state_file" 2>/dev/null) || state_json=null
+		[[ -n "$state_json" ]] || state_json=null
+	fi
+
+	printf '{"v":1,"now":%s,"boot_time":%s,"health":"%s","state":%s,"hold_until":%s,"limits":{"idle_limit_min":%s,"boot_grace_min":%s,"warn_min":%s,"max_uptime_hours":%s}}\n' \
+		"$now" "$boot" "$health_value" "$state_json" "$hold_until" \
+		"$idle_limit" "$boot_grace" "$warn" "$max_uptime"
+}
+
+cmd_hold() {
+	local seconds=$1
+	if [[ ! "$seconds" =~ ^(0|[1-9][0-9]{0,5})$ ]] || ((seconds > MAX_HOLD_SECONDS)); then
+		printf 'invalid hold seconds (0..%s)\n' "$MAX_HOLD_SECONDS" >&2
+		exit 2
+	fi
+	local hold_file="${AGENT_HOST_STATE_DIR}/hold-until"
+	if [[ "$seconds" == 0 ]]; then
+		rm -f "$hold_file"
+		printf '{"hold_until":0}\n'
+		return
+	fi
+	local until_ts
+	until_ts=$(($(agent_host_now) + seconds))
+	write_state "$hold_file" "$until_ts"
+	printf '{"hold_until":%s}\n' "$until_ts"
+}
+
+cmd_stop() {
+	if [[ "$AGENT_HOST_DRY_RUN" == 1 || "$AGENT_HOST_DRY_RUN" == true ]]; then
+		log info 'dry-run: would run pre-stop'
+		log info 'dry-run: would stop agent-host-runtime'
+		log info 'dry-run: would sync'
+		log info 'dry-run: would schedule poweroff'
+		printf '{"stop":"dry_run"}\n'
+		return
+	fi
+	local pre_stop="${AGENT_HOST_RUNTIME_DIR}/runtime/pre-stop.sh"
+	if [[ -x "$pre_stop" ]]; then
+		run_with_timeout 60 "$pre_stop" || log warn 'pre-stop failed or timed out; continuing'
+	fi
+	systemctl stop agent-host-runtime 2>/dev/null || true
+	sync
+	# Deferred poweroff lets the SSM command finish with Success.
+	if ! systemd-run --on-active=5 --unit=agent-host-remote-poweroff systemctl poweroff >/dev/null 2>&1; then
+		log warn 'could not schedule deferred poweroff; powering off now'
+		systemctl poweroff 2>/dev/null || log warn 'could not power off'
+	fi
+	printf '{"stop":"scheduled"}\n'
+}
+
+[[ $# -ge 1 ]] || usage
+case "$1" in
+status)
+	[[ $# -eq 1 ]] || usage
+	cmd_status
+	;;
+hold)
+	[[ $# -eq 2 ]] || usage
+	cmd_hold "$2"
+	;;
+stop)
+	[[ $# -eq 1 ]] || usage
+	cmd_stop
+	;;
+*) usage ;;
+esac

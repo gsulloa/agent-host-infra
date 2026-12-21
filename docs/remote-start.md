@@ -1,5 +1,9 @@
 # Remote start
 
+The phone control app ([control-app.md](control-app.md)) is the recommended way
+to control the host from a phone; `agent-host-start` below keeps its start-only
+contract.
+
 Goal: wake the host from a phone in one action. The host still auto-stops when
 idle; this only covers start.
 

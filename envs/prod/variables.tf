@@ -98,6 +98,40 @@ variable "enable_remote_start" {
   default     = true
 }
 
+variable "enable_control_app" {
+  description = "Create the phone control app (Lambda, Function URL, SSM documents and secrets)."
+  type        = bool
+  default     = false
+}
+
+variable "control_app_paused" {
+  description = "Kill switch for the control app: reserved concurrency 0 makes it answer 429."
+  type        = bool
+  default     = false
+}
+
+variable "control_app_session_days" {
+  description = "Lifetime in days of a control app session cookie (not sliding)."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.control_app_session_days == floor(var.control_app_session_days) && var.control_app_session_days >= 1 && var.control_app_session_days <= 90
+    error_message = "control_app_session_days must be an integer between 1 and 90."
+  }
+}
+
+variable "control_app_max_hold_hours" {
+  description = "Longest hold the control app accepts, in hours."
+  type        = number
+  default     = 12
+
+  validation {
+    condition     = var.control_app_max_hold_hours == floor(var.control_app_max_hold_hours) && var.control_app_max_hold_hours >= 1 && var.control_app_max_hold_hours <= 12
+    error_message = "control_app_max_hold_hours must be an integer between 1 and 12."
+  }
+}
+
 variable "enable_tailscale" {
   description = "Documented future option; not implemented in this issue."
   type        = bool

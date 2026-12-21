@@ -1,0 +1,31 @@
+# control_app
+
+Phone control app: Lambda (`<name>-control`), Function URL, three fixed SSM
+command documents, two SecureString secrets and an auth-failure alarm. See
+[docs/control-app.md](../../docs/control-app.md) and
+[lambda/control/README.md](../../lambda/control/README.md).
+
+## Resources
+
+- `aws_lambda_function.control` (python3.12, arm64, 256 MB, 15 s, reserved
+  concurrency `paused ? 0 : 2`, environment encrypted with the CMK).
+- `aws_lambda_function_url.control` (auth type `NONE`, no CORS) and the two
+  `aws_lambda_permission` resources for URL invocation.
+- `aws_ssm_document.remote_{status,hold,stop}`: private, fixed command lines.
+- `aws_ssm_parameter.{token,session_key}`: `REPLACE_ME`, `ignore_changes`,
+  `prevent_destroy`.
+- `aws_iam_role.control` with an inline policy, log group (14 days), metric
+  filter and alarm without actions.
+
+## Inputs and outputs
+
+See `variables.tf` and `outputs.tf`. `function_url` is sensitive.
+
+## IAM and blast radius
+
+Start/stop of one instance; `CreateTags` limited to `IdleShutdown` with
+`enabled`/`disabled`; `SendCommand` only on the instance and the three
+documents; read of its own two parameters; decrypt through SSM and Lambda only.
+No `TerminateInstances`, `DeleteTags`, `PutParameter`, `AWS-RunShellScript`,
+`iam:*`. `Describe*` and `GetCommandInvocation` use `*` because they have no
+resource-level permissions. No security group, VPC, NAT or EIP is involved.

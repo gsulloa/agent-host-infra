@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Agent Host</title>
+<meta name="theme-color" content="#0f172a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Agent Host">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon-180.png">
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<main>
+  <section id="view-login" class="view hidden">
+    <h1>Agent Host</h1>
+    <p>Vincula este dispositivo con el token de control.</p>
+    <form id="login-form" autocomplete="off">
+      <label for="token">Token de vinculación</label>
+      <input id="token" name="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+      <button type="submit" class="primary">Vincular</button>
+    </form>
+    <p id="login-error" class="error hidden" role="alert"></p>
+  </section>
+
+  <section id="view-app" class="view hidden">
+    <header>
+      <h1>Agent Host</h1>
+      <span id="offline" class="badge warn hidden">Sin conexión</span>
+    </header>
+
+    <div id="pin-banner" class="banner warn hidden" role="status">
+      Pin activo: la máquina no se apagará sola ni por max uptime.
+    </div>
+
+    <section class="card" id="card-status">
+      <p id="phase" class="phase">Cargando…</p>
+      <p id="phase-detail" class="muted"></p>
+      <dl>
+        <dt>Tiempo encendida</dt><dd id="uptime">-</dd>
+        <dt>Costo de la sesión</dt><dd id="cost">-</dd>
+        <dt>Apagado estimado</dt><dd id="shutdown">-</dd>
+        <dt>Hold activo hasta</dt><dd id="hold-until">-</dd>
+      </dl>
+      <h2>Detalle</h2>
+      <dl id="detail">
+        <dt>Instancia</dt><dd id="instance-id">-</dd>
+        <dt>Tarifa por hora</dt><dd id="hourly">-</dd>
+        <dt>EBS mensual estimado</dt><dd id="ebs-monthly">-</dd>
+        <dt>Inactiva</dt><dd id="idle-seconds">-</dd>
+        <dt>Límite de inactividad</dt><dd id="idle-limit">-</dd>
+        <dt>Restante por inactividad</dt><dd id="idle-remaining">-</dd>
+        <dt>Restante por max uptime</dt><dd id="max-uptime-remaining">-</dd>
+        <dt>Motivo del watcher</dt><dd id="idle-reason">-</dd>
+        <dt>Actualizado por el watcher</dt><dd id="idle-updated">-</dd>
+      </dl>
+      <button id="primary-btn" class="primary" type="button" disabled>Encender</button>
+      <p id="message" class="error hidden" role="alert"></p>
+      <div id="startup-error" class="error hidden" role="alert">
+        <p>El host tardó más de 10 minutos en estar listo. Revisa:</p>
+        <ul>
+          <li>Que SSM responda (la fase pasa a "Iniciando runtime").</li>
+          <li>Si el host tiene un bundle antiguo, ejecuta <code>make provision</code>.</li>
+          <li>Si el estado dice update_pending, publica el bundle nuevo.</li>
+          <li>Desde tu equipo: <code>make status</code>.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="card" id="card-hold">
+      <h2>Hold</h2>
+      <p class="muted">Mantiene encendida la máquina aunque esté inactiva.</p>
+      <div class="chips" id="hold-chips">
+        <button type="button" data-seconds="1800">30 min</button>
+        <button type="button" data-seconds="3600">1 h</button>
+        <button type="button" data-seconds="7200">2 h</button>
+        <button type="button" data-seconds="14400">4 h</button>
+      </div>
+      <form id="hold-form" class="row">
+        <input id="hold-hours" type="number" inputmode="numeric" min="0" max="12" value="0" aria-label="Horas">
+        <span>h</span>
+        <input id="hold-minutes" type="number" inputmode="numeric" min="0" max="59" value="0" aria-label="Minutos">
+        <span>min</span>
+        <button type="submit">Aplicar</button>
+      </form>
+      <button id="hold-clear" type="button">Quitar hold</button>
+      <p id="hold-note" class="muted"></p>
+    </section>
+
+    <section class="card" id="card-pin">
+      <h2>Pin</h2>
+      <label class="switch">
+        <input id="pin-toggle" type="checkbox">
+        <span>No apagar automáticamente</span>
+      </label>
+      <p id="pin-note" class="muted"></p>
+    </section>
+
+    <section class="card" id="card-connect">
+      <h2>Conexión</h2>
+      <button id="connect-load" type="button">Mostrar comandos</button>
+      <div id="connect-list"></div>
+    </section>
+
+    <section class="card" id="card-settings">
+      <h2>Ajustes</h2>
+      <button id="logout" type="button">Cerrar sesión en este dispositivo</button>
+      <p class="muted">Versión <span id="version"></span> · Última sincronización <span id="last-sync">-</span></p>
+    </section>
+  </section>
+</main>
+</body>
+</html>

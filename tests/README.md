@@ -43,13 +43,20 @@ make runtime-check                 # contract tests only
   the two daemon-log fixtures must be tracked (stage them before the gate).
 - `tests/static/remote-start.bats`: the start handler returns `401` before any
   EC2 call and the token/URL configuration stays start-only.
+- `tests/core/remote.bats`: `agent-host-remote` status allowlist and size, health,
+  corrupt state, limits, hold validation and bounds, stop order (pre-stop,
+  runtime stop, sync, deferred poweroff) and its fallbacks, usage errors.
+- `tests/static/control-app.bats` and `tests/static/control_handler_test.py`:
+  control Lambda with a stubbed SDK (auth, CSRF, routes, operations, logs,
+  caches, headers), PWA invariants (no inline script, no injection sinks,
+  manifest, icons reproducible, service worker version) and Terraform guard rails.
 - `host/runtimes/paseo/tests`: fixture-driven activity and health/connect tests.
 
 ## Fixtures
 
 - `tests/fixtures/runtime-fake`: env-controlled adapter for core tests.
 - `tests/fixtures/paseo/{paseo,paseo-fail}`: fake CLI.
-- `tests/fixtures/bin/{aws,systemctl,wall}`: minimal fakes.
+- `tests/fixtures/bin/{aws,systemctl,systemd-run,wall}`: minimal fakes.
 - `host/runtimes/paseo/fixtures`: anonymized `paseo ls` and daemon-log windows.
 
 ## Not covered here

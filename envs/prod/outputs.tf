@@ -58,3 +58,19 @@ output "remote_start_token_param" {
   description = "SSM parameter that holds the remote-start token."
   value       = module.host.remote_start_token_param
 }
+
+output "control_app_url" {
+  description = "Function URL of the phone control app, or null when disabled."
+  value       = try(module.control_app[0].function_url, null)
+  sensitive   = true
+}
+
+output "control_app_token_param" {
+  description = "SSM parameter that holds the control app pairing token."
+  value       = try(module.control_app[0].token_param_name, null)
+}
+
+output "control_app_session_key_param" {
+  description = "SSM parameter that holds the control app cookie signing key."
+  value       = try(module.control_app[0].session_key_param_name, null)
+}

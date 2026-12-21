@@ -67,7 +67,8 @@ make pin ARGS=off
 
 Creates/deletes the `IdleShutdown=disabled|enabled` instance tag. Pinning wins
 over both idle and max uptime. It needs local `ec2:CreateTags` permission and is
-not available through the remote-start Lambda.
+not available through the remote-start Lambda; the phone control app
+(`docs/control-app.md`) can pin and hold.
 
 ## Logs and provisioning
 
@@ -92,7 +93,8 @@ provisioning runs.
 ## Secrets
 
 Terraform creates SecureString placeholders under `/agent-host/common/*`,
-`/agent-host/runtime/<runtime>/*` and `/agent-host/remote-start/token`. Set real
+`/agent-host/runtime/<runtime>/*` and `/agent-host/remote-start/token`. With `enable_control_app` it also creates
+`/agent-host/control/*` placeholders (see `docs/control-app.md`). Set real
 values outside the repo:
 
 ```sh
