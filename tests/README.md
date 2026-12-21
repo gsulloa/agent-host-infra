@@ -43,6 +43,9 @@ make runtime-check                 # contract tests only
   the two daemon-log fixtures must be tracked (stage them before the gate).
 - `tests/static/remote-start.bats`: the start handler returns `401` before any
   EC2 call and the token/URL configuration stays start-only.
+- `tests/static/heartbeat-stop.bats`: the heartbeat-stop Lambda ignores unrelated
+  events, stops only the configured instance (stubbed SDK) and is wired as the
+  composite alarm action with an alarm-scoped invoke permission.
 - `tests/core/remote.bats`: `agent-host-remote` status allowlist and size, health,
   corrupt state, limits, hold validation and bounds, stop order (pre-stop,
   runtime stop, sync, deferred poweroff) and its fallbacks, usage errors.

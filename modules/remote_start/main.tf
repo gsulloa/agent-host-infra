@@ -76,7 +76,7 @@ resource "aws_cloudwatch_log_group" "lambda" {
   #checkov:skip=CKV_AWS_338:14-day retention is an intentional cost control
   name              = "/aws/lambda/${var.name}-start"
   retention_in_days = 14
-  kms_key_id        = "alias/aws/logs"
+  kms_key_id        = var.kms_key_arn
   tags              = var.tags
 }
 
@@ -139,4 +139,13 @@ resource "aws_lambda_permission" "url" {
   function_name          = aws_lambda_function.start.function_name
   principal              = "*"
   function_url_auth_type = "NONE"
+}
+
+resource "aws_lambda_permission" "url_invoke" {
+  #checkov:skip=CKV_AWS_301:URL-only invocation; the handler enforces the bearer token
+  statement_id             = "AllowInvokeViaFunctionUrl"
+  action                   = "lambda:InvokeFunction"
+  function_name            = aws_lambda_function.start.function_name
+  principal                = "*"
+  invoked_via_function_url = true
 }

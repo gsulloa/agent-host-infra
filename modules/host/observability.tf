@@ -65,18 +65,19 @@ resource "aws_cloudwatch_metric_alarm" "heartbeat_missing" {
   tags                = var.tags
 }
 
-# CPU presence: ALARM while the instance is running (CPU >= 0 > -1); missing
-# data is not a breach, so a stopped instance does not trigger the composite.
+# Basic EC2 monitoring reports every five minutes. Require enough real CPU
+# samples to span the boot grace before allowing the missing-heartbeat action.
+# Missing data is not a breach, so a stopped instance cannot satisfy this gate.
 resource "aws_cloudwatch_metric_alarm" "cpu_present" {
   alarm_name          = "${var.name}-cpu-presence"
-  alarm_description   = "Instance is running and reporting CPU metrics"
+  alarm_description   = "Instance has reported CPU metrics across the boot grace period"
   namespace           = "AWS/EC2"
   metric_name         = "CPUUtilization"
   dimensions          = { InstanceId = aws_instance.host.id }
   statistic           = "Average"
-  period              = 60
-  evaluation_periods  = 1
-  datapoints_to_alarm = 1
+  period              = 300
+  evaluation_periods  = ceil(var.boot_grace_minutes / 5) + 1
+  datapoints_to_alarm = ceil(var.boot_grace_minutes / 5) + 1
   threshold           = -1
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
@@ -92,8 +93,10 @@ resource "aws_cloudwatch_composite_alarm" "heartbeat" {
     "ALARM(${aws_cloudwatch_metric_alarm.cpu_present.alarm_name})",
   ])
 
-  alarm_actions = ["arn:aws:automate:${var.region}:ec2:stop"]
+  alarm_actions = [aws_lambda_function.heartbeat_stop.arn]
   tags          = var.tags
+
+  depends_on = [aws_lambda_permission.heartbeat_stop]
 }
 
 # Safety net B: low CPU for 60 minutes. Disabled by default because a running
@@ -144,8 +147,103 @@ resource "aws_cloudwatch_log_group" "host" {
 
   name              = "/agent-host/${var.name}"
   retention_in_days = 14
-  kms_key_id        = "alias/aws/logs"
+  kms_key_id        = var.kms_key_arn
   tags              = var.tags
+}
+
+locals {
+  heartbeat_alarm_arn = "arn:aws:cloudwatch:${var.region}:${data.aws_caller_identity.current.account_id}:alarm:${var.name}-heartbeat"
+}
+
+data "archive_file" "heartbeat_stop" {
+  type        = "zip"
+  source_file = "${path.module}/../../lambda/stop.py"
+  output_path = "${path.root}/.terraform/agent-host-stop.zip"
+}
+
+resource "aws_cloudwatch_log_group" "heartbeat_stop" {
+  #checkov:skip=CKV_AWS_338:14-day retention is an intentional cost control
+  name              = "/aws/lambda/${var.name}-heartbeat-stop"
+  retention_in_days = 14
+  kms_key_id        = var.kms_key_arn
+  tags              = var.tags
+}
+
+resource "aws_iam_role" "heartbeat_stop" {
+  name = "${var.name}-heartbeat-stop"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { Service = "lambda.amazonaws.com" }
+    }]
+  })
+  tags = var.tags
+}
+
+resource "aws_iam_role_policy" "heartbeat_stop" {
+  name = "${var.name}-heartbeat-stop"
+  role = aws_iam_role.heartbeat_stop.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["ec2:StopInstances"]
+        Resource = aws_instance.host.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "${aws_cloudwatch_log_group.heartbeat_stop.arn}:*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt"]
+        Resource = var.kms_key_arn
+        Condition = {
+          StringEquals = { "kms:ViaService" = "lambda.${var.region}.amazonaws.com" }
+        }
+      },
+    ]
+  })
+}
+
+#trivy:ignore:AVD-AWS-0066:X-Ray tracing is an intentional cost control
+resource "aws_lambda_function" "heartbeat_stop" {
+  #checkov:skip=CKV_AWS_50:X-Ray tracing is an intentional cost control
+  #checkov:skip=CKV_AWS_116:Idempotent stop; asynchronous Lambda retries cover transient failures
+  #checkov:skip=CKV_AWS_117:Control-plane-only function; no VPC or NAT is needed
+  #checkov:skip=CKV_AWS_272:Internal deployment bundle without a signing infrastructure
+  function_name                  = "${var.name}-heartbeat-stop"
+  role                           = aws_iam_role.heartbeat_stop.arn
+  runtime                        = "python3.12"
+  handler                        = "stop.handler"
+  architectures                  = ["arm64"]
+  memory_size                    = 128
+  timeout                        = 10
+  reserved_concurrent_executions = 1
+  kms_key_arn                    = var.kms_key_arn
+  filename                       = data.archive_file.heartbeat_stop.output_path
+  source_code_hash               = data.archive_file.heartbeat_stop.output_base64sha256
+  environment {
+    variables = {
+      INSTANCE_ID = aws_instance.host.id
+      ALARM_ARN   = local.heartbeat_alarm_arn
+    }
+  }
+  tags       = var.tags
+  depends_on = [aws_iam_role_policy.heartbeat_stop]
+}
+
+resource "aws_lambda_permission" "heartbeat_stop" {
+  statement_id   = "AllowHeartbeatAlarm"
+  action         = "lambda:InvokeFunction"
+  function_name  = aws_lambda_function.heartbeat_stop.function_name
+  principal      = "lambda.alarms.cloudwatch.amazonaws.com"
+  source_account = data.aws_caller_identity.current.account_id
+  source_arn     = local.heartbeat_alarm_arn
 }
 
 resource "aws_budgets_budget" "monthly" {
