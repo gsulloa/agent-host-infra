@@ -19,6 +19,10 @@ if os.environ.get('CLI_AWS_MODE') == 'health-fail':
         print('command-id')
     elif 'Status' in sys.argv:
         print('Failed')
+elif 'describe-instance-information' in sys.argv:
+    print('Online')
+elif 'describe-instances' in sys.argv:
+    print(os.environ.get('CLI_INSTANCE_STATE', 'running'))
 else:
     print('stopped')
 FAKE
@@ -28,7 +32,7 @@ printf '%s\n' "$1" >> "$CLI_SLEEP_CALLS"
 FAKE
  chmod +x "$TEST_TMP/bin/aws" "$TEST_TMP/bin/sleep"
  export CLI_SLEEP_CALLS="$TEST_TMP/sleeps"
- unset CLI_AWS_MODE
+ unset CLI_AWS_MODE CLI_INSTANCE_STATE
  export PATH="$TEST_TMP/bin:$PATH"
  unset AWS_REGION INSTANCE_ID RUNTIME LOCAL_PORTS HOURLY_PRICE REMOTE_START_URL SSH_CONFIG_SNIPPET SSM_ONLINE_TIMEOUT HEALTH_RETRIES HEALTH_INTERVAL
  CLI="$REPO_ROOT/bin/agent-host"
@@ -38,8 +42,10 @@ teardown() { rm -rf "$TEST_TMP"; }
 
 assert_call() {
  jq -es --arg region "$1" --arg instance "$2" --arg port "$3" '
- .[0] | .[0:2] == ["--region", $region] and index($instance) != null
- and (last | fromjson | .localPortNumber == [$port])' "$AWS_CALLS"
+ all(.[]; .[0:2] == ["--region", $region]) and
+ ([.[] | select(index("start-session"))] | length == 1) and
+ ([.[] | select(index("start-session"))][0] | index($instance) != null
+ and (last | fromjson | .localPortNumber == [$port]))' "$AWS_CALLS"
 }
 
 @test "CLI uses defaults without config" {
@@ -113,6 +119,7 @@ CONFIG
 
 @test "file timeouts configure start rather than preinitialized defaults" {
  printf 'INSTANCE_ID=i-file\nSSM_ONLINE_TIMEOUT=0\nHEALTH_RETRIES=0\nHEALTH_INTERVAL=0\n' > "$AGENT_HOST_CONFIG"
+ export CLI_INSTANCE_STATE=stopped
  run timeout 3 "$CLI" start
  [ "$status" -ne 0 ]
  [[ "$output" == *'SSM did not become Online in time'* ]]
