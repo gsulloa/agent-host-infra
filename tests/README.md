@@ -60,6 +60,13 @@ See the acceptance table in the plan and `docs/operations.md`.
 
 ## Setup fixtures
 
+`tests/cli/setup.bats` also covers the legacy and AWS CLI v2 (`aws: [ERROR]: `)
+error formats, spoofed or multiline stderr, unexpected exit codes and
+operations, and verifies that only the error class (never raw AWS text) is
+printed. `tests/cli/ssm-commands.bats` covers stopped, stopping, pending and
+SSM-not-Online hosts for `provision`/`hold`/`logs`/`connect`/`ssh`/`tunnel`, the
+`InvalidInstanceId` race, and regressions for `stop`, `up` and `status`.
+
 `tests/cli/setup.bats` and `tests/core/setup.bats` use
 `tests/fixtures/setup/{aws,tool,pty.py}`. The Python standard-library PTY gives
 stdin/stdout/stderr real terminal descriptors. Fake AWS records only argv and

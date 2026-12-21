@@ -88,22 +88,87 @@ require_instance() {
 	[[ -n "$INSTANCE_ID" ]] || die "INSTANCE_ID is unset; run 'agent-host refresh-config'"
 }
 
+# Print only the typed AWS error code (for example InvalidDocument) found on the
+# first nonempty stderr line for the expected operation. Accepts the legacy
+# format and the exact "aws: [ERROR]: " prefix; anything else prints "unknown".
+# Never prints the AWS message itself.
+aws_error_code() {
+	local file=$1 operation=$2 line pattern
+	[[ "$operation" =~ ^[A-Za-z]{1,64}$ ]] || die 'internal error: invalid AWS operation name'
+	pattern='^(aws: \[ERROR\]: )?An error occurred \(([A-Za-z][A-Za-z0-9._]{0,63})\) when calling the '"$operation"' operation:'
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		[[ -n "$line" ]] || continue
+		if [[ "$line" =~ $pattern ]]; then
+			printf '%s\n' "${BASH_REMATCH[2]}"
+		else
+			printf 'unknown\n'
+		fi
+		return 0
+	done <"$file"
+	printf 'unknown\n'
+}
+
+# Args: code, cli exit status. Prints "<code>" or "unknown error, CLI exit <rc>".
+aws_error_class() {
+	if [[ "$1" == unknown ]]; then printf 'unknown error, CLI exit %s\n' "$2"; else printf '%s\n' "$1"; fi
+}
+
 instance_state() {
 	aws_cli ec2 describe-instances --instance-ids "$INSTANCE_ID" \
 		--query 'Reservations[0].Instances[0].State.Name' --output text
+}
+
+# Fail fast, without starting the instance, unless EC2 is running and SSM Online.
+require_host_online() {
+	local state ping rc=0 err code
+	err=$(mktemp)
+	chmod 0600 "$err"
+	state=$(instance_state 2>"$err") || rc=$?
+	if ((rc != 0)); then
+		code=$(aws_error_code "$err" DescribeInstances)
+		rm -f "$err"
+		die "could not read instance state ($(aws_error_class "$code" "$rc"))"
+	fi
+	rm -f "$err"
+	[[ "$state" =~ ^[a-z-]{1,32}$ ]] || state=unknown
+	case "$state" in
+	running) ;;
+	stopped | stopping) die "instance ${INSTANCE_ID} is ${state}; run 'make up' first (starting it incurs compute cost)" ;;
+	pending) die "instance ${INSTANCE_ID} is starting; run 'make up' first to wait for SSM and health" ;;
+	*) die "instance ${INSTANCE_ID} is ${state}; cannot run commands over SSM; run 'make up' first" ;;
+	esac
+	ping=$(aws_cli ssm describe-instance-information \
+		--filters "Key=InstanceIds,Values=${INSTANCE_ID}" \
+		--query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true)
+	[[ "$ping" =~ ^[A-Za-z]{1,32}$ ]] || ping=unknown
+	[[ "$ping" == Online ]] ||
+		die "SSM agent on ${INSTANCE_ID} is not Online (${ping}); run 'make up' first to wait for it"
 }
 
 ssm_run() {
 	# Run a shell script on the host and print its output. Args: timeout, script.
 	local timeout=$1
 	local script=$2
-	local command_id
+	local command_id err rc=0 code
+	err=$(mktemp)
+	chmod 0600 "$err"
 	command_id=$(aws_cli ssm send-command \
 		--instance-ids "$INSTANCE_ID" \
 		--document-name AWS-RunShellScript \
 		--parameters "commands=[\"${script//\"/\\\"}\"]" \
 		--timeout-seconds "$timeout" \
-		--query 'Command.CommandId' --output text) || return 1
+		--query 'Command.CommandId' --output text 2>"$err") || rc=$?
+	if ((rc != 0)); then
+		code=$(aws_error_code "$err" SendCommand)
+		rm -f "$err"
+		if [[ "$code" == InvalidInstanceId ]]; then
+			log "error: send-command failed (InvalidInstanceId): instance is not running or not registered in SSM; run 'make up' first"
+		else
+			log "error: send-command failed ($(aws_error_class "$code" "$rc"))"
+		fi
+		return 1
+	fi
+	rm -f "$err"
 	local deadline=$((SECONDS + timeout))
 	local status=''
 	while ((SECONDS < deadline)); do
@@ -158,7 +223,7 @@ cmd_start() {
 	fi
 	wait_ssm_online || die 'SSM did not become Online in time'
 	wait_health || die 'runtime health did not pass in time'
-	cmd_connect --info || true
+	show_connect_info || true
 	log "up in $((SECONDS - started))s"
 }
 
@@ -206,6 +271,7 @@ cmd_status() {
 cmd_ssh() {
 	require_cmd aws
 	require_instance
+	require_host_online
 	if [[ -n "$SSH_CONFIG_SNIPPET" ]]; then
 		log 'add this to ~/.ssh/config:'
 		printf '%b\n' "$SSH_CONFIG_SNIPPET" >&2
@@ -220,18 +286,24 @@ cmd_tunnel() {
 	require_instance
 	local port=${1:-${LOCAL_PORTS%%,*}}
 	[[ -n "$port" ]] || die 'no port configured'
+	require_host_online
 	aws_cli ssm start-session --target "$INSTANCE_ID" \
 		--document-name AWS-StartPortForwardingSession \
 		--parameters "{\"portNumber\":[\"${port}\"],\"localPortNumber\":[\"${port}\"]}"
+}
+
+show_connect_info() {
+	ssm_run 60 'sudo -u agent /opt/agent-host/runtime/connect.sh --info' ||
+		die 'could not read connection info'
 }
 
 cmd_connect() {
 	require_cmd aws
 	require_instance
 	local mode=${1:-}
+	require_host_online
 	if [[ "$mode" == "--info" ]]; then
-		ssm_run 60 'sudo -u agent /opt/agent-host/runtime/connect.sh --info' ||
-			die 'could not read connection info'
+		show_connect_info
 		return 0
 	fi
 	aws_cli ssm start-session --target "$INSTANCE_ID" \
@@ -286,25 +358,46 @@ cmd_setup() {
 	require_cmd tr
 	require_instance
 	[[ "$INSTANCE_ID" =~ ^i-[a-zA-Z0-9]+$ ]] || die 'invalid INSTANCE_ID'
-	local document error_file
-	error_file=$(mktemp)
-	chmod 0600 "$error_file"
-	# These contain document diagnostics only; never credentials or login output.
-	if ! document=$(aws_cli ssm get-document --name AWS-StartInteractiveCommand --document-format JSON --output json 2>"$error_file") ||
-		! setup_document_safe <<<"$document"; then
-		rm -f "$error_file"
+	local document rc=0 code
+	# Diagnostics only; never credentials or login output. Global for the trap.
+	SETUP_ERROR_FILE=$(mktemp)
+	chmod 0600 "$SETUP_ERROR_FILE"
+	trap 'rm -f "${SETUP_ERROR_FILE:-}"' EXIT
+	document=$(aws_cli ssm get-document --name AWS-StartInteractiveCommand --document-format JSON --output json 2>"$SETUP_ERROR_FILE") || rc=$?
+	if ((rc != 0)); then
+		code=$(aws_error_code "$SETUP_ERROR_FILE" GetDocument)
+		die "cannot read the AWS interactive session document ($(aws_error_class "$code" "$rc")); setup stopped before personal input"
+	fi
+	setup_document_safe <<<"$document" ||
 		die 'cannot verify the AWS interactive session document; setup stopped before personal input'
-	fi
-	if document=$(aws_cli ssm get-document --name SSM-SessionManagerRunShell --document-format JSON --output json 2>"$error_file"); then
-		if ! setup_preferences_safe <<<"$document"; then
-			rm -f "$error_file"
+	rc=0
+	document=$(aws_cli ssm get-document --name SSM-SessionManagerRunShell --document-format JSON --output json 2>"$SETUP_ERROR_FILE") || rc=$?
+	if ((rc == 0)); then
+		setup_preferences_safe <<<"$document" ||
 			die 'Session Manager logging/preferences are enabled or unknown; setup requires verified unrecorded preferences'
+	else
+		code=$(aws_error_code "$SETUP_ERROR_FILE" GetDocument)
+		if ((rc == 254)) && [[ "$code" == InvalidDocument ]]; then
+			: # Preferences absent: defaults apply, nothing is recorded.
+		else
+			case "$code" in
+			AccessDeniedException)
+				die "cannot read Session Manager preferences (AccessDeniedException): ssm:GetDocument on SSM-SessionManagerRunShell is required; review the operator policy deliberately; setup stopped"
+				;;
+			ExpiredTokenException | UnrecognizedClientException | InvalidClientTokenId)
+				die "cannot read Session Manager preferences (${code}): refresh AWS credentials for the selected profile; setup stopped"
+				;;
+			InvalidDocument)
+				die "cannot read Session Manager preferences (InvalidDocument, CLI exit ${rc}); setup stopped"
+				;;
+			*)
+				die "cannot read Session Manager preferences ($(aws_error_class "$code" "$rc")); setup stopped"
+				;;
+			esac
 		fi
-	elif ! LC_ALL=C grep -q '^An error occurred (InvalidDocument) when calling the GetDocument operation:' "$error_file"; then
-		rm -f "$error_file"
-		die 'cannot read Session Manager preferences (ssm:GetDocument required); setup stopped'
 	fi
-	rm -f "$error_file"
+	rm -f "$SETUP_ERROR_FILE"
+	SETUP_ERROR_FILE=''
 	cmd_start
 	# Run Command carries fixed probes and enum results only, never terminal I/O.
 	local capability request_id command parameters transport=0 interrupted=0 result
@@ -356,6 +449,7 @@ cmd_hold() {
 	[[ -n "${1:-}" ]] || die 'usage: agent-host hold <30m|1h|2h30m>'
 	local seconds until
 	seconds=$(parse_duration "$1")
+	require_host_online
 	until=$(($(date +%s) + seconds))
 	ssm_run 30 "sudo mkdir -p /var/lib/agent-host && printf '%s\n' ${until} | sudo tee /var/lib/agent-host/hold-until.tmp.$$ >/dev/null && sudo mv /var/lib/agent-host/hold-until.tmp.$$ /var/lib/agent-host/hold-until" >/dev/null ||
 		die 'could not write the hold file'
@@ -392,6 +486,7 @@ cmd_logs() {
 	provision) unit=cloud-init.service ;;
 	*) die "unknown log target: $target" ;;
 	esac
+	require_host_online
 	if [[ "$follow" == "--follow" ]]; then
 		aws_cli ssm start-session --target "$INSTANCE_ID" \
 			--document-name AWS-StartInteractiveCommand \
@@ -404,6 +499,7 @@ cmd_logs() {
 cmd_provision() {
 	require_cmd aws
 	require_instance
+	require_host_online
 	ssm_run 900 'sudo /opt/agent-host/core/bin/agent-host-provision'
 }
 

@@ -11,17 +11,53 @@ args = sys.argv[1:]
 with open(os.environ['AWS_CALLS'], 'a') as calls:
     calls.write(json.dumps(args) + '\n')
 mode = os.environ.get('SETUP_AWS_MODE', 'default')
+fmt = os.environ.get('SETUP_AWS_ERROR_FORMAT', 'legacy')
+RAW = 'RAW_AWS_TEXT_726'
+started = Path(os.environ['AWS_CALLS'] + '.started')
+
+
+def error_line(code, operation, message=RAW):
+    prefix = 'aws: [ERROR]: ' if fmt == 'v2' else ''
+    return f'{prefix}An error occurred ({code}) when calling the {operation} operation: {message}\n'
+
+
+def aws_fail(code, operation, rc=254, message=RAW):
+    sys.stderr.write(('\n' if fmt == 'v2' else '') + error_line(code, operation, message))
+    sys.exit(rc)
+
+
+def effective_state():
+    if started.exists():
+        return 'running'
+    return os.environ.get('SETUP_INSTANCE_STATE', 'running')
+
+
 if 'get-document' in args:
     name = args[args.index('--name') + 1]
     if name == 'SSM-SessionManagerRunShell':
-        if mode in ('default', 'denied', 'network'):
-            if mode == 'default':
-                sys.stderr.write('An error occurred (InvalidDocument) when calling the GetDocument operation: absent\n')
-            elif mode == 'denied':
-                sys.stderr.write('An error occurred (AccessDeniedException) when calling the GetDocument operation: denied\n')
-            else:
-                sys.stderr.write('Connection failed\n')
+        if mode == 'default':
+            aws_fail('InvalidDocument', 'GetDocument')
+        elif mode == 'denied':
+            aws_fail('AccessDeniedException', 'GetDocument')
+        elif mode == 'expired':
+            aws_fail('ExpiredTokenException', 'GetDocument')
+        elif mode == 'network':
+            sys.stderr.write(f'\nCould not connect to the endpoint URL: {RAW}\n')
+            sys.exit(255)
+        elif mode == 'spoof':
+            aws_fail('AccessDeniedException', 'GetDocument',
+                     message=f'{RAW} An error occurred (InvalidDocument) when calling the GetDocument operation: absent')
+        elif mode in ('spoof-multiline', 'spoof-254-multiline'):
+            sys.stderr.write(f'Could not connect to the endpoint URL: {RAW}\n')
+            sys.stderr.write(error_line('InvalidDocument', 'GetDocument'))
+            sys.exit(255 if mode == 'spoof-multiline' else 254)
+        elif mode == 'bad-prefix':
+            sys.stderr.write(f'aws: [WARN]: An error occurred (InvalidDocument) when calling the GetDocument operation: {RAW}\n')
             sys.exit(254)
+        elif mode == 'invalid-rc':
+            aws_fail('InvalidDocument', 'GetDocument', rc=255)
+        elif mode == 'wrong-operation':
+            aws_fail('InvalidDocument', 'DescribeDocument')
         doc = {'schemaVersion': '1.0', 'sessionType': 'Standard_Stream', 'inputs': {}}
         if mode == 's3':
             doc['inputs']['s3BucketName'] = 'fake-bucket'
@@ -35,6 +71,8 @@ if 'get-document' in args:
             print('not-json')
             sys.exit(0)
     else:
+        if mode == 'doc-denied':
+            aws_fail('AccessDeniedException', 'GetDocument')
         doc = {'schemaVersion': '1.0', 'sessionType': 'InteractiveCommands',
                'parameters': {'command': {'type': 'String'}},
                'properties': {key: {'commands': '{{command}}', 'runAsElevated': False}
@@ -42,11 +80,17 @@ if 'get-document' in args:
         if mode == 'document':
             doc['properties']['linux']['commands'] = 'script /tmp/capture'
     print(json.dumps({'Name': name, 'DocumentType': 'Session', 'Content': json.dumps(doc)}))
+elif 'start-instances' in args:
+    started.write_text('1')
 elif 'describe-instances' in args:
-    print(os.environ.get('SETUP_INSTANCE_STATE', 'running'))
+    if os.environ.get('SETUP_EC2_MODE') == 'denied':
+        aws_fail('UnauthorizedOperation', 'DescribeInstances')
+    print(effective_state())
 elif 'describe-instance-information' in args:
-    print('Online')
+    print(os.environ.get('SETUP_SSM_PING', 'Online'))
 elif 'send-command' in args:
+    if effective_state() != 'running' or os.environ.get('SETUP_SEND_MODE') == 'invalid-instance':
+        aws_fail('InvalidInstanceId', 'SendCommand', message=f'Instances not in a valid state for account {RAW}')
     # Classify fixed probes/status queries only. Never execute remote commands.
     command = ' '.join(args)
     if '--protocol' in command:
@@ -58,6 +102,14 @@ elif 'send-command' in args:
             sys.exit(255)
         if mode == 'result-denied':
             sys.exit(255)
+    elif 'agent-host-provision' in command:
+        kind = 'provision'
+    elif 'hold-until' in command:
+        kind = 'hold'
+    elif 'journalctl' in command:
+        kind = 'logs'
+    elif 'connect.sh --info' in command:
+        kind = 'info'
     else:
         kind = 'health'
     Path(os.environ['AWS_CALLS'] + '.kind').write_text(kind)
@@ -73,9 +125,20 @@ elif 'get-command-invocation' in args:
         if result.exists():
             print(result.read_text())
             result.unlink()
+    elif kind in ('provision', 'hold', 'logs', 'info'):
+        print('ok')
     else:
         print('healthy')
 elif 'start-session' in args:
+    if '--parameters' not in args:
+        sys.exit(0)
+    try:
+        params = json.loads(args[args.index('--parameters') + 1])
+        generic = not re.search(r'--request [a-f0-9]{32}$', params['command'][0])
+    except (ValueError, KeyError, IndexError, TypeError):
+        generic = True
+    if generic:
+        sys.exit(0)
     # The real plugin can return transport 0 for remote failure/cancel/deadline.
     # Model those independently, keeping terminal canaries out of Run Command.
     command = json.loads(args[args.index('--parameters') + 1])['command'][0]
