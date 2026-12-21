@@ -18,7 +18,7 @@ import auth
 import ops
 from botocore.exceptions import BotoCoreError, ClientError
 
-APP_VERSION = "1"
+APP_VERSION = "2"
 
 MAX_BODY_BYTES = 1024
 HOST_CACHE_SECONDS = 10

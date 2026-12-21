@@ -1,8 +1,9 @@
 "use strict";
 (function () {
-  const VERSION = "1";
+  const VERSION = "2";
   const BACKOFF = [5, 10, 20, 60];
   const HOST_EVERY_MS = 15000;
+  const FAILURES_BEFORE_ERROR = 3;
   const STARTUP_TIMEOUT_MS = 10 * 60 * 1000;
 
   const el = (id) => document.getElementById(id);
@@ -76,6 +77,13 @@
     return new Date(epoch * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   }
 
+  function fmtSeconds(seconds) {
+    if (seconds === null || seconds === undefined) {
+      return "-";
+    }
+    return Math.max(0, Math.round(seconds)) + " s (" + fmtDuration(seconds) + ")";
+  }
+
   function isReady() {
     return (
       app.status !== null &&
@@ -97,12 +105,26 @@
       runtime_starting: "Iniciando runtime",
       stopping: "Apagando",
     };
-    return labels[phase] || "Desconocido";
+    return labels[phase] || "Error";
   }
 
   function setMessage(message) {
     text("message", message || "");
     show("message", Boolean(message));
+  }
+
+  function renderDetail(s) {
+    const idle = app.host && app.host.idle ? app.host.idle : null;
+    const id = String(s.instance.id || "");
+    text("instance-id", id ? id.slice(0, 12) : "-");
+    text("hourly", fmtMoney(s.cost.hourly_usd) + " / h");
+    text("ebs-monthly", fmtMoney(s.cost.ebs_monthly_usd_estimate) + " / mes");
+    text("idle-seconds", idle ? fmtSeconds(idle.seconds) : "-");
+    text("idle-limit", idle ? fmtSeconds(idle.limit_seconds) : "-");
+    text("idle-remaining", idle ? fmtSeconds(idle.remaining_seconds) : "-");
+    text("max-uptime-remaining", app.host ? fmtSeconds(app.host.max_uptime_remaining_seconds) : "-");
+    text("idle-reason", idle && idle.reason ? idle.reason : "-");
+    text("idle-updated", idle && idle.updated_at ? fmtTime(idle.updated_at) : "-");
   }
 
   function render() {
@@ -121,6 +143,7 @@
     text("phase-detail", detail.join(" "));
     text("uptime", fmtDuration(s.instance.uptime_seconds));
     text("cost", fmtMoney(s.cost.session_usd));
+    renderDetail(s);
 
     let shutdown = "-";
     let holdUntil = "-";
@@ -228,6 +251,9 @@
     } catch (error) {
       app.failures += 1;
       show("offline", true);
+      if (app.failures >= FAILURES_BEFORE_ERROR) {
+        text("phase", "Error");
+      }
       schedule(BACKOFF[Math.min(app.failures, BACKOFF.length - 1)]);
     }
   }
@@ -467,12 +493,24 @@
         render();
         await tick();
         maybeStartShortcut();
-      } else {
+      } else if (result.status === 401) {
         showLogin();
+      } else {
+        offlineStart();
       }
     } catch (error) {
-      showLogin();
+      offlineStart();
     }
+  }
+
+  // No network (or a transient server error) on open: keep the session view
+  // and retry with backoff. Only a 401 sends the user to the login.
+  function offlineStart() {
+    showApp();
+    text("phase", "Sin conexión");
+    show("offline", true);
+    app.failures = 1;
+    schedule(BACKOFF[0]);
   }
 
   init();

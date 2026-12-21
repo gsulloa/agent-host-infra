@@ -1,6 +1,6 @@
 "use strict";
 // Keep in sync with APP_VERSION in app.py.
-const CACHE = "ah-v1";
+const CACHE = "ah-v2";
 const ASSETS = [
   "/",
   "/index.html",

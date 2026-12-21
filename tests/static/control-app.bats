@@ -169,3 +169,12 @@ PY
 	[[ "$output" == *"default     = false"* ]]
 	grep -qE '^enable_control_app *= *false' envs/prod/terraform.tfvars
 }
+
+@test "status screen renders the issue's detail fields with textContent only" {
+	for id in instance-id hourly ebs-monthly idle-seconds idle-limit idle-remaining max-uptime-remaining idle-reason idle-updated; do
+		grep -q "id=\"$id\"" lambda/control/static/index.html
+		grep -q "\"$id\"" lambda/control/static/app.js
+	done
+	run grep -nE 'innerHTML|outerHTML|insertAdjacentHTML|document\.write' lambda/control/static/app.js
+	[ "$status" -eq 1 ]
+}
