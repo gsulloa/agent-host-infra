@@ -56,7 +56,7 @@ make hold ARGS=2h30m   # 30m, 1h, 2h30m, 90s
 ```
 
 Writes an epoch to `/var/lib/agent-host/hold-until`. Holds do not override max
-uptime.
+uptime. The host must be running with SSM Online (see "Logs and provisioning").
 
 ### Pin
 
@@ -82,6 +82,13 @@ make provision          # re-download the bundle and re-run the provisioner
 
 `provision` is idempotent. It reloads SSM config, secrets, agent CLIs, the
 runtime and the units without recreating the instance.
+
+`provision`, `logs`, `hold`, `connect`, `ssh` and `tunnel` require the instance
+to be `running` with SSM `Online`. They never start it (that would incur compute
+cost): if it is not ready, the CLI stops with `run 'make up' first`. If the idle
+watcher stops the host midway, `send-command` is reported as
+`InvalidInstanceId` with the same hint. Run `make hold ARGS=1h` before long
+provisioning runs.
 
 ## Secrets
 
@@ -145,7 +152,8 @@ watcher and its shutdown limits remain enabled. No boot unit formats data.
 | Symptom | Action |
 | --- | --- |
 | `up` times out waiting for SSM | Check IAM instance profile and `ssm:describe-instance-information`; try `make ssh` |
-| Health fails | `make logs ARGS=runtime`, then `make provision` |
+| Health fails | `make up` if the host is stopped, then `make logs ARGS=runtime` and `make provision` |
+| `run 'make up' first` or `InvalidInstanceId` | The host is stopped or not yet in SSM: `make up`, then retry |
 | Watcher never stops | Check `state.json`, the `IdleShutdown` tag, and hold file |
 | Secrets missing | Check SSM paths and `journalctl -u agent-host-secrets` |
 | Runtime adapter unknown | Check the CLI and `~/.paseo/daemon.log`; restart the unit |
@@ -177,9 +185,10 @@ validate AWS/SSM timing, relay, pairing, actual metrics, snapshots or EC2 shutdo
    chosen agents' authentication and optional remote-start token outside the
    repository. Run `./bin/agent-host refresh-config`, confirm region/ports and
    that the initial instance is still online in SSM, then `make provision`.
-   Verify secret materialization without printing values. If it already stopped,
-   a human must start it and wait for SSM before provisioning; `up` health may
-   fail until secrets have been materialized.
+   Verify secret materialization without printing values. Order: authorized
+   apply (bundle with `setup-v2`), `make up` (or start the host manually and wait
+   for SSM `Online` if health fails because secrets are still pending),
+   `make provision`, then `make setup`.
 3. Check `.agent-host.env`, connect over SSM, verify the
    mounted UUID and runtime health. Pair interactively; keep pairing links out
    of logs, issues and PR evidence.
@@ -210,6 +219,7 @@ signal aggregation, which is out of scope.
 - `make tunnel ARGS=6767`: port-forward the runtime port.
 - `make connect`: interactive pairing (QR). `./bin/agent-host connect --info`
   prints commands without the sensitive pairing link.
+- All of these require a running host with SSM Online; otherwise run `make up`.
 
 ## Cost
 
@@ -257,8 +267,14 @@ review; setup does not grant itself permissions.
 Before personal input, setup verifies the known AWS interactive document and
 Session Manager preferences, then checks the running host agent, its installed
 configuration template and the effective-on-start configuration. The known
-absence of preferences (`InvalidDocument`) and defaults without recording are
-supported. S3/CloudWatch destinations, recording shell profiles, disk session
+absence of preferences (`InvalidDocument`, recognized in the legacy format and
+with the AWS CLI v2 `aws: [ERROR]: ` prefix, only with CLI exit status 254 and
+on the first line of the error) and defaults without recording are supported.
+When setup stops it prints only the error class (AWS code or `unknown error, CLI
+exit N`), never AWS text. `AccessDeniedException` needs a deliberate policy
+review; `ExpiredTokenException`, `UnrecognizedClientException` and
+`InvalidClientTokenId` need refreshed credentials for the profile; `unknown`
+points to network or local CLI configuration. S3/CloudWatch destinations, recording shell profiles, disk session
 logs, custom agent arguments, unreadable/unknown configuration, or configuration
 modified after agent startup stop setup. It does not change logging globally
 and has no bypass flag. Resolve such policy requirements deliberately with the

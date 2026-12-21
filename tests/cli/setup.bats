@@ -11,7 +11,7 @@ setup() {
  export PATH="$TEST_TMP/bin:$PATH"
  CLI="$REPO_ROOT/bin/agent-host"
  PTY="$REPO_ROOT/tests/fixtures/setup/pty.py"
- unset SETUP_AWS_MODE SETUP_INSTANCE_STATE SETUP_SESSION_RC SETUP_REMOTE_RC SETUP_RESULT_MODE SETUP_SESSION_CANARY SETUP_SIGNAL_LOCAL
+ unset SETUP_AWS_MODE SETUP_INSTANCE_STATE SETUP_SESSION_RC SETUP_REMOTE_RC SETUP_RESULT_MODE SETUP_SESSION_CANARY SETUP_SIGNAL_LOCAL SETUP_AWS_ERROR_FORMAT SETUP_SSM_PING SETUP_SEND_MODE SETUP_EC2_MODE
 }
 teardown() { rm -rf "$TEST_TMP"; }
 
@@ -49,6 +49,43 @@ teardown() { rm -rf "$TEST_TMP"; }
   [ "$status" -eq 1 ]
   [ -s "$AWS_CALLS" ]
   ! rg 'describe-instances|start-session|send-command' "$AWS_CALLS"
+ done
+}
+
+reset_calls() { rm -f "$AWS_CALLS" "$AWS_CALLS".request "$AWS_CALLS".kind "$AWS_CALLS".result "$AWS_CALLS".started; }
+
+@test "missing preferences continue in legacy and v2 error formats" {
+ for fmt in legacy v2; do
+  export SETUP_AWS_ERROR_FORMAT=$fmt
+  reset_calls
+  run python3 "$PTY" "$CLI" setup
+  [ "$status" -eq 0 ]
+  jq -es 'map(select(index("start-session"))) | length == 1' "$AWS_CALLS"
+  ! rg 'start-instances' "$AWS_CALLS"
+ done
+}
+
+@test "unclassified preference errors fail closed in both formats without raw AWS text" {
+ for fmt in legacy v2; do
+  export SETUP_AWS_ERROR_FORMAT=$fmt
+  for mode in denied expired network spoof spoof-multiline spoof-254-multiline bad-prefix invalid-rc wrong-operation doc-denied; do
+   export SETUP_AWS_MODE=$mode
+   reset_calls
+   run python3 "$PTY" "$CLI" setup
+   [ "$status" -eq 1 ]
+   [ -s "$AWS_CALLS" ]
+   ! rg 'describe-instances|start-instances|start-session|send-command' "$AWS_CALLS"
+   [[ "$output" != *RAW_AWS_TEXT_726* ]]
+   [[ "$output" != *'An error occurred'* ]]
+   case "$mode" in
+    denied | spoof) [[ "$output" == *'(AccessDeniedException)'* && "$output" == *'review the operator policy'* ]] ;;
+    expired) [[ "$output" == *'(ExpiredTokenException)'* && "$output" == *'refresh AWS credentials'* ]] ;;
+    network | spoof-multiline) [[ "$output" == *'unknown error, CLI exit 255'* ]] ;;
+    bad-prefix | spoof-254-multiline | wrong-operation) [[ "$output" == *'unknown error, CLI exit 254'* ]] ;;
+    invalid-rc) [[ "$output" == *'InvalidDocument, CLI exit 255'* ]] ;;
+    doc-denied) [[ "$output" == *'cannot read the AWS interactive session document (AccessDeniedException)'* ]] ;;
+   esac
+  done
  done
 }
 
