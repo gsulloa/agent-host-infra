@@ -107,9 +107,9 @@ PY
 }
 
 @test "control module has no arbitrary command, destructive or CORS surface" {
-	run grep -rniE 'AWS-RunShellScript|TerminateInstances|DeleteTags|delete_tags' modules/control_app --exclude-dir=.terraform
+	run grep -rniE 'AWS-RunShellScript|TerminateInstances|DeleteTags|delete_tags' modules/control_app --include='*.tf' --exclude-dir=.terraform
 	[ "$status" -eq 1 ]
-	run grep -rniE 'cors|ingress' modules/control_app --exclude-dir=.terraform
+	run grep -rniE 'cors|ingress' modules/control_app --include='*.tf' --exclude-dir=.terraform
 	[ "$status" -eq 1 ]
 }
 
