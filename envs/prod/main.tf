@@ -147,3 +147,22 @@ module "remote_start" {
   kms_key_arn      = data.aws_kms_alias.agent_host.target_key_arn
   tags             = local.common_tags
 }
+
+module "control_app" {
+  source = "../../modules/control_app"
+  count  = var.enable_control_app ? 1 : 0
+
+  name                = var.name
+  region              = var.region
+  instance_id         = module.host.instance_id
+  instance_arn        = module.host.instance_arn
+  kms_key_arn         = data.aws_kms_alias.agent_host.target_key_arn
+  instance_hourly_usd = var.instance_hourly_usd
+  ebs_gb              = var.root_volume_gb + var.data_volume_gb
+  max_uptime_hours    = var.max_uptime_hours
+  max_hold_hours      = var.control_app_max_hold_hours
+  session_days        = var.control_app_session_days
+  paused              = var.control_app_paused
+  runtime_local_ports = module.host.runtime_local_ports
+  tags                = local.common_tags
+}

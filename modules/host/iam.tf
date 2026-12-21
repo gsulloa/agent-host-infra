@@ -76,6 +76,23 @@ data "aws_iam_policy_document" "host" {
       resources = ["arn:aws:logs:${var.region}:${data.aws_caller_identity.current.account_id}:log-group:/agent-host/*"]
     }
   }
+
+  # The control app secrets must never be readable from the host, even through
+  # AmazonSSMManagedInstanceCore (ssm:GetParameter on *).
+  statement {
+    sid    = "DenyControlAppSecrets"
+    effect = "Deny"
+    actions = [
+      "ssm:GetParameter",
+      "ssm:GetParameters",
+      "ssm:GetParametersByPath",
+      "ssm:GetParameterHistory",
+    ]
+    resources = [
+      "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/agent-host/control",
+      "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/agent-host/control/*",
+    ]
+  }
 }
 
 resource "aws_iam_role_policy" "host" {

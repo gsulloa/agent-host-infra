@@ -105,3 +105,52 @@ PY
 	version=$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' lambda/control/app.py)
 	grep -q "const CACHE = \"ah-v${version}\";" lambda/control/static/sw.js
 }
+
+@test "control module has no arbitrary command, destructive or CORS surface" {
+	run grep -rniE 'AWS-RunShellScript|TerminateInstances|DeleteTags|delete_tags' modules/control_app --exclude-dir=.terraform
+	[ "$status" -eq 1 ]
+	run grep -rniE 'cors|ingress' modules/control_app --exclude-dir=.terraform
+	[ "$status" -eq 1 ]
+}
+
+@test "control IAM restricts tags, documents and ids" {
+	f=modules/control_app/iam.tf
+	grep -q 'aws:TagKeys' "$f"
+	grep -q 'aws:RequestTag/IdleShutdown' "$f"
+	grep -q 'ssm:SendCommand' "$f"
+	grep -q 'aws_ssm_document.remote_status.arn' "$f"
+	grep -q 'aws_ssm_document.remote_hold.arn' "$f"
+	grep -q 'aws_ssm_document.remote_stop.arn' "$f"
+}
+
+@test "control Lambda is throttled, public only through the cookie and protected from destroy" {
+	f=modules/control_app/main.tf
+	grep -q 'reserved_concurrent_executions' "$f"
+	grep -qE 'authorization_type *= *"NONE"' "$f"
+	grep -q 'AllowFunctionUrl' "$f"
+	grep -q 'AllowInvokeViaFunctionUrl' "$f"
+	grep -qE 'invoked_via_function_url *= *true' "$f"
+	[ "$(grep -cE 'prevent_destroy *= *true' "$f")" -ge 2 ]
+}
+
+@test "control secrets are placeholder SecureStrings and documents are private" {
+	f=modules/control_app/ssm.tf
+	[ "$(grep -c 'SecureString' "$f")" -eq 2 ]
+	grep -q 'REPLACE_ME' "$f"
+	grep -q 'ignore_changes' "$f"
+	grep -qE 'prevent_destroy *= *true' "$f"
+	grep -q 'allowedPattern' "$f"
+	run grep -n 'permissions' "$f"
+	[ "$status" -eq 1 ]
+}
+
+@test "host role denies reading the control app secrets" {
+	grep -q 'DenyControlAppSecrets' modules/host/iam.tf
+	grep -q 'parameter/agent-host/control' modules/host/iam.tf
+}
+
+@test "control app is off by default" {
+	run awk '/variable "enable_control_app"/,/^}/' envs/prod/variables.tf
+	[[ "$output" == *"default     = false"* ]]
+	grep -qE '^enable_control_app *= *false' envs/prod/terraform.tfvars
+}
