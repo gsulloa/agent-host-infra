@@ -115,6 +115,14 @@ Polling and SSM commands do not count as activity for the watcher. With
 
 ## Residual risks
 
+- Host role hardening: besides denying the `/agent-host/control*` parameters, the
+  host role denies `ssm:GetParametersByPath` on the bare parents
+  (`parameter/agent-host` and `parameter/agent-host/`) and denies `kms:Decrypt`
+  when the SSM encryption context `PARAMETER_ARN` matches the control parameters.
+  The KMS deny is the effective control against recursive path reads; the host
+  only reads `/agent-host/common` and `/agent-host/runtime/<rt>`, which are not
+  affected.
+
 - `ssm:GetCommandInvocation` has no resource-level permissions: a compromised
   Lambda could read results of other commands in the account. The code only reads
   `CommandId` values it created.

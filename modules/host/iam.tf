@@ -93,6 +93,37 @@ data "aws_iam_policy_document" "host" {
       "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/agent-host/control/*",
     ]
   }
+
+  # A recursive GetParametersByPath on a parent path can return children even
+  # when they are denied by name. Deny the parent paths themselves (the host
+  # only reads /agent-host/common and /agent-host/runtime/<rt>) and, as the
+  # effective control, deny decrypting anything whose SSM encryption context
+  # (PARAMETER_ARN) points at the control app parameters.
+  statement {
+    sid     = "DenyControlAppParentPathReads"
+    effect  = "Deny"
+    actions = ["ssm:GetParametersByPath"]
+    resources = [
+      "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/agent-host",
+      "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/agent-host/",
+    ]
+  }
+
+  statement {
+    sid       = "DenyDecryptControlAppSecrets"
+    effect    = "Deny"
+    actions   = ["kms:Decrypt"]
+    resources = [var.kms_key_arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "kms:EncryptionContext:PARAMETER_ARN"
+      values = [
+        "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/agent-host/control",
+        "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/agent-host/control/*",
+      ]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "host" {

@@ -149,6 +149,21 @@ PY
 	grep -q 'parameter/agent-host/control' modules/host/iam.tf
 }
 
+@test "host role also denies kms:Decrypt by PARAMETER_ARN and parent-path listing" {
+	f=modules/host/iam.tf
+	grep -q 'DenyDecryptControlAppSecrets' "$f"
+	grep -q 'kms:EncryptionContext:PARAMETER_ARN' "$f"
+	grep -q 'DenyControlAppParentPathReads' "$f"
+	block=$(awk '/DenyDecryptControlAppSecrets/,/^  }$/' "$f")
+	[[ "$block" == *'effect    = "Deny"'* ]]
+	[[ "$block" == *'"kms:Decrypt"'* ]]
+	[[ "$block" == *'parameter/agent-host/control/*'* ]]
+	parent=$(awk '/DenyControlAppParentPathReads/,/^  }$/' "$f")
+	[[ "$parent" == *'parameter/agent-host"'* ]]
+	[[ "$parent" == *'parameter/agent-host/"'* ]]
+	[[ "$parent" == *'ssm:GetParametersByPath'* ]]
+}
+
 @test "control app is off by default" {
 	run awk '/variable "enable_control_app"/,/^}/' envs/prod/variables.tf
 	[[ "$output" == *"default     = false"* ]]
