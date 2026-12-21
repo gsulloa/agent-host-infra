@@ -70,6 +70,18 @@ EOF2
 	[ "$(echo "$output" | jq -c .state)" = null ]
 }
 
+@test "status emits exactly one JSON line even with several values in state.json" {
+	printf '{"idle_seconds":1}\n{"idle_seconds":2}\n' >"$AGENT_HOST_STATE_DIR/state.json"
+	run "$REMOTE" status
+	[ "$status" -eq 0 ]
+	[ "${#lines[@]}" -eq 1 ]
+	[ "$(echo "$output" | jq -c .state)" = null ]
+	full_state
+	run "$REMOTE" status
+	[ "${#lines[@]}" -eq 1 ]
+	[ "$(echo "$output" | jq -r .state.idle_seconds)" = 120 ]
+}
+
 @test "status nulls fields with unexpected content" {
 	cat >"$AGENT_HOST_STATE_DIR/state.json" <<'EOF2'
 {"reason":"$(id)","decision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","idle_seconds":-5,"pinned":"yes","runtime":"x"}

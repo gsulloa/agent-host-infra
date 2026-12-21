@@ -585,6 +585,32 @@ class ControlTest(unittest.TestCase):
         self.assertIn('"event":"aws_error"', self.out.getvalue())
         self.assertIn('"code":"ParameterNotFound"', self.out.getvalue())
 
+    def test_pin_invalidates_the_host_cache(self):
+        c = good_cookie()
+        self.set_host_output()
+        self.call(event("GET", "/api/host", cookie=c))
+        self.assertIsNotNone(app._host_cache["at"])
+        self.call(event("PUT", "/api/pin", cookie=c, body={"pinned": True}))
+        self.assertIsNone(app._host_cache["at"])
+
+    def test_wait_result_deadline_follows_the_real_clock(self):
+        # Each poll takes 3 s of wall clock on top of the sleeps.
+        original = self.ssm.get_command_invocation
+
+        def slow(CommandId, InstanceId):  # noqa: N803
+            self.clock[0] += 3
+            return original(CommandId, InstanceId)
+
+        self.ssm.get_command_invocation = slow
+        self.ssm.default_invocation = {"Status": "InProgress", "ResponseCode": -1, "StandardOutputContent": ""}
+        self.assertIsNone(ops.wait_result("cmd-1", deadline_s=10))
+        self.assertLessEqual(len(self.ssm.invocation_calls), 4)
+
+    def test_secret_usable_strips_before_measuring(self):
+        self.assertFalse(auth.secret_usable("x" * 20 + " " * 20))
+        self.assertTrue(auth.secret_usable("x" * 32))
+        self.assertFalse(auth.secret_usable(None))
+
     def test_ops_refuses_unknown_documents(self):
         with self.assertRaises(AssertionError):
             ops.send("AWS-RunShellScript")

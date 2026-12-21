@@ -87,10 +87,10 @@ cmd_status() {
 
 	local state_file="${AGENT_HOST_STATE_DIR}/state.json"
 	if [[ -f "$state_file" ]] && command -v jq >/dev/null 2>&1; then
-		state_json=$(jq -c '
+		state_json=$(jq -cs '
 			def uint: if type == "number" and . >= 0 and . == floor then . else null end;
 			def word: if type == "string" and test("^[a-z0-9_.-]{1,32}$") then . else null end;
-			{
+			if length == 1 then .[0] | {
 				idle_seconds: (.idle_seconds | uint),
 				decision: (.decision | word),
 				reason: (.reason | word),
@@ -99,7 +99,7 @@ cmd_status() {
 				uptime_seconds: (.uptime_seconds | uint),
 				updated_at: (.updated_at | uint),
 				runtime: (.runtime | word)
-			}' "$state_file" 2>/dev/null) || state_json=null
+			} else null end' "$state_file" 2>/dev/null) || state_json=null
 		[[ -n "$state_json" ]] || state_json=null
 	fi
 

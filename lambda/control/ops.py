@@ -118,7 +118,7 @@ def send(doc, parameters=None):
 
 def wait_result(command_id, deadline_s=10):
     """Poll only the CommandId we created. None when the deadline passes."""
-    waited = 0.0
+    started = monotonic()
     while True:
         try:
             response = _client("ssm").get_command_invocation(
@@ -131,10 +131,9 @@ def wait_result(command_id, deadline_s=10):
         except ClientError as error:
             if error.response.get("Error", {}).get("Code") != "InvocationDoesNotExist":
                 raise
-        if waited >= deadline_s:
+        if monotonic() - started >= deadline_s:
             return None
         sleep(POLL_INTERVAL_SECONDS)
-        waited += POLL_INTERVAL_SECONDS
 
 
 def _uint(value):

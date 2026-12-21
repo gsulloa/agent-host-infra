@@ -32,7 +32,7 @@ def secret_usable(value):
     if not isinstance(value, str):
         return False
     stripped = value.strip()
-    return bool(stripped) and stripped != PLACEHOLDER and len(value) >= MIN_SECRET_LENGTH
+    return bool(stripped) and stripped != PLACEHOLDER and len(stripped) >= MIN_SECRET_LENGTH
 
 
 def get_secret(name, fetch):

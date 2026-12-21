@@ -451,6 +451,7 @@ def _pin(event, ctx):
         raise Reply(400, {"status": "bad_request"})
     ctx["fields"]["pinned"] = pinned
     ops.set_pin(pinned)
+    _host_cache["at"] = None
     return 200, {"pinned": pinned}, None
 
 
