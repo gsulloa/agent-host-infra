@@ -78,6 +78,12 @@ make runtime-check                 # contract tests only
   sibling issues: `.claude/plans/` (#31) and the profile in
   `scripts/check-codex.py` (#32) are excluded; prose mentions without an
   assignment context are not detected.
+- `tests/static/md-links.bats` with `tests/static/md_links_check.py`: every
+  relative link, image and reference definition in tracked Markdown files
+  (outside code) points to a tracked file or directory inside the repository,
+  and fragments match a GitHub heading anchor of the target (duplicates `-1`,
+  `-2`). External URLs are skipped. Negative samples are built at runtime in
+  temporary repos.
 - `tests/static/control-app.bats` and `tests/static/control_handler_test.py`:
   control Lambda with a stubbed SDK (auth, CSRF, routes, operations, logs,
   caches, headers), PWA invariants (no inline script, no injection sinks,
