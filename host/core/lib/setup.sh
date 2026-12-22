@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Setup helpers: no actions at source time. Arguments are data, never shell.
+# shellcheck disable=SC1091
+# shellcheck source=debpin.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/debpin.sh"
 setup_tty() { [[ -t 0 && -t 1 && -t 2 ]]; }
 setup_text() { [[ -n "$1" && ! "$1" =~ [[:cntrl:]] ]]; }
 
@@ -14,6 +17,15 @@ setup_choice() {
 		q | Q) return 130 ;;
 		esac
 	done
+}
+
+# Root tool pin check: exact match, or for apt-managed git the same upstream
+# with an equal or newer Ubuntu revision. Never suggests a downgrade.
+setup_tool_pinned() {
+	local name=$1 current=$2 wanted=$3
+	[[ -n "$current" ]] || return 1
+	[[ "$current" != "$wanted" ]] || return 0
+	[[ "$name" == git ]] && debpin_satisfied "$current" "$wanted"
 }
 
 # Root tool preparation: 0 execute, 2 skip, 3 deadline, 130 quit/EOF.
@@ -281,13 +293,18 @@ setup_personal_session() {
 # Call only in the supervisor's controlling TTY. A distinct foreground process
 # group lets timeout/signals reach the whole login/installer tree.
 setup_foreground() {
-	local result=0
+	local result=0 monitor=0
+	[[ $- != *m* ]] || monitor=1
 	set -m
 	"$@" <&0 &
 	child=$!
-	fg || result=$?
+	# fg prints the job's command text ("$@" 0<&0) on stdout; the job keeps
+	# its own descriptors, so only that echo is discarded.
+	fg >/dev/null || result=$?
 	# Used by the supervisor EXIT/signal trap.
 	# shellcheck disable=SC2034
 	child=''
+	# Restore job control so later background jobs print no notifications.
+	((monitor)) || set +m
 	return "$result"
 }

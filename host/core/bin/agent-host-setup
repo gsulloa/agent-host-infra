@@ -145,8 +145,13 @@ prepare_tool() {
 		openspec) current=$(openspec --version 2>/dev/null | awk 'NR==1 {print $1}') ;;
 		esac
 	fi
-	if [[ "$current" == "$wanted" ]]; then
-		printf '%s: versión fijada disponible.\n' "$name"; return
+	if setup_tool_pinned "$name" "$current" "$wanted"; then
+		if [[ "$current" == "$wanted" ]]; then
+			printf '%s: versión fijada disponible.\n' "$name"
+		else
+			printf '%s: revisión %s aceptada para el pin %s (misma versión upstream; sin downgrade).\n' "$name" "$current" "$wanted"
+		fi
+		return
 	fi
 	printf '%s requiere instalación/reparación explícita de versión %s (sistema). [e/s/q]: ' "$name" "$wanted"
 	seconds=$(remaining) || exit 2

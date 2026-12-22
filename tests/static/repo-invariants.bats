@@ -136,3 +136,11 @@ generic_layers_clean() {
 	grep -q 'default *= *\["claude-code", "codex", "gh", "openspec"\]' modules/host/variables.tf
 	grep -q 'default *= *\["claude-code", "codex", "gh", "openspec"\]' envs/prod/variables.tf
 }
+
+@test "setup keeps the git pin rule and quiet foreground without touching pipeline signals" {
+ root=$(cd "$BATS_TEST_DIRNAME/../.." && pwd)
+ grep -q 'setup_tool_pinned "\$name" "\$current" "\$wanted"' "$root/host/core/bin/agent-host-setup"
+ grep -q 'fg >/dev/null' "$root/host/core/lib/setup.sh"
+ grep -q 'timeout -k 5s "${secs}s" "\$@"' "$root/host/core/lib/pipeline.sh"
+ grep -q 'trap _pipeline_abort INT TERM HUP' "$root/host/core/lib/pipeline.sh"
+}

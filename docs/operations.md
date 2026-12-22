@@ -448,8 +448,12 @@ provisioned UUID, ext4 label and owner. No fallback home, mount/format operation
 or recursive ownership change occurs. It offers explicit root-level repair of
 Git and the existing versioned CLI installers (including `openspec`). Skipping/unavailable pins are
 pending, never an implicit downgrade. Git uses the Ubuntu 24.04 archive pin
-from `host/versions.env`, with matching git-man; retired pins must be refreshed
-in a reviewed bundle. Installers never authenticate.
+from `host/versions.env`, with matching git-man, as a floor within one upstream:
+an installed revision with the same epoch and upstream and an equal or newer
+Ubuntu revision is accepted (setup prints "revisión X aceptada"), installs pick
+the highest such revision offered by Ubuntu, and another upstream or an older
+revision needs explicit action, never a downgrade; retired pins must be
+refreshed in a reviewed bundle. Installers never authenticate.
 
 Personal steps run with uid/gid `agent`, cwd/HOME `/home/agent`, umask 077 and a
 clean environment, without API keys, AWS variables, BASH_ENV or login profiles:
