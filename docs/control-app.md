@@ -55,6 +55,7 @@ errors and output.
    It must list `.../log-group:/aws/lambda/agent-host-*`. If it does not, stop:
    bootstrap must be applied first (human). The `key_arn` variable holds the
    account ID inside the ARN: check it, but do not paste it anywhere (like P1).
+   The printed condition also contains the account ID inside the log group ARN: do not paste it anywhere either.
 3. **P3. Concurrency quota.**
 
    ```sh
@@ -65,17 +66,19 @@ errors and output.
    reserves 2 more. `UnreservedConcurrentExecutions - 2` must stay at or above the
    account minimum (100 with the standard 1000 limit); otherwise request a quota
    increase first.
-4. **P4. No name collisions.** Each command must return nothing or NotFound:
+4. **P4. No name collisions.** Each command must return nothing or NotFound.
+   Expected: `get-function` fails with `ResourceNotFoundException`, `get-role`
+   with `NoSuchEntity`, and the three listing commands print nothing.
 
    ```sh
-   aws lambda get-function --function-name agent-host-control        # ResourceNotFoundException
-   aws iam get-role --role-name agent-host-control                   # NoSuchEntity
+   aws lambda get-function --function-name agent-host-control
+   aws iam get-role --role-name agent-host-control
    aws logs describe-log-groups --log-group-name-prefix /aws/lambda/agent-host-control \
-     --query 'logGroups[].logGroupName' --output text                # empty
+     --query 'logGroups[].logGroupName' --output text
    aws ssm describe-parameters --parameter-filters Key=Name,Option=BeginsWith,Values=/agent-host/control \
-     --query 'Parameters[].Name' --output text                       # empty
+     --query 'Parameters[].Name' --output text
    aws ssm list-documents --filters Key=Owner,Values=Self \
-     --query "DocumentIdentifiers[?starts_with(Name, 'agent-host-Remote')].Name" --output text  # empty
+     --query "DocumentIdentifiers[?starts_with(Name, 'agent-host-Remote')].Name" --output text
    ```
 
    If anything exists, do not apply; importing is a human decision.
@@ -107,8 +110,8 @@ errors and output.
 
 7. **Set the secrets without printing them.** The values are generated locally
    and written to a private temporary file (`umask 077`, `mktemp`) that the AWS
-   CLI reads with `file://` and that is deleted as soon as the CLI returns
-   (`rm -P` where it exists, otherwise `rm -f`). The value never reaches argv,
+   CLI reads with `file://` and that is deleted with `rm -f` as soon as the CLI
+   returns. The value never reaches argv,
    shell history or the terminal; only the new version number is printed.
    `openssl rand -hex 32` gives 64 hex characters, above the 32-character minimum
    the Lambda requires, never `REPLACE_ME` and without whitespace (the login
@@ -131,13 +134,13 @@ errors and output.
        [[ "$value" =~ ^[0-9a-f]{64}$ ]] || { echo 'openssl failed' >&2; exit 1; }
      fi
      tmp=$(mktemp) || exit 1
-     trap 'rm -P -- "$tmp" 2>/dev/null || rm -f -- "$tmp"' EXIT
+     trap 'rm -f -- "$tmp"' EXIT
      trap 'exit 130' INT TERM HUP
      printf '{"Name":"%s","Type":"SecureString","KeyId":"alias/agent-host","Overwrite":true,"Value":"%s"}' \
-       "$name" "$value" >"$tmp"
+       "$name" "$value" >|"$tmp"
      rc=0
      AWS_PAGER="" aws ssm put-parameter --cli-input-json "file://$tmp" --query Version --output text || rc=$?
-     rm -P -- "$tmp" 2>/dev/null || rm -f -- "$tmp"
+     rm -f -- "$tmp"
      exit "$rc"
    )
    put_control_secret /agent-host/control/token
@@ -147,9 +150,11 @@ errors and output.
 
    The body runs in a subshell, so `value` and `tmp` disappear on exit and the
    `trap` deletes the file even if you interrupt it. `printf` is a builtin, so
-   the value does not show in `ps`. `rm -P` overwrites on macOS; on Linux it does
-   not exist and `rm -f` is used. On SSD or APFS the overwrite is not guaranteed:
-   the file lives for milliseconds with mode 0600 inside the user's `TMPDIR`.
+   the value does not show in `ps`. `>|` writes even with `noclobber` set
+   (`mktemp` already created the file). Nothing overwrites the bytes before
+   deletion: `rm -P` has no effect on current macOS and SSD/APFS do not
+   guarantee overwrites; the file lives for milliseconds with mode 0600 inside
+   the user's temporary directory.
 8. **Verify without revealing:**
 
    ```sh
@@ -157,12 +162,13 @@ errors and output.
      AWS_PAGER="" aws ssm get-parameter --with-decryption --name "/agent-host/control/$p" \
        --query "[Parameter.Name, Parameter.Version, length(Parameter.Value), Parameter.Value == 'REPLACE_ME']" \
        --output text
-   done   # /agent-host/control/<p>  2  64  False
+   done
    AWS_PAGER="" aws ssm describe-parameters --parameter-filters Key=Name,Option=BeginsWith,Values=/agent-host/control/ \
-     --query 'Parameters[].[Name,KeyId,Version]' --output table   # KeyId alias/agent-host
+     --query 'Parameters[].[Name,KeyId,Version]' --output table
    ```
 
-   The last column is `True` while the value is still the placeholder (step 7 not
+   Each loop line prints `/agent-host/control/<p>  <version>  64  False`; the
+   table shows `KeyId` `alias/agent-host` for both. The last column is `True` while the value is still the placeholder (step 7 not
    applied). The value itself is never printed.
 
    After the next refresh Terraform stores the decrypted values in the
@@ -257,12 +263,13 @@ Keep the evidence free of the URL, token, cookies and account ID.
 
   Use `--region us-east-1` if the host CLI has no default region.
 - [ ] Revocation drill (optional). Define `put_control_secret` again from step 7
-  first, then:
+  first. The first command breaks new links, the second logs the phone out
+  within 5 minutes and the third sets a fresh token to link again:
 
   ```sh
-  put_control_secret /agent-host/control/token --placeholder   # new links now fail
-  put_control_secret /agent-host/control/session_key           # phone logged out within 5 minutes
-  put_control_secret /agent-host/control/token                 # fresh token, then link again
+  put_control_secret /agent-host/control/token --placeholder
+  put_control_secret /agent-host/control/session_key
+  put_control_secret /agent-host/control/token
   unset -f put_control_secret
   ```
 
