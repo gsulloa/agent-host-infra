@@ -4,7 +4,7 @@ setup() {
  REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/../.." && pwd)
  TEST_TMP=$(mktemp -d)
  export AGENT_HOST_CONFIG="$TEST_TMP/config" AWS_CALLS="$TEST_TMP/calls"
- export INSTANCE_ID=i-fake AWS_PROFILE=GulloaAdmin HEALTH_RETRIES=1 HEALTH_INTERVAL=0 SSM_ONLINE_TIMEOUT=5
+ export INSTANCE_ID=i-fake AWS_PROFILE=example HEALTH_RETRIES=1 HEALTH_INTERVAL=0 SSM_ONLINE_TIMEOUT=5
  mkdir "$TEST_TMP/bin"
  cp "$REPO_ROOT/tests/fixtures/setup/aws" "$TEST_TMP/bin/aws"
  printf '#!/usr/bin/env bash\nexit 0\n' > "$TEST_TMP/bin/sleep"
