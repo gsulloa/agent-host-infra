@@ -19,6 +19,12 @@ resource "aws_s3_object" "host_bundle" {
   server_side_encryption = "aws:kms"
   kms_key_id             = var.kms_key_arn
   tags                   = var.tags
+
+  # The key changes with the hash, so the new object never collides with the
+  # old one. Create it first so a failed replacement keeps the current bundle.
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 resource "aws_ssm_parameter" "bundle_key" {

@@ -33,12 +33,56 @@ son secretos y viven en `terraform.tfvars`.
    Rutas: `/agent-host/common/{gh_token,claude_code_oauth_token,anthropic_api_key,openai_api_key}`,
    `/agent-host/runtime/<runtime>/<secret>` y `/agent-host/remote-start/token`.
 
-4. Revisa y aplica durante el despliegue expresamente autorizado:
+4. Revisa y aplica durante el despliegue expresamente autorizado.
+
+   Pasa `alert_email` sin commitearlo:
+
+   - `export TF_VAR_alert_email='<email>'` antes de `terraform plan`/`make plan`, o
+   - `envs/prod/local.auto.tfvars` con `alert_email = "<email>"` (cubierto por
+     `*.tfvars` en `.gitignore`; comprobar con
+     `git check-ignore -v envs/prod/local.auto.tfvars`).
+   - Nunca en `terraform.tfvars`. Si se omite, el `check`
+     `alert_email_configured` avisa y el plan borra la suscripción SNS y las
+     notificaciones del budget: no aplicar.
 
    ```sh
-   terraform plan
-   terraform apply
+   terraform plan -out=prod.tfplan
+   terraform apply prod.tfplan
    ```
+
+   Aplica pronto y no rotes secretos entre plan y apply. Borra `prod.tfplan`
+   después (`*.tfplan` está ignorado; el archivo contiene valores del state).
+
+   El plan no reemplaza la instancia detenida porque `associate_public_ip_address`
+   está en `ignore_changes`, y los SecureString ignoran `value` y `key_id`.
+
+   **Checklist previa al apply** (todas deben cumplirse; si no, no aplicar):
+
+   1. Cuenta/perfil verificados (`aws sts get-caller-identity`), sin pegar el ID
+      en PR/issues.
+   2. Instancia: anota si está `running` o `stopped`; el plan no debe mostrar
+      cambios en `module.host.aws_instance.host` en ninguno de los dos estados.
+   3. Secretos: ningún SecureString (`common_secret`, `runtime_secret`,
+      `remote_start_token`, token/session_key de `control_app`) aparece con
+      update/replace/destroy; solo se admite su creación como placeholder al
+      habilitar un módulo. Comprobación read-only de la clave:
+
+      ```sh
+      aws ssm describe-parameters \
+        --parameter-filters Key=Name,Option=BeginsWith,Values=/agent-host/ \
+        --query "Parameters[?Type=='SecureString'].[Name,KeyId]" --output table
+      ```
+
+      Cada `KeyId` es `alias/agent-host` o el ARN de la CMK de ese alias, nunca
+      `alias/aws/ssm`.
+   4. Alertas: sin warning de `alert_email_configured`; nada destruye
+      `aws_sns_topic_subscription.email[0]` ni quita `notification` de
+      `aws_budgets_budget.monthly`.
+   5. Resto: solo cambios explicados por PRs mergeadas. El reemplazo de
+      `aws_s3_object.host_bundle` (crea el objeto nuevo antes de borrar el viejo)
+      es el único esperable y necesita aprobación humana explícita; cualquier
+      otro destroy/replace bloquea el apply.
+   6. No compartas la salida del plan sin redactar ID de cuenta, ARNs y emails.
 
    Planner/coder/reviewer no ejecutan Terraform mutante. Un colaborador general
    o el orquestador pueden desplegar si el usuario lo solicita explícitamente,
@@ -68,7 +112,7 @@ son secretos y viven en `terraform.tfvars`.
 
 On-demand, sin NAT, sin EIP, sin VPC endpoints. La IP pública existe solo con la
 instancia encendida. Presupuesto mensual `agent-host-monthly` con avisos al 80 %
-real y 100 % previsto. El estado apagado mantiene EBS y snapshots.
+real y 100 % previsto. El estado apagado mantiene EBS y snapshots. Las alertas por email requieren `alert_email` en cada plan.
 
 ## Verificación
 

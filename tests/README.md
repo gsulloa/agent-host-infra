@@ -41,6 +41,7 @@ make runtime-check                 # contract tests only
   generated/secret files, executable entrypoints, no AWS access keys. Source
   scanning excludes provider caches and still catches real generic-layer code;
   the two daemon-log fixtures must be tracked (stage them before the gate).
+- `tests/static/plan-drift.bats`: secret SecureStrings ignore `value`/`key_id` and keep `prevent_destroy` (with a parser self-test), the instance ignores `associate_public_ip_address` so a stopped host is not replaced, the bundle object is create-before-destroy, and `alert_email` is checked in prod but never committed.
 - `tests/static/remote-start.bats`: the start handler returns `401` before any
   EC2 call and the token/URL configuration stays start-only.
 - `tests/static/heartbeat-stop.bats`: the heartbeat-stop Lambda ignores unrelated
