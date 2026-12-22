@@ -137,6 +137,44 @@ data "aws_iam_policy_document" "host" {
       ]
     }
   }
+
+  # The remote start bearer token is only for the start Lambda, which has its
+  # own role. Deny it to the host even though AmazonSSMManagedInstanceCore
+  # grants ssm:GetParameter on *. The parent path denies above already block
+  # recursive listing from /agent-host; the bare remote-start path covers a
+  # GetParametersByPath on it.
+  statement {
+    sid    = "DenyRemoteStartToken"
+    effect = "Deny"
+    actions = [
+      "ssm:GetParameter",
+      "ssm:GetParameters",
+      "ssm:GetParametersByPath",
+      "ssm:GetParameterHistory",
+    ]
+    resources = [
+      "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/agent-host/remote-start",
+      "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/agent-host/remote-start/*",
+    ]
+  }
+
+  # Effective control: SSM decrypts SecureStrings with PARAMETER_ARN in the
+  # encryption context, so this covers every SSM API that returns the value.
+  statement {
+    sid       = "DenyDecryptRemoteStartToken"
+    effect    = "Deny"
+    actions   = ["kms:Decrypt"]
+    resources = [var.kms_key_arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "kms:EncryptionContext:PARAMETER_ARN"
+      values = [
+        "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/agent-host/remote-start",
+        "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/agent-host/remote-start/*",
+      ]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "host" {
