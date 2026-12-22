@@ -6,6 +6,10 @@ from pathlib import Path
 import subprocess
 import sys
 
+# Real nvm v0.42.0 objects: the annotated tag object and the commit it peels to.
+NVM_TAG_OBJECT = 'd849570131111dc1c5bc7aac5f7c1fb4de8fbe86'
+NVM_TAG_COMMIT = '2c3c81460220c3164d991cfcd68f130dc85e25e2'
+
 name = Path(sys.argv[0]).name
 args = sys.argv[1:]
 home = Path(os.environ['HOME'])
@@ -37,7 +41,16 @@ if name == 'git':
 ''')
         sys.exit(int(os.environ.get('SETUP_CLONE_RC', '0')))
     if 'rev-parse' in args:
-        print(os.environ.get('SETUP_NVM_COMMIT', 'd849570131111dc1c5bc7aac5f7c1fb4de8fbe86'))
+        rev = args[-1]
+        if rev in ('HEAD', 'HEAD^{commit}', 'HEAD^{}'):
+            # A checkout's HEAD always resolves to a commit, never to a tag object.
+            print(os.environ.get('SETUP_NVM_COMMIT', NVM_TAG_COMMIT))
+        elif rev in ('v0.42.0^{}', 'v0.42.0^{commit}'):
+            print(NVM_TAG_COMMIT)
+        elif rev == 'v0.42.0':
+            print(NVM_TAG_OBJECT)
+        else:
+            sys.exit(128)
     elif 'status' in args:
         print(os.environ.get('SETUP_NVM_DIRTY', ''), end='')
     else:
