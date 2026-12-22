@@ -17,3 +17,6 @@ crash.log
 logs/
 __pycache__/
 *.pyc
+
+# Pipeline plans are local working notes; the PR body keeps their summary.
+.claude/plans/

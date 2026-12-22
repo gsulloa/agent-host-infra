@@ -9,6 +9,8 @@ Lambda Function URL that starts the agent host from a phone shortcut.
 - Any other method returns `405`.
 - A missing or wrong `Authorization: Bearer <token>` returns `401` before any
   EC2 call. The token is compared in constant time and never logged.
+- The handler fails closed: a token that is `REPLACE_ME`, empty or shorter than
+  32 characters returns `401` and logs `{"event":"misconfigured"}`.
 - The response is `{status, instance_id, state}` with no secrets or headers.
 
 ## Limits
@@ -30,9 +32,8 @@ placeholder when `enable_remote_start` is true. Set the real value with the
 put_agent_secret /agent-host/remote-start/token --generate
 ```
 
-Rotate by running it again. Existing containers may keep the cached token
-until they are recycled; new containers see the new value, and the old token
-gets `401` as soon as the cache is gone. No redeploy is needed.
+Rotate by running it again. The token is cached at most 5 minutes per
+container, so the rotation takes effect within 5 minutes. No redeploy is needed.
 
 The Function URL is `AuthType=NONE` because the bearer token is the
 authentication. Treat the URL and token as sensitive: the URL alone cannot
