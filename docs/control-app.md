@@ -39,6 +39,9 @@ in `docs/operations.md` as well.
 
 ### Before the apply (read-only)
 
+Run `export AWS_PAGER=""` once in this shell: the AWS CLI pager (`less`) can hide
+errors and output.
+
 1. **P1. Account.** Run `aws sts get-caller-identity` and confirm the expected
    account (do not paste the output anywhere).
 2. **P2. Key policy.** The log group needs the bootstrap CMK policy:
@@ -50,7 +53,8 @@ in `docs/operations.md` as well.
    ```
 
    It must list `.../log-group:/aws/lambda/agent-host-*`. If it does not, stop:
-   bootstrap must be applied first (human).
+   bootstrap must be applied first (human). The `key_arn` variable holds the
+   account ID inside the ARN: check it, but do not paste it anywhere (like P1).
 3. **P3. Concurrency quota.**
 
    ```sh
@@ -87,43 +91,79 @@ in `docs/operations.md` as well.
    `aws_ssm_document.remote_stop`, `aws_cloudwatch_log_metric_filter.auth_failed`
    and `aws_cloudwatch_metric_alarm.auth_failed`. Any update, replace or destroy
    (especially in `module.host`, the bundle, secrets or alerts) blocks the apply.
-6. **P6. Apply.** `terraform -chdir=envs/prod apply prod.tfplan`, then
-   `rm envs/prod/prod.tfplan`. The parameters are created as `REPLACE_ME`; until
+   The saved plan embeds the previous state, which already holds real secrets of
+   other parameters (#18): always delete it, also if you reject the plan here.
+6. **P6. Apply.** Delete the plan whether the apply succeeds, fails or is aborted:
+
+   ```sh
+   terraform -chdir=envs/prod apply prod.tfplan; rm -f envs/prod/prod.tfplan
+   ```
+
+   If you stop after P5 or interrupt the apply, still run
+   `rm -f envs/prod/prod.tfplan`. The parameters are created as `REPLACE_ME`; until
    step 7 nobody can log in.
 
 ### After the apply
 
-7. **Set the secrets without printing them.** The values are generated locally and
-   sent through stdin, so no secret reaches argv, shell history or the terminal;
-   only the new version number is printed. `openssl rand -hex 32` gives 64 hex
-   characters, above the 32-character minimum the Lambda requires, never
-   `REPLACE_ME` and without whitespace (the login compares the token byte for
-   byte). Do not use `set -x`.
+7. **Set the secrets without printing them.** The values are generated locally
+   and written to a private temporary file (`umask 077`, `mktemp`) that the AWS
+   CLI reads with `file://` and that is deleted as soon as the CLI returns
+   (`rm -P` where it exists, otherwise `rm -f`). The value never reaches argv,
+   shell history or the terminal; only the new version number is printed.
+   `openssl rand -hex 32` gives 64 hex characters, above the 32-character minimum
+   the Lambda requires, never `REPLACE_ME` and without whitespace (the login
+   compares the token byte for byte). Do not use `set -x`. Works in zsh (macOS)
+   and bash (Linux). Reading the JSON from standard input fails on macOS
+   (`Invalid JSON received`), so the helper uses a private temporary file.
 
    ```sh
-   put_control_secret() {
-     local value
-     value=$(openssl rand -hex 32)
+   put_control_secret() (
+     umask 077
+     name=$1
+     case $name in
+     /agent-host/control/token | /agent-host/control/session_key) ;;
+     *) echo 'unknown parameter' >&2; exit 2 ;;
+     esac
+     if [ "${2-}" = --placeholder ]; then
+       value=REPLACE_ME
+     else
+       value=$(openssl rand -hex 32) || exit 1
+       [[ "$value" =~ ^[0-9a-f]{64}$ ]] || { echo 'openssl failed' >&2; exit 1; }
+     fi
+     tmp=$(mktemp) || exit 1
+     trap 'rm -P -- "$tmp" 2>/dev/null || rm -f -- "$tmp"' EXIT
+     trap 'exit 130' INT TERM HUP
      printf '{"Name":"%s","Type":"SecureString","KeyId":"alias/agent-host","Overwrite":true,"Value":"%s"}' \
-       "$1" "$value" |
-       aws ssm put-parameter --cli-input-json file:///dev/stdin --query Version --output text
-     unset value
-   }
+       "$name" "$value" >"$tmp"
+     rc=0
+     AWS_PAGER="" aws ssm put-parameter --cli-input-json "file://$tmp" --query Version --output text || rc=$?
+     rm -P -- "$tmp" 2>/dev/null || rm -f -- "$tmp"
+     exit "$rc"
+   )
    put_control_secret /agent-host/control/token
    put_control_secret /agent-host/control/session_key
    unset -f put_control_secret
    ```
 
+   The body runs in a subshell, so `value` and `tmp` disappear on exit and the
+   `trap` deletes the file even if you interrupt it. `printf` is a builtin, so
+   the value does not show in `ps`. `rm -P` overwrites on macOS; on Linux it does
+   not exist and `rm -f` is used. On SSD or APFS the overwrite is not guaranteed:
+   the file lives for milliseconds with mode 0600 inside the user's `TMPDIR`.
 8. **Verify without revealing:**
 
    ```sh
    for p in token session_key; do
-     aws ssm get-parameter --with-decryption --name "/agent-host/control/$p" \
-       --query 'length(Parameter.Value)' --output text      # 64
-   done
-   aws ssm describe-parameters --parameter-filters Key=Name,Option=BeginsWith,Values=/agent-host/control/ \
-     --query 'Parameters[].[Name,KeyId,Version]' --output table   # KeyId alias/agent-host, Version 2
+     AWS_PAGER="" aws ssm get-parameter --with-decryption --name "/agent-host/control/$p" \
+       --query "[Parameter.Name, Parameter.Version, length(Parameter.Value), Parameter.Value == 'REPLACE_ME']" \
+       --output text
+   done   # /agent-host/control/<p>  2  64  False
+   AWS_PAGER="" aws ssm describe-parameters --parameter-filters Key=Name,Option=BeginsWith,Values=/agent-host/control/ \
+     --query 'Parameters[].[Name,KeyId,Version]' --output table   # KeyId alias/agent-host
    ```
+
+   The last column is `True` while the value is still the placeholder (step 7 not
+   applied). The value itself is never printed.
 
    After the next refresh Terraform stores the decrypted values in the
    CMK-encrypted state (tracked in #18); `ignore_changes` keeps Terraform from
@@ -145,7 +185,7 @@ in `docs/operations.md` as well.
 - Token on macOS with an iPhone and Universal Clipboard:
 
   ```sh
-  aws ssm get-parameter --with-decryption --name /agent-host/control/token \
+  AWS_PAGER="" aws ssm get-parameter --with-decryption --name /agent-host/control/token \
     --query Parameter.Value --output text | tr -d '\n' | pbcopy
   ```
 
@@ -216,9 +256,17 @@ Keep the evidence free of the URL, token, cookies and account ID.
   ```
 
   Use `--region us-east-1` if the host CLI has no default region.
-- [ ] Revocation drill (optional): put `REPLACE_ME` in the token with the same
-  stdin method, so new links fail; rotate `session_key`, so the phone is logged
-  out within 5 minutes; then set fresh values and link again.
+- [ ] Revocation drill (optional). Define `put_control_secret` again from step 7
+  first, then:
+
+  ```sh
+  put_control_secret /agent-host/control/token --placeholder   # new links now fail
+  put_control_secret /agent-host/control/session_key           # phone logged out within 5 minutes
+  put_control_secret /agent-host/control/token                 # fresh token, then link again
+  unset -f put_control_secret
+  ```
+
+  Check with step 8: `True` after the placeholder and `False` at the end.
 
 ## Use
 
@@ -238,8 +286,8 @@ while pinned.
 - Rotate `session_key`: every session ends within 5 minutes (secrets are cached
   for 300 s).
 - Rotate the token: only affects new links.
-- Lost phone: rotate both. To revoke without an apply, put `REPLACE_ME` in the
-  token and rotate `session_key`.
+- Lost phone: rotate both. To revoke without an apply, run the revocation drill
+  commands (`--placeholder` on the token, rotate `session_key`).
 - Kill switch: `control_app_paused = true` sets reserved concurrency to 0 and the
   URL answers `429` (in-place change).
 
@@ -269,7 +317,8 @@ alerts SNS topic is not encrypted with the CMK and does not allow
 
 About $0.10 to $0.45 per month with normal use (Lambda, logs for 14 days, one
 alarm). Abuse is bounded by concurrency 2 and visible in the alarm and budget.
-Polling and SSM commands do not count as activity for the watcher. The CMK already exists, so there is no extra key cost. With
+Polling and SSM commands do not count as activity for the watcher.
+The CMK already exists, so there is no extra key cost. With
 `enable_control_app = false` nothing is created.
 
 ## Residual risks
