@@ -1,30 +1,20 @@
-# Secrets start as a placeholder that the handler refuses; real values are set
-# out of band with `aws ssm put-parameter --overwrite --key-id alias/agent-host`.
-# SSM then reports the alias as KeyId while the config uses the CMK ARN, so both
-# value and key_id are ignored: Terraform never rewrites a secret after creation.
-resource "aws_ssm_parameter" "token" {
-  name   = local.token_param_name
-  type   = "SecureString"
-  value  = "REPLACE_ME"
-  key_id = var.kms_key_arn
-  tags   = var.tags
+# The pairing token and the cookie key are created and rotated out of band with
+# put_control_secret (docs/control-app.md). Terraform must not manage them: a
+# refresh would store the decrypted values in the state. Forget the former
+# resources without deleting the parameters.
+removed {
+  from = aws_ssm_parameter.token
 
   lifecycle {
-    ignore_changes  = [value, key_id]
-    prevent_destroy = true
+    destroy = false
   }
 }
 
-resource "aws_ssm_parameter" "session_key" {
-  name   = local.session_key_param_name
-  type   = "SecureString"
-  value  = "REPLACE_ME"
-  key_id = var.kms_key_arn
-  tags   = var.tags
+removed {
+  from = aws_ssm_parameter.session_key
 
   lifecycle {
-    ignore_changes  = [value, key_id]
-    prevent_destroy = true
+    destroy = false
   }
 }
 

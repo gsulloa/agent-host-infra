@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
-# Remote start: auth happens before AWS, token is a SecureString and the
+# Remote start: auth happens before AWS, token lives in an out-of-band SecureString and the
 # Function URL is public only with the bearer check.
+
+bats_require_minimum_version 1.5.0
 
 setup() {
 	REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/../.." && pwd)
@@ -22,10 +24,11 @@ setup() {
 	! grep -q 'ec2:TerminateInstances' modules/remote_start/main.tf
 }
 
-@test "remote start token is a SecureString parameter" {
-	grep -q 'type *= *"SecureString"' modules/host/ssm.tf
-	grep -q '/agent-host/remote-start/token' modules/host/ssm.tf
-	grep -q 'REPLACE_ME' modules/host/ssm.tf
+@test "remote start token has a fixed name and stays out of Terraform" {
+	grep -qE 'remote_start_token_param_name *= *"/agent-host/remote-start/token"' modules/host/ssm.tf
+	grep -qE 'from *= *aws_ssm_parameter.remote_start_token' modules/host/ssm.tf
+	run ! grep -qE '^resource "aws_ssm_parameter" "remote_start_token"' modules/host/ssm.tf
+	grep -qF 'put_agent_secret /agent-host/remote-start/token --generate' docs/remote-start.md
 }
 
 @test "function URL is NONE only because the handler enforces the bearer" {

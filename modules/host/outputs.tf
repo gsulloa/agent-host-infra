@@ -40,7 +40,12 @@ output "alerts_topic_arn" {
 
 output "remote_start_token_param" {
   description = "SSM parameter that holds the remote-start token, or null when disabled."
-  value       = one(aws_ssm_parameter.remote_start_token[*].name)
+  value       = var.enable_remote_start ? local.remote_start_token_param_name : null
+}
+
+output "secret_parameter_names" {
+  description = "SecureString parameters created out of band with the documented helpers. Names only; Terraform never manages or reads their values."
+  value       = local.secret_parameter_names
 }
 
 output "estimated_hourly_usd" {

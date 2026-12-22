@@ -16,10 +16,10 @@ output "function_name" {
 
 output "token_param_name" {
   description = "SSM parameter that holds the pairing token."
-  value       = aws_ssm_parameter.token.name
+  value       = local.token_param_name
 }
 
 output "session_key_param_name" {
   description = "SSM parameter that holds the cookie signing key."
-  value       = aws_ssm_parameter.session_key.name
+  value       = local.session_key_param_name
 }

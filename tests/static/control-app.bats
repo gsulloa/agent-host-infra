@@ -2,6 +2,8 @@
 # Control app: API behaviour (stubbed SDK), static invariants and Terraform
 # guard rails. Hermetic: no AWS, no network.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
 	REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/../.." && pwd)
 	cd "$REPO_ROOT"
@@ -142,12 +144,11 @@ PY
 	[ "$(grep -cE 'prevent_destroy *= *true' "$f")" -ge 2 ]
 }
 
-@test "control secrets are placeholder SecureStrings and documents are private" {
+@test "control secrets stay out of Terraform and documents are private" {
 	f=modules/control_app/ssm.tf
-	[ "$(grep -c 'SecureString' "$f")" -eq 2 ]
-	grep -q 'REPLACE_ME' "$f"
-	grep -q 'ignore_changes' "$f"
-	grep -qE 'prevent_destroy *= *true' "$f"
+	run ! grep -qE '^resource "aws_ssm_parameter"' "$f"
+	grep -qE 'from *= *aws_ssm_parameter.token$' "$f"
+	grep -qE 'from *= *aws_ssm_parameter.session_key$' "$f"
 	grep -q 'allowedPattern' "$f"
 	run grep -n 'permissions' "$f"
 	[ "$status" -eq 1 ]

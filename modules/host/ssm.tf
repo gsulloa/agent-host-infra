@@ -28,6 +28,16 @@ locals {
 
   common_secrets  = toset(["gh_token", "claude_code_oauth_token", "anthropic_api_key", "openai_api_key"])
   runtime_secrets = toset(local.runtime_required_secrets)
+
+  remote_start_token_param_name = "/agent-host/remote-start/token"
+
+  # Secret SecureStrings live outside Terraform (see removed blocks below).
+  # Names only: a human creates them with the documented helpers.
+  secret_parameter_names = concat(
+    [for s in sort(local.common_secrets) : "/agent-host/common/${s}"],
+    [for s in sort(local.runtime_secrets) : "/agent-host/runtime/${var.runtime}/${s}"],
+    var.enable_remote_start ? [local.remote_start_token_param_name] : [],
+  )
 }
 
 check "runtime_manifest_matches_variable" {
@@ -46,51 +56,31 @@ resource "aws_ssm_parameter" "config" {
   tags  = var.tags
 }
 
-# Secret values are set out of band with `put-parameter --overwrite --key-id
-# alias/agent-host`. SSM then reports the alias as KeyId while the config uses
-# the CMK ARN; any update would make the provider re-put the value read during
-# refresh. Ignore both so Terraform never rewrites a secret after creation.
-resource "aws_ssm_parameter" "common_secret" {
-  for_each = local.common_secrets
-
-  name   = "/agent-host/common/${each.key}"
-  type   = "SecureString"
-  value  = "REPLACE_ME"
-  key_id = var.kms_key_arn
-  tags   = var.tags
+# Secret SecureStrings are created and rotated out of band with the
+# put_agent_secret helper (docs/operations.md#secrets). Terraform must not
+# manage them: every refresh would store the decrypted value in the state,
+# even with ignore_changes. These blocks forget the former resources in
+# existing states without deleting the parameters or touching their values.
+removed {
+  from = aws_ssm_parameter.common_secret
 
   lifecycle {
-    ignore_changes  = [value, key_id]
-    prevent_destroy = true
+    destroy = false
   }
 }
 
-resource "aws_ssm_parameter" "runtime_secret" {
-  for_each = local.runtime_secrets
-
-  name   = "/agent-host/runtime/${var.runtime}/${each.key}"
-  type   = "SecureString"
-  value  = "REPLACE_ME"
-  key_id = var.kms_key_arn
-  tags   = var.tags
+removed {
+  from = aws_ssm_parameter.runtime_secret
 
   lifecycle {
-    ignore_changes  = [value, key_id]
-    prevent_destroy = true
+    destroy = false
   }
 }
 
-resource "aws_ssm_parameter" "remote_start_token" {
-  count = var.enable_remote_start ? 1 : 0
-
-  name   = "/agent-host/remote-start/token"
-  type   = "SecureString"
-  value  = "REPLACE_ME"
-  key_id = var.kms_key_arn
-  tags   = var.tags
+removed {
+  from = aws_ssm_parameter.remote_start_token
 
   lifecycle {
-    ignore_changes  = [value, key_id]
-    prevent_destroy = true
+    destroy = false
   }
 }
