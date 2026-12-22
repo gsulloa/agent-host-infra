@@ -642,10 +642,14 @@ one is attached and blank.
    If anything differs, stop and do not format.
 8. Format the new volume with a temporary label and mount it aside. The label
    does not match `agent-host-data`, so provisioning never sees two data
-   volumes:
+   volumes. An ext4 label holds at most 16 characters: `mkfs.ext4` and
+   `e2label` truncate longer ones with only a warning (`agent-host-data-new`
+   would become `agent-host-data-`). The temporary labels are therefore
+   `agent-host-new` for the new volume and `agent-host-old` for the old one
+   (step 12); the `/mnt/...` directories are paths, not labels:
 
    ```sh
-   mkfs.ext4 -L agent-host-data-new "$NEW_DEV"
+   mkfs.ext4 -L agent-host-new "$NEW_DEV"
    install -d /mnt/agent-host-data-new
    mount "$NEW_DEV" /mnt/agent-host-data-new
    df -B1 --output=used /home/agent; df -B1 --output=avail /mnt/agent-host-data-new
@@ -693,7 +697,7 @@ one is attached and blank.
     umount /mnt/agent-host-data-new
     umount /home/agent
     OLD_UUID=$(blkid -p -o value -s UUID "$OLD_DEV")
-    e2label "$OLD_DEV" agent-host-data-old
+    e2label "$OLD_DEV" agent-host-old
     e2label "$NEW_DEV" agent-host-data
     cp -p /etc/fstab /etc/fstab.pre-53
     sed -i "\|^UUID=${OLD_UUID}[[:space:]]\{1,\}/home/agent[[:space:]]|d" /etc/fstab
@@ -748,7 +752,7 @@ one is attached and blank.
   systemctl daemon-reload
   systemctl stop agent-host-runtime.service
   umount /home/agent
-  e2label "$NEW_DEV" agent-host-data-new
+  e2label "$NEW_DEV" agent-host-new
   e2label "$OLD_DEV" agent-host-data
   cp -p /etc/fstab.pre-53 /etc/fstab
   rm -f /run/systemd/system/agent-host-runtime.service.d/53-migration.conf
