@@ -223,7 +223,7 @@ runbook_ok() {
 	s=$(runbook "$1")
 	[ -n "$s" ]
 	flat=$(tr -s '[:space:]' ' ' <<<"$s")
-	for t in 'create-snapshot' 'make hold ARGS=3h' 'rsync -aHAX' '--checksum' 'e2label' 'e2label "$OLD_DEV" agent-host-data-old' 'make provision' '### Rollback' '### Retire the old volume' 'aws ec2 delete-volume' 'sudo -i'; do
+	for t in 'create-snapshot' 'make hold ARGS=3h' 'rsync -aHAX' '--checksum' 'e2label' 'e2label "$OLD_DEV" agent-host-old' 'make provision' '### Rollback' '### Retire the old volume' 'aws ec2 delete-volume' 'sudo -i'; do
 		grep -qF -- "$t" <<<"$s" || return 1
 	done
 	# Step 6 restarts from a cold boot; the new volume is encrypted with the CMK alias.
@@ -240,7 +240,7 @@ runbook_ok() {
 	# Rollback B: copy back to the old volume before relabeling.
 	b=$(between '- **B.' '- **C.' <<<"$s")
 	[ -n "$b" ]
-	[ "$(line_of '/home/agent/ /mnt/agent-host-data-old/' <<<"$b")" -lt "$(line_of 'e2label "$NEW_DEV" agent-host-data-new' <<<"$b")" ] || return 1
+	[ "$(line_of '/home/agent/ /mnt/agent-host-data-old/' <<<"$b")" -lt "$(line_of 'e2label "$NEW_DEV" agent-host-new' <<<"$b")" ] || return 1
 	# Rollback D: project tags so DLM and the budget see the restored volume.
 	d=$(between '- **D.' '- Terraform:' <<<"$s")
 	for t in 'Key=Project,Value=agent-host}' 'Key=Snapshot,Value=daily}'; do
@@ -256,7 +256,7 @@ invert_rollback_b() {
 	awk '
 		index($0, "/home/agent/ /mnt/agent-host-data-old/") && !done { held = $0; done = 1; next }
 		{ print }
-		index($0, "e2label \"$NEW_DEV\" agent-host-data-new") { print held }
+		index($0, "e2label \"$NEW_DEV\" agent-host-new") { print held }
 	' "$1" >"$BATS_TEST_TMPDIR/operations.md"
 }
 
@@ -283,10 +283,61 @@ invert_rollback_b() {
 	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
 	invert_rollback_b $f
 	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
-	mutate $f 'e2label "$OLD_DEV" agent-host-data-old' 'true'
+	mutate $f 'e2label "$OLD_DEV" agent-host-old' 'true'
 	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
 	mutate $f 'make hold ARGS=3h' 'make hold'
 	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
 	mutate $f 'systemctl stop agent-host-runtime.service' 'systemctl mask --runtime --now agent-host-runtime.service'
 	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
+}
+
+# Prints "<device-variable> <label>" for every ext4 label the shrink runbook in
+# $1 sets with `mkfs.ext4 -L <label> "$DEV"` or `e2label "$DEV" <label>`.
+runbook_labels() {
+	runbook "$1" | sed -nE \
+		-e 's/.*mkfs\.ext4 -L ([^[:space:]`"]+) "\$([A-Z_]+)".*/\2 \1/p' \
+		-e 's/.*e2label "\$([A-Z_]+)" ([^[:space:]`"]+).*/\1 \2/p'
+}
+
+# Succeeds when every runbook label fits in 16 bytes (ext4 truncates longer
+# ones) and no temporary label is given to both volumes.
+labels_ok() {
+	local pairs dev l
+	pairs=$(runbook_labels "$1")
+	# Step 8 (mkfs), step 12 (two e2label) and Rollback B (two e2label).
+	[ "$(grep -c . <<<"$pairs")" -ge 5 ] || return 1
+	while read -r dev l; do
+		[ -n "$dev" ] && [ -n "$l" ] || return 1
+		[ "$(($(printf %s "$l" | wc -c)))" -le 16 ] || return 1
+	done <<<"$pairs"
+	[ -z "$(awk '$2 != "agent-host-data" { seen[$2] = seen[$2] " " $1 }
+		END { for (l in seen) { n = split(seen[l], d, " "); for (i = 2; i <= n; i++) if (d[i] != d[1]) print l } }' <<<"$pairs")" ]
+}
+
+@test "runbook ext4 labels fit in 16 bytes and temporary labels are distinct" {
+	run labels_ok docs/operations.md
+	[ "$status" -eq 0 ]
+	run runbook_labels docs/operations.md
+	[[ "$output" == *'NEW_DEV agent-host-new'* ]]
+	[[ "$output" == *'OLD_DEV agent-host-old'* ]]
+}
+
+@test "the label check fails on long or shared temporary labels" {
+	local f=docs/operations.md
+	# Exactly 16 bytes is accepted.
+	mutate $f 'e2label "$OLD_DEV" agent-host-old' 'e2label "$OLD_DEV" agent-host-older'
+	run labels_ok "$BATS_TEST_TMPDIR/operations.md"
+	[ "$status" -eq 0 ]
+	# 17 bytes or the original 19-byte labels are rejected.
+	mutate $f 'e2label "$OLD_DEV" agent-host-old' 'e2label "$OLD_DEV" agent-host-oldest'
+	run ! labels_ok "$BATS_TEST_TMPDIR/operations.md"
+	mutate $f 'mkfs.ext4 -L agent-host-new' 'mkfs.ext4 -L agent-host-data-new'
+	run ! labels_ok "$BATS_TEST_TMPDIR/operations.md"
+	mutate $f 'e2label "$NEW_DEV" agent-host-new' 'e2label "$NEW_DEV" agent-host-data-new'
+	run ! labels_ok "$BATS_TEST_TMPDIR/operations.md"
+	# The same temporary label on both volumes is rejected.
+	mutate $f 'e2label "$OLD_DEV" agent-host-old' 'e2label "$OLD_DEV" agent-host-new'
+	run ! labels_ok "$BATS_TEST_TMPDIR/operations.md"
+	mutate $f 'mkfs.ext4 -L agent-host-new' 'mkfs.ext4 -L agent-host-old'
+	run ! labels_ok "$BATS_TEST_TMPDIR/operations.md"
 }
