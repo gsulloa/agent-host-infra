@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
 # Validate every runtime adapter against the contract in docs/runtimes.md.
 
+bats_require_minimum_version 1.5.0
+
 load helpers
 
 setup() {
@@ -140,4 +142,13 @@ teardown() {
  done
  grep -qx 'NoNewPrivileges=true' "$RUNTIMES/paseo/runtime.service"
  grep -qx 'ProtectSystem=full' "$RUNTIMES/paseo/runtime.service"
+}
+
+@test "optional handoff adapter is executable and rejects empty input" {
+	for dir in "$RUNTIMES"/*; do
+		[[ -d "$dir" && -e "$dir/handoff.sh" ]] || continue
+		[ -x "$dir/handoff.sh" ]
+		[[ "$(head -n1 "$dir/handoff.sh")" == '#!/usr/bin/env bash' ]]
+		run ! "$dir/handoff.sh" </dev/null
+	done
 }

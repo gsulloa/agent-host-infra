@@ -24,6 +24,23 @@ Every directory under `host/runtimes/` (including `_template`) must contain:
 | `pre-stop.sh` | Idempotent, <60 s. |
 | `connect.sh` | `--info` prints no credentials; no interactive prompt in that mode. |
 
+## Optional files
+
+| File | Contract |
+| --- | --- |
+| `handoff.sh` | Lets `make handoff` start work on a branch the core already prepared. Runs as `agent`; the core never names the runtime. |
+
+`handoff.sh --dir <abs path> --branch <b> --title <t> [--provider <p>]` reads the
+prompt (at most 24576 bytes) from stdin and prints exactly one JSON line,
+`{"workspaceId":"...","agentId":"..."}`. The core guarantees that `<dir>` is a
+clone under `/home/agent/worktrees/<owner>/<repo>` whose branch is checked out
+nowhere, so the adapter must not create or reset branches. Exit codes: `0` ok,
+`2` invalid usage or input, `3` workspace creation failed, `4` the workspace
+exists but the agent could not start (stdout then carries only `workspaceId`).
+It must not print the prompt, read daemon passwords, or emit pairing links, and
+should finish within 200 s. A runtime without the file reports
+`handoff-unsupported` and `make handoff` stops before sending any work.
+
 ## `manifest.env`
 
 ```sh
