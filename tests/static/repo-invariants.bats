@@ -164,3 +164,11 @@ generic_layers_clean() {
 		fi
 	done
 }
+
+@test "nvm pin is a peeled commit compared with HEAD^{commit}" {
+	grep -Eq '^NVM_COMMIT=[a-f0-9]{40}$' host/versions.env
+	# v0.42.0 annotated tag object (issue #39); the pin must be its ^{} commit.
+	run ! grep -q '^NVM_COMMIT=d849570131111dc1c5bc7aac5f7c1fb4de8fbe86$' host/versions.env
+	grep -Fq "rev-parse --verify --quiet 'HEAD^{commit}'" host/core/lib/setup.sh
+	grep -Fq 'refs/tags/<version>^{}' host/versions.env
+}

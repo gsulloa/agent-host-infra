@@ -89,11 +89,11 @@ teardown() { rm -rf "$TEST_TMP"; }
 }
 
 @test "pinned nvm is idempotent and project Node never replaces system PATH" {
- run bash -c 'source "$SETUP_LIB"; before=$PATH; setup_nvm "$HOME" v0.42.0 d849570131111dc1c5bc7aac5f7c1fb4de8fbe86 22.16.0 && [[ "$PATH" == "$before" ]]'
+ run bash -c 'source "$SETUP_LIB"; before=$PATH; setup_nvm "$HOME" "$NVM_VERSION" "$NVM_COMMIT" "$PROJECT_NODE_VERSION" && [[ "$PATH" == "$before" ]]'
  [ "$status" -eq 0 ]
  [ -x "$HOME/.nvm/versions/node/v22.16.0/bin/node" ]
  printf '# custom content\n' >> "$HOME/.bashrc"
- run bash -c 'source "$SETUP_LIB"; setup_nvm "$HOME" v0.42.0 d849570131111dc1c5bc7aac5f7c1fb4de8fbe86 22.16.0'
+ run bash -c 'source "$SETUP_LIB"; setup_nvm "$HOME" "$NVM_VERSION" "$NVM_COMMIT" "$PROJECT_NODE_VERSION"'
  [ "$status" -eq 0 ]
  [ "$(grep -c '^# agent-host nvm$' "$HOME/.bashrc")" -eq 1 ]
  grep -q '^# custom content$' "$HOME/.bashrc"
@@ -103,22 +103,40 @@ teardown() { rm -rf "$TEST_TMP"; }
 
 @test "nvm refuses npm prefix mismatched pins dirty trees and external profile symlinks" {
  printf 'prefix=/usr/local\n' > "$HOME/.npmrc"
- run bash -c 'source "$SETUP_LIB"; setup_nvm "$HOME" v0.42.0 d849570131111dc1c5bc7aac5f7c1fb4de8fbe86 22.16.0'
+ run bash -c 'source "$SETUP_LIB"; setup_nvm "$HOME" "$NVM_VERSION" "$NVM_COMMIT" "$PROJECT_NODE_VERSION"'
  [ "$status" -eq 1 ]
  [ ! -d "$HOME/.nvm" ]
  rm "$HOME/.npmrc"
  export SETUP_NVM_COMMIT=0000000000000000000000000000000000000000
- run bash -c 'source "$SETUP_LIB"; setup_nvm "$HOME" v0.42.0 d849570131111dc1c5bc7aac5f7c1fb4de8fbe86 22.16.0'
+ run bash -c 'source "$SETUP_LIB"; setup_nvm "$HOME" "$NVM_VERSION" "$NVM_COMMIT" "$PROJECT_NODE_VERSION"'
  [ "$status" -eq 1 ]
  unset SETUP_NVM_COMMIT
  export SETUP_NVM_DIRTY=M
- run bash -c 'source "$SETUP_LIB"; setup_nvm "$HOME" v0.42.0 d849570131111dc1c5bc7aac5f7c1fb4de8fbe86 22.16.0'
+ run bash -c 'source "$SETUP_LIB"; setup_nvm "$HOME" "$NVM_VERSION" "$NVM_COMMIT" "$PROJECT_NODE_VERSION"'
  [ "$status" -eq 1 ]
  unset SETUP_NVM_DIRTY
  ln -s "$TEST_TMP/external" "$HOME/.profile"
- run bash -c 'source "$SETUP_LIB"; setup_nvm "$HOME" v0.42.0 d849570131111dc1c5bc7aac5f7c1fb4de8fbe86 22.16.0'
+ run bash -c 'source "$SETUP_LIB"; setup_nvm "$HOME" "$NVM_VERSION" "$NVM_COMMIT" "$PROJECT_NODE_VERSION"'
  [ "$status" -eq 1 ]
  [ ! -e "$TEST_TMP/external" ]
+}
+
+@test "nvm pin is the peeled commit: an annotated tag SHA is refused and an existing clone is kept" {
+ # Real v0.42.0 objects (see tests/fixtures/setup/tool). Regression for #39.
+ local tag_object=d849570131111dc1c5bc7aac5f7c1fb4de8fbe86
+ [ "$NVM_COMMIT" != "$tag_object" ]
+ [ "$(git -C "$HOME" rev-parse 'v0.42.0^{}')" = "$NVM_COMMIT" ]
+ run bash -c 'source "$SETUP_LIB"; setup_nvm "$HOME" "$NVM_VERSION" d849570131111dc1c5bc7aac5f7c1fb4de8fbe86 "$PROJECT_NODE_VERSION"'
+ [ "$status" -eq 1 ]
+ [[ "$output" == *'nvm ajeno o de otro pin; conservado.'* ]]
+ [ -f "$HOME/.nvm/nvm.sh" ]
+ [ ! -e "$SETUP_NVM_CALLS" ]
+ # Same ~/.nvm (as on the deployed host) completes with the pin, without recloning.
+ run bash -c 'source "$SETUP_LIB"; setup_nvm "$HOME" "$NVM_VERSION" "$NVM_COMMIT" "$PROJECT_NODE_VERSION"'
+ [ "$status" -eq 0 ]
+ [ -x "$HOME/.nvm/versions/node/v$PROJECT_NODE_VERSION/bin/node" ]
+ [ "$(jq -s '[.[] | select(.tool=="git" and (.args | index("clone")) != null)] | length' "$SETUP_TOOL_CALLS")" -eq 1 ]
+ jq -es --arg nvm "$HOME/.nvm" 'map(select(.tool=="git" and .args[0]=="-C" and .args[1]==$nvm and (.args | index("rev-parse")) != null)) | length > 0 and all(.args[-1] == "HEAD^{commit}")' "$SETUP_TOOL_CALLS"
 }
 
 @test "official login argv and temporary diagnostics retain only persistent OAuth caches" {

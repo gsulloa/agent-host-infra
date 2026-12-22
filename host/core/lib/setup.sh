@@ -218,7 +218,7 @@ setup_nvm() (
 			-- https://github.com/nvm-sh/nvm.git "$home/.nvm" || return 1
 	fi
 	[[ -d "$home/.nvm/.git" && ! -L "$home/.nvm/.git" && -f "$home/.nvm/nvm.sh" ]] || return 1
-	[[ "$(git -C "$home/.nvm" rev-parse HEAD)" == "$commit" ]] || {
+	[[ "$(git -C "$home/.nvm" rev-parse --verify --quiet 'HEAD^{commit}')" == "$commit" ]] || {
 		printf 'nvm ajeno o de otro pin; conservado.\n'; return 1
 	}
 	[[ -z "$(git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$home/.nvm" status --porcelain --untracked-files=no)" ]] || return 1
