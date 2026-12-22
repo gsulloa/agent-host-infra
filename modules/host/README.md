@@ -27,7 +27,7 @@ SSM en cada arranque y la key cambia sin recrear `user_data`.
 ## Cifrado y borrado
 
 - Root y volumen de datos gp3 cifrados con la CMK `alias/agent-host`.
-- El volumen de datos se adjunta en `/dev/sdf` y usa tag `Snapshot=daily`.
+- El volumen de datos (`aws_ebs_volume.data_v2`, 30 GiB por defecto, mínimo 20) se adjunta en `/dev/sdg` y usa tag `Snapshot=daily`. El volumen original de 100 GiB se olvida con `removed { lifecycle { destroy = false } }` y se borra a mano tras la migración (#53, `docs/operations.md`).
 - DLM toma snapshots diarios (03:00) con retención de 7 y los cifra con la
   misma CMK.
 - `prevent_destroy` en instancia y volumen de datos; los parámetros secretos están fuera de Terraform.
@@ -115,4 +115,4 @@ equivale a `REPLACE_ME`: el host lo omite y las Lambdas responden 401.
 
 Sin NAT, EIP ni endpoints. La IP pública es efímera. Los costos relevantes son
 EC2 on-demand, EBS gp3 (root + datos), snapshots, CloudWatch opcional, KMS/S3/SNS
-y el budget. `estimated_hourly_usd` es solo una referencia para el CLI.
+y el budget (20 USD por defecto). `estimated_hourly_usd` es solo una referencia para el CLI.

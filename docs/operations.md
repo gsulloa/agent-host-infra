@@ -231,14 +231,16 @@ right away, see
 
 ## Snapshots and data
 
-- The data volume is `/dev/sdf`, mounted at `/home/agent`, labeled
+- The data volume is `/dev/sdg` (hosts deployed before #53 had it at `/dev/sdf`
+  until the [migration](#shrink-the-data-volume-53-human) is done), mounted at `/home/agent`, labeled
   `agent-host-data`, and kept when the instance stops. On NVMe hosts its kernel
   path differs; discovery uses block identity and ancestry, never disk order.
 - DLM takes a daily snapshot at 03:00 with 7-day retention, encrypted with the
-  same CMK.
+  same CMK. It targets volumes by the `Snapshot=daily` tag. Snapshots of a
+  deleted volume are not rotated anymore: delete them manually.
 - Root is deleted on termination; data is not.
 - To restore: stop the instance, create a volume from the snapshot in the same
-  AZ, attach it in place of the data volume, start, and run `make provision`.
+  AZ, attach it in place of the data volume (`/dev/sdg`), start, and run `make provision`.
   `agent-host-mount-data` finds the labeled filesystem and mounts it.
 
 ### Data attachment and boot
@@ -380,7 +382,7 @@ root and the unit uses `ProtectSystem=full`): this procedure is the supported pa
 On-demand `m7g.large` ≈ `estimated_hourly_usd` while running; no NAT, EIP or
 endpoints. EBS and snapshots bill while stopped. The budget alerts at 80 %
 actual and 100 % forecast when `alert_email` is set. The default monthly
-budget is $10.
+budget is $20 (stopped baseline about 7.50 USD).
 
 Pass `alert_email` on every plan; see [Deploy](#deploy-plan-and-apply).
 
@@ -453,7 +455,13 @@ All items must hold; otherwise do not apply.
 5. Other changes: only those explained by merged PRs. Replacing
    `aws_s3_object.host_bundle` (create-before-destroy, the key changes with the
    bundle hash) is the only expected replacement and needs explicit human
-   approval; any other destroy or replace blocks the apply.
+   approval; any other destroy or replace blocks the apply. The one-time #53
+   migration shows `module.host.aws_ebs_volume.data` and
+   `module.host.aws_volume_attachment.data` as `will no longer be managed by
+   Terraform` (forget, not destroy) and creates `aws_ebs_volume.data_v2` and
+   `aws_volume_attachment.data_v2`; any destroy or replace of a volume or of the
+   instance blocks the apply. See
+   [Shrink the data volume](#shrink-the-data-volume-53-human).
 6. Redaction: never share plan output without redacting account IDs, ARNs and
    emails.
 
@@ -553,6 +561,243 @@ re-encrypted or deleted.
    parameters are never touched: repeat step 2. Managing the secrets with
    Terraform again would need `import` blocks and would put the values back in
    the state, so it is ruled out without an explicit human decision.
+
+## Shrink the data volume (#53, human)
+
+One-time migration of an already deployed host from the original 100 GiB data
+volume to the 30 GiB `aws_ebs_volume.data_v2`. EBS volumes cannot shrink in
+place, so the new volume is created beside the old one, the data is copied, and
+the old volume is retired by hand. Terraform never destroys or detaches the old
+volume: it only forgets it through `removed { lifecycle { destroy = false } }`.
+
+A human runs this with the authorized account and profile (`export
+AWS_PROFILE=<profile>`). Host commands run as root with bash: open the
+SSM session (`make ssh` or `aws ssm start-session`), which starts `sh` as
+`ssm-user`, and run `sudo -i` first (the `${VAR/-/}` expansions below are bash
+only). Stand in `/`. Placeholders: `<old-volume-id>`,
+`<new-volume-id>`, `<instance-id>`, `<profile>`. Never paste real IDs, profiles
+or account IDs in PRs or issues. A fresh deployment has no old volume: the
+`removed` blocks do nothing and `make provision` formats the blank 30 GiB disk
+the normal way.
+
+The merge does not deploy. Until the cutover below, the host keeps mounting the
+old volume (fstab by UUID, exact label `agent-host-data`) even though the new
+one is attached and blank.
+
+### Before the apply
+
+1. Run `make up`, then on the host `df -h /home/agent` and
+   `du -sxh /home/agent`. If usage exceeds about 20 GiB, set `data_volume_gb`
+   (a whole number >= 20 that leaves at least 50 % free after the copy) in
+   `envs/prod/terraform.tfvars` before planning.
+2. On the workstation capture the old ID and keep it outside the repository:
+   `OLD_VOL=$(terraform -chdir=envs/prod output -raw data_volume_id)`.
+3. Take a manual snapshot and wait for it to complete:
+
+   ```sh
+   SNAP=$(aws ec2 create-snapshot --volume-id "$OLD_VOL" \
+     --description 'agent-host data before shrink (#53)' \
+     --tag-specifications 'ResourceType=snapshot,Tags=[{Key=Name,Value=agent-host-data-pre-53},{Key=Project,Value=agent-host}]' \
+     --query SnapshotId --output text)
+   aws ec2 wait snapshot-completed --snapshot-ids "$SNAP"
+   ```
+
+### Apply
+
+4. Review the plan with the [pre-apply checklist](#pre-apply-checklist). It must
+   show exactly: 2 create (`aws_ebs_volume.data_v2`,
+   `aws_volume_attachment.data_v2`), 2 forget (`aws_ebs_volume.data`,
+   `aws_volume_attachment.data`, shown as `will no longer be managed by
+   Terraform`) and in-place updates of the SSM `data_volume_gb` parameter, the
+   budget and the control app `EBS_GB`. Zero destroy or replace;
+   `aws_instance.host` unchanged. Apply the saved plan. The host may be running
+   or stopped; hot attachment is supported.
+5. Capture the new ID: `NEW_VOL=$(terraform -chdir=envs/prod output -raw
+   data_volume_id)` and check that `NEW_VOL` differs from `OLD_VOL`. Rename the
+   old volume so they are not confused (keep its `Snapshot=daily` tag until it
+   is deleted):
+   `aws ec2 create-tags --resources "$OLD_VOL" --tags Key=Name,Value=agent-host-data-retired`.
+
+### Copy on the host
+
+6. Start from a fresh boot: `make down`, wait until the instance is `stopped`
+   (`make status`), then `make up`. A host that has been on for hours would
+   leave less than the 3 h hold before `max_uptime_hours` (12 h) cuts the copy;
+   if you skip the restart, check `uptime` and proceed only with at least 4 h
+   of margin. Then run `make hold ARGS=3h`. A hold does not outlast
+   `max_uptime_hours` and is lost if the host reboots, so start soon after
+   boot.
+7. On the host, with the IDs replaced:
+
+   ```sh
+   cd /
+   OLD_VOL=<old-volume-id>; NEW_VOL=<new-volume-id>
+   OLD_DEV=$(readlink -f "/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${OLD_VOL/-/}")
+   NEW_DEV=$(readlink -f "/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${NEW_VOL/-/}")
+   findmnt -rn -o SOURCE --mountpoint /home/agent   # must print $OLD_DEV
+   lsblk -b -dn -o SIZE "$NEW_DEV"                   # data_volume_gb x 1073741824
+   blkid -p "$NEW_DEV"; echo "rc=$?"                 # rc=2: no signature
+   ```
+
+   If anything differs, stop and do not format.
+8. Format the new volume with a temporary label and mount it aside. The label
+   does not match `agent-host-data`, so provisioning never sees two data
+   volumes:
+
+   ```sh
+   mkfs.ext4 -L agent-host-data-new "$NEW_DEV"
+   install -d /mnt/agent-host-data-new
+   mount "$NEW_DEV" /mnt/agent-host-data-new
+   df -B1 --output=used /home/agent; df -B1 --output=avail /mnt/agent-host-data-new
+   ```
+
+   Used must be below 80 % of available.
+9. Hot copy with the runtime up:
+   `rsync -aHAX --numeric-ids --delete /home/agent/ /mnt/agent-host-data-new/`.
+10. Quiesce. Masking the unit has no effect here because it lives in
+    `/etc/systemd/system`, so block restarts with a temporary drop-in under
+    `/run` (it disappears on reboot). `agent-host-idle-check` restarts the
+    runtime after repeated probe failures; the drop-in makes that restart fail
+    until step 12 or a rollback removes it:
+
+    ```sh
+    install -d /run/systemd/system/agent-host-runtime.service.d
+    printf '[Unit]\nRefuseManualStart=yes\n' > /run/systemd/system/agent-host-runtime.service.d/53-migration.conf
+    systemctl daemon-reload
+    systemctl stop agent-host-runtime.service
+    systemctl show -p RefuseManualStart agent-host-runtime.service   # must print RefuseManualStart=yes
+    ! systemctl start agent-host-runtime.service                      # must be refused
+    ```
+
+    Close sessions of the `agent` user, and check that `pgrep -u agent` and
+    `fuser -vm /home/agent` print nothing. Do not kill processes with `fuser`.
+11. Final copy and verification:
+
+    ```sh
+    rsync -aHAX --numeric-ids --delete /home/agent/ /mnt/agent-host-data-new/
+    rsync -aHAXn --numeric-ids --delete --checksum --itemize-changes /home/agent/ /mnt/agent-host-data-new/   # must print nothing
+    find /home/agent -xdev | wc -l; find /mnt/agent-host-data-new -xdev | wc -l   # equal
+    stat -c '%u:%g %a' /home/agent /mnt/agent-host-data-new                       # equal
+    ```
+
+    On any difference repeat steps 10 and 11 (confirm that
+    `systemctl show -p RefuseManualStart agent-host-runtime.service` still
+    prints `yes` and the runtime is stopped) or go to Rollback A.
+
+### Cutover
+
+12. Swap labels and drop the old fstab line:
+
+    ```sh
+    cd /
+    umount /mnt/agent-host-data-new
+    umount /home/agent
+    OLD_UUID=$(blkid -p -o value -s UUID "$OLD_DEV")
+    e2label "$OLD_DEV" agent-host-data-old
+    e2label "$NEW_DEV" agent-host-data
+    cp -p /etc/fstab /etc/fstab.pre-53
+    sed -i "\|^UUID=${OLD_UUID}[[:space:]]\{1,\}/home/agent[[:space:]]|d" /etc/fstab
+    grep -n '/home/agent' /etc/fstab   # must print nothing
+    rm -f /run/systemd/system/agent-host-runtime.service.d/53-migration.conf
+    rmdir --ignore-fail-on-non-empty /run/systemd/system/agent-host-runtime.service.d
+    systemctl daemon-reload
+    ```
+
+    Removing the drop-in before `make provision` is required: with it in place
+    provisioning cannot start the runtime. `make provision` starts the runtime again once the new volume is mounted.
+    If the relabel is left half done (no `agent-host-data` label), the mount
+    helper sees a data-sized disk with an ext4 signature and aborts; it never
+    formats.
+13. On the workstation run `make provision`. It mounts by label and UUID,
+    writes fstab and `/etc/agent-host/data-volume.env` and restarts the runtime.
+
+### Validate
+
+14. On the host, `findmnt -rn -o SOURCE,UUID,LABEL,SIZE --mountpoint /home/agent`
+    shows `$NEW_DEV`, label `agent-host-data` and about 30G. `DATA_UUID` in
+    `/etc/agent-host/data-volume.env` equals the new UUID, fstab has a single
+    `/home/agent` line with that UUID, a known marker file and `~/.paseo` are
+    present, and `make status` is healthy.
+15. Run `make down` and `make up`, then repeat step 14 (persistence and
+    mount-before-runtime ordering). Open a real agent session.
+16. Wait for at least one completed DLM snapshot of the new volume:
+    `aws ec2 describe-snapshots --owner-ids self --filters Name=volume-id,Values="$NEW_VOL" --query 'Snapshots[?State==`completed`].SnapshotId'`.
+
+### Rollback
+
+- **A. Before the cutover** (failure in steps 7-11): `umount
+  /mnt/agent-host-data-new`, remove the drop-in
+  (`rm -f /run/systemd/system/agent-host-runtime.service.d/53-migration.conf`),
+  run `systemctl daemon-reload` and then `systemctl start
+  agent-host-runtime.service`.
+  The old volume was not touched. Retry from step 8; reformat the new volume
+  only after `findmnt` confirms it is unmounted and is `$NEW_DEV`.
+- **B. After the cutover, old volume still attached.** If anything was written
+  to the new volume after the cutover and must be kept, copy it back first:
+  create the step 10 drop-in again and stop the runtime, mount the old
+  volume aside (`install -d /mnt/agent-host-data-old && mount "$OLD_DEV"
+  /mnt/agent-host-data-old`), run `rsync -aHAX --numeric-ids --delete
+  /home/agent/ /mnt/agent-host-data-old/` and `umount
+  /mnt/agent-host-data-old`. Otherwise those writes are lost. Then swap the
+  labels back:
+
+  ```sh
+  cd /
+  install -d /run/systemd/system/agent-host-runtime.service.d
+  printf '[Unit]\nRefuseManualStart=yes\n' > /run/systemd/system/agent-host-runtime.service.d/53-migration.conf
+  systemctl daemon-reload
+  systemctl stop agent-host-runtime.service
+  umount /home/agent
+  e2label "$NEW_DEV" agent-host-data-new
+  e2label "$OLD_DEV" agent-host-data
+  cp -p /etc/fstab.pre-53 /etc/fstab
+  rm -f /run/systemd/system/agent-host-runtime.service.d/53-migration.conf
+  rmdir --ignore-fail-on-non-empty /run/systemd/system/agent-host-runtime.service.d
+  systemctl daemon-reload
+  ```
+
+  and run `make provision`.
+- **C. Old volume detached but not deleted:** `aws ec2 attach-volume
+  --volume-id "$OLD_VOL" --instance-id <instance-id> --device /dev/sdf`, then B.
+  Recompute `OLD_DEV` on the host as in step 7 (the ID is unchanged but the
+  device name may differ).
+- **D. Old volume deleted:** create a volume from the manual or a DLM snapshot in
+  the host AZ (`aws ec2 create-volume --snapshot-id <snapshot-id>
+  --availability-zone <az> --volume-type gp3 --encrypted --kms-key-id
+  alias/agent-host --tag-specifications
+  'ResourceType=volume,Tags=[{Key=Name,Value=agent-host-data},{Key=Project,Value=agent-host},{Key=ManagedBy,Value=terraform},{Key=Snapshot,Value=daily}]'`),
+  using the project CMK alias (`alias/<name>`, the one `envs/prod` reads,
+  `agent-host` by default). `Snapshot=daily` is what DLM targets and `Project`
+  is what the budget filter uses; add any extra `tags` from your tfvars too.
+  Attach it at `/dev/sdf`, then set `OLD_VOL` to the restored volume ID and
+  recompute `OLD_DEV` as in step 7 (both differ from the original), then B.
+- Terraform: rollback does not touch the state. `data_v2` stays managed
+  (attached, unmounted, about 2.40 USD/month). Abandoning the shrink for good
+  (re-adopting the old volume with `import`) needs a new issue and human review;
+  never destroy anything from Terraform for this.
+
+### Retire the old volume
+
+Preconditions, all of them: steps 14-16 passed; at least one stop/start cycle;
+at least one completed DLM snapshot of the new volume; the agreed validation
+window (suggested 7 days) has elapsed.
+
+```sh
+aws ec2 detach-volume --volume-id "$OLD_VOL"          # host stopped, or old volume unmounted
+aws ec2 wait volume-available --volume-ids "$OLD_VOL"
+FINAL=$(aws ec2 create-snapshot --volume-id "$OLD_VOL" --description 'agent-host data final (#53)' --query SnapshotId --output text)
+aws ec2 wait snapshot-completed --snapshot-ids "$FINAL"
+aws ec2 delete-volume --volume-id "$OLD_VOL"
+```
+
+DLM stops rotating snapshots of the deleted volume: delete the old volume's DLM
+snapshots by hand (`aws ec2 delete-snapshot`) and, after 14 days, the pre-53 and
+final snapshots. On the host you can delete `/etc/fstab.pre-53` and
+`/mnt/agent-host-data-new`.
+
+Cost of the migration: the old 100 GiB volume costs about 0.011 USD/hour while
+it coexists (about 1.90 USD for a 7-day window); the hold adds about 0.09 USD per
+hour. The migration month can cross the 80 % budget alert; that is expected.
 
 ## Deployment authorization and destructive actions
 

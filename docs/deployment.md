@@ -33,7 +33,7 @@ environment looks up the KMS alias `alias/<name>` and the bucket
 | `bootstrap/terraform.tfvars` | `state_noncurrent_version_days` | Default 30 (whole number, 7–90): days a replaced Terraform state version is kept before S3 deletes it ([bootstrap/README.md](../bootstrap/README.md#recursos-y-costo)). |
 | `envs/prod/terraform.tfvars` | `region`, `name`, `arch`, `instance_type` | Committed, non-secret defaults. |
 | `envs/prod/terraform.tfvars` | `instance_hourly_usd` | Reference price for cost output; update it when you change region or instance type. |
-| `envs/prod/terraform.tfvars` | `root_volume_gb`, `data_volume_gb` | Storage is the main cost while stopped. |
+| `envs/prod/terraform.tfvars` | `root_volume_gb`, `data_volume_gb` | Storage is the main cost while stopped. `data_volume_gb` is a whole number ≥ 20 (default 30). EBS never shrinks in place: on a deployed host follow [Shrink the data volume](operations.md#shrink-the-data-volume-53-human). |
 | `envs/prod/terraform.tfvars` | `idle_minutes`, `max_uptime_hours`, `monthly_budget_usd` | Shutdown and budget behavior. |
 | `envs/prod/terraform.tfvars` | `enable_remote_start`, `enable_control_app` | Phone start shortcut and phone web app. |
 | `envs/prod/terraform.tfvars` | `agent_clis`, `agent_host_runtime` | Installed agent CLIs and the runtime adapter under `host/runtimes/`. |
@@ -143,7 +143,7 @@ across stop/start, automatic idle stop, mount ordering and alert delivery.
 
 ## Stopping costs and teardown
 
-A stopped host still pays for EBS, snapshots, the KMS key and alarms (about 13
+A stopped host still pays for EBS, snapshots, the KMS key and alarms (about 7.50
 USD/month with defaults; see the [README](../README.md#estimated-cost)). The
 instance, data volume, KMS key and buckets are protected by
 `prevent_destroy` and the instance by termination protection. Removing them is a

@@ -196,7 +196,7 @@ control: [docs/control-app.md](docs/control-app.md) and
 ## Estimated cost
 
 Assumptions: `us-east-1`, on-demand Linux list prices at the time of writing,
-default variables (`m7g.large`, 30 GiB root and 100 GiB data `gp3`), control app
+default variables (`m7g.large`, 30 GiB root and 30 GiB data `gp3`), control app
 and remote start enabled, host CloudWatch Logs disabled. Verify with the AWS
 Pricing Calculator for your region and date; figures exclude taxes, internet
 egress beyond the free allowance and any LLM subscriptions or API usage.
@@ -205,12 +205,12 @@ Fixed monthly cost, also while stopped:
 
 | Item | Basis | USD/month |
 | --- | --- | --- |
-| EBS `gp3` root + data | 130 GiB × 0.08 (`ebs_gb_month_usd`) | 10.40 |
+| EBS `gp3` root + data | 60 GiB × 0.08 (`ebs_gb_month_usd`) | 4.80 |
 | Data volume snapshots | 7 daily incremental snapshots, about 10 GiB of used data on the volume plus small daily changes × 0.05 | ~0.50 |
 | KMS customer managed key | 1 key | 1.00 |
 | CloudWatch alarms | 2 metric alarms, 1 composite alarm, 1 control app alarm | ~0.80 |
 | Lambda, SNS, S3, EventBridge, SSM standard parameters, Lambda logs | light personal use | ~0.10–0.50 |
-| **Baseline** | | **~13** |
+| **Baseline** | | **~7.50** |
 
 While running: `estimated_hourly_usd` (0.082 for `m7g.large`) + 0.005 for the
 public IPv4 address + about 0.001 for the three custom heartbeat metrics
@@ -218,11 +218,11 @@ public IPv4 address + about 0.001 for the three custom heartbeat metrics
 
 | Usage pattern | Running hours/month | Running cost | Total ≈ USD/month |
 | --- | --- | --- | --- |
-| Stopped all month | 0 | 0 | 13 |
-| Light: 2 h on 10 days | 20 | 1.76 | 15 |
-| Typical: 4 h on 22 workdays | 88 | 7.74 | 21 |
-| Heavy: 8 h on 22 workdays | 176 | 15.49 | 29 |
-| Always on (pinned 24/7, what idle shutdown avoids) | 730 | 64.24 | 77 |
+| Stopped all month | 0 | 0 | 7.50 |
+| Light: 2 h on 10 days | 20 | 1.76 | 9 |
+| Typical: 4 h on 22 workdays | 88 | 7.74 | 15 |
+| Heavy: 8 h on 22 workdays | 176 | 15.49 | 23 |
+| Always on (pinned 24/7, what idle shutdown avoids) | 730 | 64.24 | 72 |
 
 Bounded mistakes: a host started and never used stops after about 30 minutes
 (≈ 0.04 USD); an agent that never goes idle is stopped by max uptime after
@@ -233,9 +233,12 @@ Notes:
 - `estimated_hourly_usd` comes from the `instance_hourly_usd` variable and is
   not derived from the region or instance type: update it when you change
   either. `make status` and the control app use it for their estimates.
-- Storage dominates the idle month. With the default sizes the stopped baseline
-  is above the default `monthly_budget_usd = 10`, so set the budget to your
-  expected usage or shrink `data_volume_gb`.
+- Storage dominates the idle month. With the default sizes (30 GiB root,
+  30 GiB data) the stopped baseline is about 7.50 USD, below the default
+  `monthly_budget_usd = 20`; the typical pattern stays under the 80 % alert.
+  EBS cannot shrink in place: see
+  [Shrink the data volume](docs/operations.md#shrink-the-data-volume-53-human).
+- The root volume stays at 30 GiB: shrinking it requires a new instance.
 - The budget filters on the `Project` tag, which must be activated as a cost
   allocation tag in Billing; untagged line items are not counted. Treat it as
   an alert, not a hard cap.
