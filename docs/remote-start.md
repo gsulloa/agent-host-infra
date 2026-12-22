@@ -54,6 +54,9 @@ idle; this only covers start.
   `{"event":"misconfigured"}` (no values). `--generate` produces 64 hex characters.
 - Tokens are compared as SHA-256 digests in constant time.
 - The role can only start/describe the one instance and read/decrypt the token.
+- The host role explicitly denies `ssm:GetParameter*` on `/agent-host/remote-start*`
+  and `kms:Decrypt` when the SSM encryption context `PARAMETER_ARN` points at it,
+  so agents on the host cannot read the token through the instance profile.
 - `reserved_concurrent_executions = 1`.
 - There is no stop or terminate permission; use the CLI or the idle watcher.
 
