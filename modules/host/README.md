@@ -55,16 +55,25 @@ El rol de instancia permite solo:
 
 No hay `ec2:*`, `iam:*`, escritura S3, `ssm:PutParameter` ni `s3:DeleteObject`.
 
+## Red de la instancia
+
+`associate_public_ip_address` queda en `ignore_changes`: con la instancia
+detenida el provider lo lee como `false` (AWS libera la IP) y, al ser ForceNew,
+planificaría un reemplazo. Solo importa al lanzar. `aws_s3_object.host_bundle`
+usa `create_before_destroy`; su clave cambia con el hash del bundle.
+
 ## Secretos
 
-Se crean parámetros SecureString con `REPLACE_ME` e `ignore_changes = [value]`:
+Se crean parámetros SecureString con `REPLACE_ME` e `ignore_changes = [value, key_id]`:
 
 - `/agent-host/common/{gh_token,claude_code_oauth_token,anthropic_api_key,openai_api_key}`
 - `/agent-host/runtime/<runtime>/<secret>` según el manifest
 - `/agent-host/remote-start/token` si `enable_remote_start`
 
-El state solo contiene el placeholder. El humano carga los valores reales con
-`aws ssm put-parameter --overwrite`.
+Terraform no reescribe valores ni clave tras la creación, pero el provider guarda
+en el state el valor descifrado al refrescar: el state remoto contiene los
+secretos reales y debe protegerse como tal. El humano carga los valores reales con
+`aws ssm put-parameter --overwrite --key-id alias/agent-host`.
 
 ## Observabilidad
 

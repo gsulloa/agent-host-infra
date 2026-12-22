@@ -92,6 +92,13 @@ check "tailscale_not_implemented" {
   }
 }
 
+check "alert_email_configured" {
+  assert {
+    condition     = var.alert_email != null
+    error_message = "alert_email is not set: this plan removes the SNS email subscription and the budget notifications. Export TF_VAR_alert_email or set it in the gitignored envs/prod/local.auto.tfvars."
+  }
+}
+
 module "network" {
   source = "../../modules/network"
 

@@ -102,6 +102,10 @@ aws ssm put-parameter --overwrite --name /agent-host/common/gh_token \
   --type SecureString --key-id alias/agent-host --value '<pat>'
 ```
 
+Always pass `--key-id alias/agent-host`. Terraform ignores `value` and `key_id`
+after creation, so it will not detect a parameter re-encrypted with another key;
+the pre-apply checklist verifies it.
+
 Then restart the materializer and the runtime:
 
 ```sh
@@ -228,11 +232,67 @@ endpoints. EBS and snapshots bill while stopped. The budget alerts at 80 %
 actual and 100 % forecast when `alert_email` is set. The default monthly
 budget is $10.
 
+Pass `alert_email` on every plan; see [Deploy](#deploy-plan-and-apply).
+
 The missing-heartbeat safety net (alarm `<name>-heartbeat`) stops the host through
 the `<name>-heartbeat-stop` Lambda (`lambda/stop.py`, `ec2:StopInstances` on the
 host only, 14-day CMK-encrypted logs), not through the EC2 automate action. The
 host installs AWS CLI v2 from the official installer at first boot because
 Ubuntu 24.04 has no `awscli` apt package.
+
+## Deploy (plan and apply)
+
+Deploying requires an explicit user request (see the next section). Pass
+`alert_email` without committing it:
+
+- `export TF_VAR_alert_email='<email>'` before `terraform plan` / `make plan`, or
+- `envs/prod/local.auto.tfvars` with `alert_email = "<email>"` (gitignored through
+  `*.tfvars`; check with `git check-ignore -v envs/prod/local.auto.tfvars`).
+- Never in `terraform.tfvars`. Without it the `alert_email_configured` check
+  warns and the plan removes the SNS email subscription and the budget
+  notifications: do not apply.
+
+```sh
+terraform plan -out=prod.tfplan
+terraform apply prod.tfplan
+```
+
+Apply soon after planning, do not rotate secrets in between, and delete
+`prod.tfplan` afterwards (it contains state values).
+
+The plan does not replace a stopped instance because `associate_public_ip_address`
+is in `ignore_changes` (AWS releases the public IP while stopped, so the provider
+reads `false` on a ForceNew attribute). Secret SecureStrings ignore `value` and
+`key_id` so Terraform never re-puts a secret after creation.
+
+### Pre-apply checklist
+
+All items must hold; otherwise do not apply.
+
+1. Account: verify the profile with `aws sts get-caller-identity`; do not paste
+   the account ID in PRs or issues.
+2. Instance: note whether it is `running` or `stopped`; the plan shows no change
+   to `module.host.aws_instance.host` in either state.
+3. Secrets: no SecureString (`common_secret`, `runtime_secret`,
+   `remote_start_token`, control app token/session key) shows update, replace or
+   destroy. Read-only key check:
+
+   ```sh
+   aws ssm describe-parameters \
+     --parameter-filters Key=Name,Option=BeginsWith,Values=/agent-host/ \
+     --query "Parameters[?Type=='SecureString'].[Name,KeyId]" --output table
+   ```
+
+   Every `KeyId` is `alias/agent-host` or the CMK ARN behind it, never
+   `alias/aws/ssm`.
+4. Alerts: no `alert_email_configured` warning; nothing destroys
+   `aws_sns_topic_subscription.email[0]` or drops a budget `notification`.
+5. Other changes: only those explained by merged PRs. Replacing
+   `aws_s3_object.host_bundle` (create-before-destroy, the key changes with the
+   bundle hash) is the only expected replacement and needs explicit human
+   approval; any other destroy or replace blocks the apply.
+6. Redaction: never share plan output without redacting account IDs, ARNs and
+   emails.
 
 ## Deployment authorization and destructive actions
 

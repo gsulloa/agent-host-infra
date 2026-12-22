@@ -39,6 +39,10 @@ resource "aws_ssm_parameter" "config" {
   tags  = var.tags
 }
 
+# Secret values are set out of band with `put-parameter --overwrite --key-id
+# alias/agent-host`. SSM then reports the alias as KeyId while the config uses
+# the CMK ARN; any update would make the provider re-put the value read during
+# refresh. Ignore both so Terraform never rewrites a secret after creation.
 resource "aws_ssm_parameter" "common_secret" {
   for_each = local.common_secrets
 
@@ -49,7 +53,7 @@ resource "aws_ssm_parameter" "common_secret" {
   tags   = var.tags
 
   lifecycle {
-    ignore_changes  = [value]
+    ignore_changes  = [value, key_id]
     prevent_destroy = true
   }
 }
@@ -64,7 +68,7 @@ resource "aws_ssm_parameter" "runtime_secret" {
   tags   = var.tags
 
   lifecycle {
-    ignore_changes  = [value]
+    ignore_changes  = [value, key_id]
     prevent_destroy = true
   }
 }
@@ -79,7 +83,7 @@ resource "aws_ssm_parameter" "remote_start_token" {
   tags   = var.tags
 
   lifecycle {
-    ignore_changes  = [value]
+    ignore_changes  = [value, key_id]
     prevent_destroy = true
   }
 }

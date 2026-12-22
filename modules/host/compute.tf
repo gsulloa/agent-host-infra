@@ -59,6 +59,11 @@ resource "aws_instance" "host" {
 
   lifecycle {
     prevent_destroy = true
-    ignore_changes  = [ami, user_data, tags["IdleShutdown"]]
+    # associate_public_ip_address is read from the primary ENI association,
+    # which AWS releases while the instance is stopped (the normal state). The
+    # provider then reads false and, since the attribute is ForceNew, plans a
+    # replacement. The value only matters at launch; the subnet stays public
+    # and the security group has no ingress.
+    ignore_changes = [ami, user_data, tags["IdleShutdown"], associate_public_ip_address]
   }
 }

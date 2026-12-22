@@ -151,7 +151,7 @@ variable "enable_cpu_idle_safety" {
 }
 
 variable "alert_email" {
-  description = "Optional email subscribed to the alerts SNS topic and budgets."
+  description = "Email for the alerts SNS topic and budget notifications. Pass it with TF_VAR_alert_email or envs/prod/local.auto.tfvars (gitignored); never commit it."
   type        = string
   default     = null
   nullable    = true
