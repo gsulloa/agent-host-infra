@@ -3,7 +3,7 @@ setup() {
  REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/../.." && pwd)
  TEST_TMP=$(mktemp -d)
  export AGENT_HOST_CONFIG="$TEST_TMP/config" AWS_CALLS="$TEST_TMP/calls"
- export INSTANCE_ID=i-fake AWS_PROFILE=GulloaAdmin HEALTH_RETRIES=1 HEALTH_INTERVAL=0 SSM_ONLINE_TIMEOUT=5
+ export INSTANCE_ID=i-fake AWS_PROFILE=example HEALTH_RETRIES=1 HEALTH_INTERVAL=0 SSM_ONLINE_TIMEOUT=5
  mkdir "$TEST_TMP/bin"
  cp "$REPO_ROOT/tests/fixtures/setup/aws" "$TEST_TMP/bin/aws"
  printf '#!/usr/bin/env bash\nexit 0\n' > "$TEST_TMP/bin/session-manager-plugin"
@@ -30,7 +30,7 @@ teardown() { rm -rf "$TEST_TMP"; }
  request=$(cat "$AWS_CALLS.request")
  jq -es --arg id "$request" 'map(select(index("send-command"))) | map(select(any(.[]; contains("--result " + $id)))) | length == 1' "$AWS_CALLS"
  ! rg 'start-instances' "$AWS_CALLS"
- [ "$AWS_PROFILE" = GulloaAdmin ]
+ [ "$AWS_PROFILE" = example ]
 }
 
 @test "stopped setup starts waits and propagates the interactive session result" {
