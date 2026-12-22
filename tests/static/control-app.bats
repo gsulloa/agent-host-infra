@@ -209,6 +209,16 @@ PY
 	[ "$status" -eq 1 ]
 }
 
+@test "activation docs never print or inline secrets" {
+	f=docs/control-app.md
+	run grep -nE -- '--value "\$\(openssl' "$f"
+	[ "$status" -eq 1 ]
+	grep -q 'length(Parameter.Value)' "$f"
+	grep -q 'file:///dev/stdin' "$f"
+	grep -q 'DenyControlAppSecrets' "$f"
+	grep -q 'Plan: 14 to add, 0 to change, 0 to destroy' "$f"
+}
+
 @test "status screen renders the issue's detail fields with textContent only" {
 	for id in instance-id hourly ebs-monthly idle-seconds idle-limit idle-remaining max-uptime-remaining idle-reason idle-updated; do
 		grep -q "id=\"$id\"" lambda/control/static/index.html

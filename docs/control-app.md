@@ -9,11 +9,12 @@ idle watcher do not depend on it.
 ```text
 Phone (PWA, cookie __Host-ahs)
   -> Lambda Function URL (https, auth type NONE; the handler enforces the session)
-     -> agent-host-control Lambda (python3.12, arm64, concurrency 2)
+     -> agent-host-control Lambda (python3.12, arm64, reserved concurrency 2)
         -> EC2: DescribeInstances, StartInstances, StopInstances, CreateTags (IdleShutdown)
         -> SSM: DescribeInstanceInformation, SendCommand with 3 fixed documents
              -> host: /opt/agent-host/core/bin/agent-host-remote status|hold|stop
         -> SSM SecureStrings: /agent-host/control/token, /agent-host/control/session_key
+  Log group /aws/lambda/<name>-control (14 days, CMK alias/agent-host)
   CloudWatch: log metric filter -> ControlAuthFailures -> alarm (no notification action)
 ```
 
@@ -31,30 +32,109 @@ Phone (PWA, cookie __Host-ahs)
 
 ## Activation (human, authorized deployment)
 
-The module is off by default (`enable_control_app = false`).
+Prod enables the module in `envs/prod/terraform.tfvars` (#20); the module
+variable default stays `false`. The apply and the secrets are done by the user or
+by the orchestrator with explicit authorization. Follow the "Pre-apply checklist"
+in `docs/operations.md` as well.
 
-1. Verify the Lambda concurrency quota: `aws lambda get-account-settings`. The
-   app reserves 2; `agent-host-start` already reserves 1.
-2. Set `enable_control_app = true` in `envs/prod/terraform.tfvars` and review the
-   complete `terraform plan`. Expected: creations of the app resources, an
-   in-place update of `aws_iam_role_policy.host` (the deny statement) and of
-   `/agent-host/config/bundle_key`, and a **replace** of the
-   `aws_s3_object.host_bundle` object because `host/` changed. Any other replace
-   or destroy must be investigated; replacements need explicit human approval.
-3. Apply. Set the secrets outside the repository:
+### Before the apply (read-only)
+
+1. **P1. Account.** Run `aws sts get-caller-identity` and confirm the expected
+   account (do not paste the output anywhere).
+2. **P2. Key policy.** The log group needs the bootstrap CMK policy:
 
    ```sh
-   aws ssm put-parameter --overwrite --type SecureString --key-id alias/agent-host \
-     --name /agent-host/control/token --value "$(openssl rand -hex 32)"
-   aws ssm put-parameter --overwrite --type SecureString --key-id alias/agent-host \
-     --name /agent-host/control/session_key --value "$(openssl rand -hex 32)"
+   key_arn=$(aws kms describe-key --key-id alias/agent-host --query KeyMetadata.Arn --output text)
+   aws kms get-key-policy --key-id "$key_arn" --policy-name default --query Policy --output text |
+     jq '.Statement[] | select(.Sid == "EncryptProjectLogs") | .Condition'
    ```
 
-   Read the token with `aws ssm get-parameter --with-decryption` when you need to
-   link a device. While a secret is `REPLACE_ME`, empty or shorter than 32
-   characters, nobody can authenticate.
-4. Publish `agent-host-remote` to the host: `make provision`.
-5. Get the URL: `terraform -chdir=envs/prod output -raw control_app_url`.
+   It must list `.../log-group:/aws/lambda/agent-host-*`. If it does not, stop:
+   bootstrap must be applied first (human).
+3. **P3. Concurrency quota.**
+
+   ```sh
+   aws lambda get-account-settings --query 'AccountLimit.[ConcurrentExecutions,UnreservedConcurrentExecutions]' --output text
+   ```
+
+   `agent-host-start` and `agent-host-heartbeat-stop` reserve 1 each; the app
+   reserves 2 more. `UnreservedConcurrentExecutions - 2` must stay at or above the
+   account minimum (100 with the standard 1000 limit); otherwise request a quota
+   increase first.
+4. **P4. No name collisions.** Each command must return nothing or NotFound:
+
+   ```sh
+   aws lambda get-function --function-name agent-host-control        # ResourceNotFoundException
+   aws iam get-role --role-name agent-host-control                   # NoSuchEntity
+   aws logs describe-log-groups --log-group-name-prefix /aws/lambda/agent-host-control \
+     --query 'logGroups[].logGroupName' --output text                # empty
+   aws ssm describe-parameters --parameter-filters Key=Name,Option=BeginsWith,Values=/agent-host/control \
+     --query 'Parameters[].Name' --output text                       # empty
+   aws ssm list-documents --filters Key=Owner,Values=Self \
+     --query "DocumentIdentifiers[?starts_with(Name, 'agent-host-Remote')].Name" --output text  # empty
+   ```
+
+   If anything exists, do not apply; importing is a human decision.
+5. **P5. Plan.** Set `TF_VAR_alert_email`, then
+   `terraform -chdir=envs/prod plan -out=prod.tfplan`. Expected exactly
+   `Plan: 14 to add, 0 to change, 0 to destroy.`, all under `module.control_app[0]`:
+   `aws_iam_role.control`, `aws_iam_role_policy.control`,
+   `aws_cloudwatch_log_group.control` (with `kms_key_id` = the CMK ARN),
+   `aws_lambda_function.control`, `aws_lambda_function_url.control`,
+   `aws_lambda_permission.url`, `aws_lambda_permission.url_invoke`,
+   `aws_ssm_parameter.token`, `aws_ssm_parameter.session_key`,
+   `aws_ssm_document.remote_status`, `aws_ssm_document.remote_hold`,
+   `aws_ssm_document.remote_stop`, `aws_cloudwatch_log_metric_filter.auth_failed`
+   and `aws_cloudwatch_metric_alarm.auth_failed`. Any update, replace or destroy
+   (especially in `module.host`, the bundle, secrets or alerts) blocks the apply.
+6. **P6. Apply.** `terraform -chdir=envs/prod apply prod.tfplan`, then
+   `rm envs/prod/prod.tfplan`. The parameters are created as `REPLACE_ME`; until
+   step 7 nobody can log in.
+
+### After the apply
+
+7. **Set the secrets without printing them.** The values are generated locally and
+   sent through stdin, so no secret reaches argv, shell history or the terminal;
+   only the new version number is printed. `openssl rand -hex 32` gives 64 hex
+   characters, above the 32-character minimum the Lambda requires, never
+   `REPLACE_ME` and without whitespace (the login compares the token byte for
+   byte). Do not use `set -x`.
+
+   ```sh
+   put_control_secret() {
+     local value
+     value=$(openssl rand -hex 32)
+     printf '{"Name":"%s","Type":"SecureString","KeyId":"alias/agent-host","Overwrite":true,"Value":"%s"}' \
+       "$1" "$value" |
+       aws ssm put-parameter --cli-input-json file:///dev/stdin --query Version --output text
+     unset value
+   }
+   put_control_secret /agent-host/control/token
+   put_control_secret /agent-host/control/session_key
+   unset -f put_control_secret
+   ```
+
+8. **Verify without revealing:**
+
+   ```sh
+   for p in token session_key; do
+     aws ssm get-parameter --with-decryption --name "/agent-host/control/$p" \
+       --query 'length(Parameter.Value)' --output text      # 64
+   done
+   aws ssm describe-parameters --parameter-filters Key=Name,Option=BeginsWith,Values=/agent-host/control/ \
+     --query 'Parameters[].[Name,KeyId,Version]' --output table   # KeyId alias/agent-host, Version 2
+   ```
+
+   After the next refresh Terraform stores the decrypted values in the
+   CMK-encrypted state (tracked in #18); `ignore_changes` keeps Terraform from
+   rewriting them.
+9. **Host bundle.** `agent-host-remote` is already published; if the app reports
+   `update_pending`, run `make provision`.
+10. **URL.** `terraform -chdir=envs/prod output -raw control_app_url`. It is not a
+    credential (the handler requires a session) but it is a sensitive output: do
+    not paste it in issues, PRs or chats. Send it to the phone through a private
+    channel (AirDrop, Universal Clipboard or typing it). Optional:
+    `qrencode -t ansiutf8` for the URL only, never for the token.
 
 ## Install on the phone
 
@@ -62,6 +142,83 @@ The module is off by default (`enable_control_app = false`).
   and link it with the token. The home-screen app has its own cookie store, so
   link it there, not in Safari.
 - Android: open the URL in Chrome, "Install app", open it and link it.
+- Token on macOS with an iPhone and Universal Clipboard:
+
+  ```sh
+  aws ssm get-parameter --with-decryption --name /agent-host/control/token \
+    --query Parameter.Value --output text | tr -d '\n' | pbcopy
+  ```
+
+  Paste it in the app's token field, then clear the clipboard with
+  `pbcopy </dev/null`. The app trims leading and trailing whitespace before
+  sending the token.
+- Android or no Universal Clipboard: copy it into your password manager from the
+  same pipe and paste it from there on the phone. Never use chat, email, notes,
+  screenshots or QR for the token.
+
+## Manual acceptance (human, after an authorized deployment)
+
+Keep the evidence free of the URL, token, cookies and account ID.
+
+- [ ] The plan matched the 14 creations; after the apply `terraform plan` shows
+  `No changes` (secrets do not drift thanks to `ignore_changes`).
+- [ ] The log group uses the CMK:
+  `aws logs describe-log-groups --log-group-name-prefix /aws/lambda/agent-host-control --query 'logGroups[].kmsKeyId' --output text`
+  equals the CMK ARN, and the first invocations write log lines there.
+- [ ] Both secrets have length 64 and `KeyId` `alias/agent-host`.
+- [ ] Without a session, `curl -s -o /dev/null -w '%{http_code}' "$URL/api/status"`
+  (URL in a shell variable, not printed) returns `401`; a wrong token returns
+  `401` and logs `auth_failed`; `index.html` loads (`200`).
+- [ ] iOS: "Add to Home Screen" opens standalone with the icon, links, and stays
+  linked after closing and reopening. Android: "Install app", standalone,
+  maskable icon correct, links and persists.
+- [ ] From `stopped`, Start reaches "Ready" with uptime and cost. Record whether
+  the start worked: `agent-host-start` starts the same instance without
+  `kms:CreateGrant`, so if it works here too, open a follow-up to remove
+  `StartEncryptedVolumes`.
+- [ ] Hold 1 h sets the hold (status `reason = hold`); clearing it removes it. Pin
+  on/off changes the `IdleShutdown` tag and shows on the next tick (confirm the
+  cost dialog).
+- [ ] Graceful stop runs pre-stop and reaches `stopped`; the forced stop works
+  when SSM does not answer.
+- [ ] Polling does not keep the host up: with the app open and no runtime
+  activity the idle watcher still stops the host.
+- [ ] Kill switch (optional): `control_app_paused = true` shows only an in-place
+  update of `reserved_concurrent_executions`; the URL answers `429`; revert to
+  `false`.
+- [ ] Host Deny (`DenyControlAppSecrets`). From a host shell (`make ssh` or
+  `make connect`, which use the instance role), each command must fail with
+  `AccessDeniedException` and never print a value:
+
+  ```sh
+  aws ssm get-parameter --name /agent-host/control/token --with-decryption --query Parameter.Name
+  aws ssm get-parameter --name /agent-host/control/session_key --query Parameter.Name
+  aws ssm get-parameters --names /agent-host/control/token --query 'Parameters[].Name'
+  aws ssm get-parameter-history --name /agent-host/control/token --query 'Parameters[].Name'
+  aws ssm get-parameters-by-path --path /agent-host/control --recursive --query 'Parameters[].Name'
+  aws ssm get-parameters-by-path --path /agent-host --recursive --query 'Parameters[].Name'
+  ```
+
+  The KMS deny is the effective control for recursive reads from `/`: this must
+  fail (access denied on decrypt) or return nothing, and never list a control
+  parameter:
+
+  ```sh
+  aws ssm get-parameters-by-path --path / --recursive --with-decryption \
+    --query "Parameters[?starts_with(Name, '/agent-host/control')].Name" --output text
+  ```
+
+  Control check that the host still works (prints only a number):
+
+  ```sh
+  aws ssm get-parameters-by-path --path /agent-host/common --recursive --with-decryption \
+    --query 'length(Parameters)'
+  ```
+
+  Use `--region us-east-1` if the host CLI has no default region.
+- [ ] Revocation drill (optional): put `REPLACE_ME` in the token with the same
+  stdin method, so new links fail; rotate `session_key`, so the phone is logged
+  out within 5 minutes; then set fresh values and link again.
 
 ## Use
 
@@ -99,6 +256,8 @@ while pinned.
 | `429` | The app is paused (`control_app_paused`) or throttled. |
 | `502` | AWS call failed; see the log `code`. |
 | `504` | The host did not answer within 10 s. |
+| `401` with a pasted token | Whitespace or a newline copied with the token (the app trims it; check the secret itself). |
+| Apply fails creating the log group with `AccessDeniedException` on KMS | The key policy lacks the `/aws/lambda/<name>-*` pattern; apply bootstrap first (human). |
 
 Logs are one JSON line per request with a fixed allowlist of keys (never tokens,
 cookies, bodies or SSM output). The alarm `<name>-control-auth-failed` fires with
@@ -110,7 +269,7 @@ alerts SNS topic is not encrypted with the CMK and does not allow
 
 About $0.10 to $0.45 per month with normal use (Lambda, logs for 14 days, one
 alarm). Abuse is bounded by concurrency 2 and visible in the alarm and budget.
-Polling and SSM commands do not count as activity for the watcher. With
+Polling and SSM commands do not count as activity for the watcher. The CMK already exists, so there is no extra key cost. With
 `enable_control_app = false` nothing is created.
 
 ## Residual risks
