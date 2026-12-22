@@ -144,3 +144,23 @@ generic_layers_clean() {
  grep -q 'timeout -k 5s "${secs}s" "\$@"' "$root/host/core/lib/pipeline.sh"
  grep -q 'trap _pipeline_abort INT TERM HUP' "$root/host/core/lib/pipeline.sh"
 }
+
+@test "README requirements list every tool the strict gate requires" {
+	section=$(awk '/^## Requisitos/ {f=1; next} /^## / {f=0} f' README.md)
+	[ -n "$section" ]
+	tools=$(grep -oE 'available [a-z0-9]+' scripts/check.sh | awk '{print $2}' | sort -u)
+	[[ "$tools" == *node* ]]
+	for tool in $tools; do
+		if [ "$tool" = terraform ]; then
+			[[ "$section" == *Terraform* ]] || {
+				echo "missing Terraform"
+				return 1
+			}
+		else
+			[[ "$section" == *"\`$tool\`"* ]] || {
+				echo "missing $tool"
+				return 1
+			}
+		fi
+	done
+}

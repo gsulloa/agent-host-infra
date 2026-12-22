@@ -22,14 +22,15 @@ Lambda Function URL that starts the agent host from a phone shortcut.
 ## Token
 
 The host module creates `/agent-host/remote-start/token` as a SecureString
-placeholder when `enable_remote_start` is true. Set the real value with:
+placeholder when `enable_remote_start` is true. Set the real value with the
+`put_agent_secret` helper from
+[docs/operations.md](../../docs/operations.md#secrets):
 
 ```sh
-aws ssm put-parameter --name /agent-host/remote-start/token \
-  --type SecureString --value "$(openssl rand -hex 32)" --overwrite
+put_agent_secret /agent-host/remote-start/token --generate
 ```
 
-Rotate by writing a new value. Existing containers may keep the cached token
+Rotate by running it again. Existing containers may keep the cached token
 until they are recycled; new containers see the new value, and the old token
 gets `401` as soon as the cache is gone. No redeploy is needed.
 

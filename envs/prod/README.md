@@ -23,11 +23,13 @@ son secretos y viven en `terraform.tfvars`.
    ```
 
 3. Carga los secretos fuera del repo. Terraform crea parámetros SecureString con
-   el placeholder `REPLACE_ME`; el humano los reemplaza con:
+   el placeholder `REPLACE_ME`; el humano los reemplaza. Define una vez en tu shell el helper
+   `put_agent_secret` de [docs/operations.md](../../docs/operations.md#secrets)
+   (archivo temporal privado; el valor no pasa por argv, el historial ni la
+   terminal) y ejecuta:
 
    ```sh
-   aws ssm put-parameter --overwrite --name /agent-host/common/gh_token \
-     --type SecureString --key-id alias/agent-host --value '<pat>'
+   put_agent_secret /agent-host/common/gh_token
    ```
 
    Rutas: `/agent-host/common/{gh_token,claude_code_oauth_token,anthropic_api_key,openai_api_key}`,
