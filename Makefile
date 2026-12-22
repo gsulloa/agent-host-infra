@@ -1,5 +1,5 @@
 .PHONY: check check-strict fmt test lint runtime-check \
-	up down status ssh tunnel connect setup hold pin logs provision plan apply
+	up down status ssh tunnel connect setup hold pin logs provision handoff plan apply
 
 ARGS ?=
 
@@ -21,6 +21,19 @@ runtime-check:
 # ARGS, e.g. `make hold ARGS=2h`, `make pin ARGS=on`, `make down ARGS=--force`.
 up down status ssh tunnel connect hold pin logs provision:
 	@./bin/agent-host $@ $(ARGS)
+
+# Push a branch and start an agent on it on the host. Usage:
+#   make handoff BRANCH=feat/x BRIEF=/abs/brief.md [REPO=/abs/clone] [PROVIDER=claude/opus] [HOLD=4h|none] [TITLE=...]
+# Relative REPO/BRIEF paths resolve from this repository's root.
+# Values travel as environment variables, never through the recipe shell.
+handoff: export AGENT_HOST_HANDOFF_REPO := $(or $(REPO),$(AGENT_HOST_HANDOFF_REPO))
+handoff: export AGENT_HOST_HANDOFF_BRANCH := $(or $(BRANCH),$(AGENT_HOST_HANDOFF_BRANCH))
+handoff: export AGENT_HOST_HANDOFF_BRIEF := $(or $(BRIEF),$(AGENT_HOST_HANDOFF_BRIEF))
+handoff: export AGENT_HOST_HANDOFF_TITLE := $(or $(TITLE),$(AGENT_HOST_HANDOFF_TITLE))
+handoff: export AGENT_HOST_HANDOFF_PROVIDER := $(or $(PROVIDER),$(AGENT_HOST_HANDOFF_PROVIDER))
+handoff: export AGENT_HOST_HANDOFF_HOLD := $(or $(HOLD),$(AGENT_HOST_HANDOFF_HOLD))
+handoff:
+	@./bin/agent-host handoff
 
 # Personal answers are read only inside the remote terminal.
 setup:

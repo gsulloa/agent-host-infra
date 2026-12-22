@@ -93,7 +93,11 @@ elif 'send-command' in args:
         aws_fail('InvalidInstanceId', 'SendCommand', message=f'Instances not in a valid state for account {RAW}')
     # Classify fixed probes/status queries only. Never execute remote commands.
     command = ' '.join(args)
-    if '--protocol' in command:
+    if 'agent-host-handoff' in command and '--protocol' in command:
+        kind = 'handoff-cap'
+    elif 'agent-host-handoff' in command and '--run' in command:
+        kind = 'handoff'
+    elif '--protocol' in command:
         kind = 'capability'
     elif '--result ' in command:
         kind = 'result'
@@ -117,7 +121,14 @@ elif 'send-command' in args:
 elif 'get-command-invocation' in args:
     kind = Path(os.environ['AWS_CALLS'] + '.kind').read_text()
     if 'Status' in args:
-        print('Failed' if mode == 'health' or (kind == 'result' and mode == 'result-read-fail') else 'Success')
+        if kind == 'handoff':
+            print(os.environ.get('SETUP_HANDOFF_STATUS', 'Success'))
+        else:
+            print('Failed' if mode == 'health' or (kind == 'result' and mode == 'result-read-fail') else 'Success')
+    elif kind == 'handoff-cap':
+        print(os.environ.get('SETUP_HANDOFF_CAP', 'handoff-v1'))
+    elif kind == 'handoff':
+        print(os.environ.get('SETUP_HANDOFF_OUT', 'handoff-result-v1 ws_fake01 agent_fake01'))
     elif kind == 'capability':
         print('setup-missing' if mode == 'missing' else 'setup-v1' if mode == 'old' else 'setup-v2')
     elif kind == 'result':

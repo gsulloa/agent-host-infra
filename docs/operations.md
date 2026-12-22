@@ -570,6 +570,91 @@ still apply. Rules are prefix-based and do not cover every flag ordering or AWS
 service; inspect the operation rather than relying solely on a rule match.
 Restart Codex after changing rules; this does not change higher-level policies.
 
+## Handoff (Mac to host) and the way back
+
+`make handoff` moves work you already committed on the Mac to an agent on the
+host. It pushes the branch, starts the host if needed, and creates a workspace
+on that branch with an agent that starts from your briefing.
+
+```sh
+make handoff BRANCH=feat/x BRIEF=/abs/path/brief.md
+# optional: REPO=/abs/path/to/clone PROVIDER=claude/opus HOLD=4h TITLE='my title'
+```
+
+Relative `REPO`/`BRIEF` paths resolve from this repository's root; use absolute
+paths, or run `bin/agent-host handoff --repo-dir . --brief brief.md --branch feat/x`
+from the project (flags: `--repo-dir`, `--branch`, `--brief`, `--provider`,
+`--hold`, `--title`; a flag wins over the matching `AGENT_HOST_HANDOFF_*`
+variable, which wins over the default). Without `BRANCH` the current branch is
+used. The provider defaults to `claude`, the hold to `4h`; `HOLD=none` or `0`
+skips it and the maximum is `24h`.
+
+Checks before any AWS call (a failure costs nothing and pushes nothing):
+`origin` is a GitHub repository (https or ssh form, no userinfo), the branch is
+not the default branch, the working trees that have the branch checked out are
+clean (modified and untracked files, so commit them first), the briefing is a
+text file of at most 16 KiB without obvious credentials (AWS keys, private
+keys, GitHub, Anthropic, Slack tokens), and every value uses a strict alphabet.
+Then the branch is pushed with a plain `git push` if origin does not already
+have the same commit; a rejected push stops the handoff and never retries with
+force. Only after that does the CLI start the host (about
+`estimated_hourly_usd` per hour while it runs), check that the deployed bundle
+has the handoff helper, apply the hold and run the helper over SSM Run Command.
+
+On the host the helper runs as `agent` against the local daemon socket. It
+clones the repository over HTTPS into `~/worktrees/<owner>/<repo>` if missing
+(using the `gh` login from `make setup`), fetches the branch, and moves a lagging
+local branch forward by fast-forward only. If the branch is already checked out
+on the host (an earlier handoff) or diverged, it stops with a clear message
+instead of resetting anything. Then it creates a `checkout-branch` workspace
+and an agent with `--no-wait`, and prints the workspace and agent ids. Follow it
+from the app already paired with the host over relay; the CLI never prints the
+daemon password or pairing links. Registering the host as a connected host in the
+desktop app is optional and manual (type the password in the app's daemon
+password field, never on a command line); it is not used by `make handoff`.
+
+What does not travel: uncommitted changes (commit them), ignored files,
+transcripts of the local session, terminals, and Claude configuration, skills or
+MCP servers of the Mac. Put what the agent needs in the briefing and the
+repository. The briefing is not secret-safe, so do not put secrets in it. It
+appears as base64 in the argument list of `aws ssm send-command` on the Mac and
+of the root processes on the host (visible in `/proc` to local users while they
+run), as plain text in the argument list of `paseo run` inside the host (Paseo
+0.22.3 takes the prompt as an argument), and in the SSM command history for
+anyone with `ssm:ListCommands`. Only the hand-off between the root stage and
+the agent-user stage goes through stdin. The limit for command parameters was not measured against AWS; if AWS
+rejects a large briefing the CLI shows only the error class.
+
+### Shutdown and cost
+
+A running agent keeps the host on. An agent waiting for input or permission
+does not count as activity: without a hold the host stops 30 minutes after it
+goes idle. The default 4-hour hold plus the idle window means a handoff costs
+about 4.5 hours of the instance, and the hold replaces any earlier one. The
+`max_uptime_hours` limit still applies; for longer jobs use `make pin ARGS=on`
+(continuous cost; run `make pin ARGS=off` afterwards). If a handoff fails after
+the hold, the CLI says so: run `make down` if you will not retry.
+
+### Deployment
+
+The helper is part of the host bundle. After merging, an explicitly authorized
+deployment must apply the bundle change and then run `make provision`
+(`make hold ARGS=1h` first avoids a shutdown in between). Until then
+`make handoff` reports that the update is pending after the capability check and
+creates nothing.
+
+### Way back (host to Mac)
+
+1. In the app on the host side, ask the agent to commit and `git push` the
+   branch, and stop or archive it. Alternatively `make ssh`, `sudo -iu agent`,
+   go to the worktree and run `git status` / `git push` yourself.
+2. On the Mac: `git fetch origin`, `git switch <branch>`,
+   `git merge --ff-only origin/<branch>`. If it is not a fast-forward, integrate
+   by hand; never force-push.
+3. Optional: create a workspace on the branch in the local app and start a new
+   agent with a briefing.
+4. If you will not use the host again: `make down`.
+
 ## Agents pipeline and openspec
 
 What is installed:

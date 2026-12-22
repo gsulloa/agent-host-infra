@@ -163,3 +163,23 @@ it has no IDs or names, and add a test with the expected total.
 - The daemon log is rotated by the runtime, so very long idle periods may show
   `log_ok=false`. Running agents still keep the host alive.
 - Only one runtime is active at a time.
+
+## Handoff
+
+`handoff.sh` is the optional adapter behind `make handoff` (contract in
+`docs/runtimes.md`). Run as `agent` against the local owner socket, it uses only:
+
+- `paseo workspace create --isolation worktree --mode checkout-branch --branch <b> --path <clone> --title <t> --json`
+- `paseo run --workspace <id> --no-wait --title <t> --json [--provider <p>] -- <prompt>`
+
+The prompt comes from stdin and is passed after `--` so a briefing that starts
+with a dash is not read as an option. The adapter never reads the daemon
+password and never calls `daemon pair`, `pair` or `host add`. With `checkout-branch`
+Paseo reuses an existing local branch as is and creates another branch name when
+the requested one is checked out elsewhere, so the core helper refuses branches
+in use before calling the adapter. Verify on the host with `paseo ls -g --json`
+(the agent should be listed) and `git -C ~/worktrees/<owner>/<repo> worktree list`.
+Paseo's managed worktree root is also `~/worktrees`; check during acceptance that
+the clone layout and Paseo's own worktrees do not collide. The commands are
+checked against Paseo 0.22.x; re-check them when upgrading.
+

@@ -24,6 +24,8 @@ Commands:
   connect [--info]        Run the runtime connect helper on the host
   setup                   Prepare tools and personal logins in an SSM TTY
   hold <duration>         Hold idle shutdown (30m, 1h, 2h30m)
+  handoff --brief FILE [--branch B] [--repo-dir DIR] [--provider P] [--hold DUR|none] [--title T]
+                          Push a branch and start an agent on it on the host
   pin on|off              Enable/disable idle shutdown via instance tags
   logs [runtime|idle|provision] [--follow]
   provision               Re-run the host provisioner over SSM
@@ -118,9 +120,9 @@ instance_state() {
 		--query 'Reservations[0].Instances[0].State.Name' --output text
 }
 
-# Fail fast, without starting the instance, unless EC2 is running and SSM Online.
-require_host_online() {
-	local state ping rc=0 err code
+# Print the normalized EC2 state; dies with only the AWS error class on failure.
+checked_instance_state() {
+	local state rc=0 err code
 	err=$(mktemp)
 	chmod 0600 "$err"
 	state=$(instance_state 2>"$err") || rc=$?
@@ -131,6 +133,13 @@ require_host_online() {
 	fi
 	rm -f "$err"
 	[[ "$state" =~ ^[a-z-]{1,32}$ ]] || state=unknown
+	printf '%s\n' "$state"
+}
+
+# Fail fast, without starting the instance, unless EC2 is running and SSM Online.
+require_host_online() {
+	local state ping
+	state=$(checked_instance_state)
 	case "$state" in
 	running) ;;
 	stopped | stopping) die "instance ${INSTANCE_ID} is ${state}; run 'make up' first (starting it incurs compute cost)" ;;
@@ -208,7 +217,9 @@ wait_health() {
 	return 1
 }
 
+# --quiet skips the connection info, so no pairing material is printed.
 cmd_start() {
+	local quiet=${1:-}
 	require_cmd aws
 	require_cmd jq
 	require_instance
@@ -223,7 +234,7 @@ cmd_start() {
 	fi
 	wait_ssm_online || die 'SSM did not become Online in time'
 	wait_health || die 'runtime health did not pass in time'
-	show_connect_info || true
+	[[ "$quiet" == --quiet ]] || show_connect_info || true
 	log "up in $((SECONDS - started))s"
 }
 
@@ -443,17 +454,313 @@ parse_duration() {
 	printf '%s\n' "$total"
 }
 
+# Replace the hold file on the host. Sets HOLD_UNTIL (epoch) for callers.
+HOLD_UNTIL=''
+write_hold() {
+	local seconds=$1 until
+	until=$(($(date +%s) + seconds))
+	ssm_run 30 "sudo mkdir -p /var/lib/agent-host && printf '%s\n' ${until} | sudo tee /var/lib/agent-host/hold-until.tmp.$$ >/dev/null && sudo mv /var/lib/agent-host/hold-until.tmp.$$ /var/lib/agent-host/hold-until" >/dev/null ||
+		die 'could not write the hold file'
+	HOLD_UNTIL=$until
+	log "idle shutdown held until epoch ${until}"
+}
+
 cmd_hold() {
 	require_cmd aws
 	require_instance
 	[[ -n "${1:-}" ]] || die 'usage: agent-host hold <30m|1h|2h30m>'
-	local seconds until
+	local seconds
 	seconds=$(parse_duration "$1")
 	require_host_online
-	until=$(($(date +%s) + seconds))
-	ssm_run 30 "sudo mkdir -p /var/lib/agent-host && printf '%s\n' ${until} | sudo tee /var/lib/agent-host/hold-until.tmp.$$ >/dev/null && sudo mv /var/lib/agent-host/hold-until.tmp.$$ /var/lib/agent-host/hold-until" >/dev/null ||
-		die 'could not write the hold file'
-	log "idle shutdown held until epoch ${until}"
+	write_hold "$seconds"
+}
+
+# --- handoff -----------------------------------------------------------------
+# Every value interpolated into the remote command passes an alphabet check
+# first (no quotes, backslashes, dollars, backticks or newlines); the briefing
+# travels base64-encoded. The remote helper revalidates all of it.
+HANDOFF_BRIEF_MAX=16384
+HANDOFF_HOLD_MAX=86400
+HANDOFF_PROTOCOL=handoff-v1
+HANDOFF_ENTRY=/opt/agent-host/core/bin/agent-host-handoff
+HANDOFF_ENV='sudo /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash --noprofile --norc'
+HANDOFF_USAGE='usage: agent-host handoff --brief FILE [--branch B] [--repo-dir DIR] [--provider P] [--hold DUR|0|none] [--title T]'
+
+handoff_valid_branch() {
+	local b=$1
+	[[ "$b" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] || return 1
+	case "$b" in
+	*..* | *//* | */.* | *'@{'* | */ | *. | *.lock) return 1 ;;
+	esac
+	git check-ref-format --branch "$b" >/dev/null 2>&1
+}
+
+handoff_valid_provider() {
+	[[ "$1" =~ ^[a-z][a-z0-9-]{0,31}(/[A-Za-z0-9][A-Za-z0-9._:-]{0,63})?$ ]]
+}
+
+handoff_valid_title() {
+	[[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._:/#-]{0,79}$ ]]
+}
+
+# Print OWNER/REPO for the raw origin URL forms that are accepted, or fail.
+handoff_slug_from_url() {
+	local url=$1 rest owner repo
+	case "$url" in
+	https://github.com/*) rest=${url#https://github.com/} ;;
+	git@github.com:*) rest=${url#git@github.com:} ;;
+	ssh://git@github.com/*) rest=${url#ssh://git@github.com/} ;;
+	*) return 1 ;;
+	esac
+	rest=${rest%.git}
+	[[ "$rest" =~ ^([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_][A-Za-z0-9_.-]{0,99})$ ]] || return 1
+	owner=${BASH_REMATCH[1]}
+	repo=${BASH_REMATCH[2]}
+	[[ "$repo" != *..* && "$repo" != . ]] || return 1
+	printf '%s/%s\n' "$owner" "$repo"
+}
+
+# Print seconds (0 = no hold) or die.
+handoff_hold_seconds() {
+	local value=$1 seconds
+	case "$value" in
+	0 | none | off)
+		printf '0\n'
+		return 0
+		;;
+	esac
+	if [[ "$value" =~ ^([0-9]{1,5}[hms]){1,3}$ ]]; then
+		seconds=$(parse_duration "$value")
+		if ((seconds >= 60 && seconds <= HANDOFF_HOLD_MAX)); then
+			printf '%s\n' "$seconds"
+			return 0
+		fi
+	fi
+	die 'invalid hold: use 30m..24h, or 0/none'
+}
+
+# Checks the briefing file; prints nothing on success and never the contents.
+handoff_brief_check() {
+	local file=$1 size plain kind
+	[[ -f "$file" && -r "$file" ]] || die "briefing is not a readable file: ${file}"
+	size=$(wc -c <"$file" | tr -d ' ')
+	((size >= 1)) || die 'briefing is empty'
+	((size <= HANDOFF_BRIEF_MAX)) || die "briefing is larger than ${HANDOFF_BRIEF_MAX} bytes; shorten it and link to files in the repository"
+	plain=$(LC_ALL=C tr -d '\000' <"$file" | wc -c | tr -d ' ')
+	[[ "$plain" == "$size" ]] || die 'briefing contains NUL bytes'
+	LC_ALL=C grep -q '[^[:space:]]' "$file" || die 'briefing is empty'
+	kind=''
+	if LC_ALL=C grep -Eq 'AKIA[0-9A-Z]{16}' "$file"; then
+		kind=aws-access-key
+	elif LC_ALL=C grep -Eq -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' "$file"; then
+		kind=private-key
+	elif LC_ALL=C grep -Eq -e 'gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}' "$file"; then
+		kind=github-token
+	elif LC_ALL=C grep -Eq -e 'sk-ant-[A-Za-z0-9_-]{20,}' "$file"; then
+		kind=anthropic-key
+	elif LC_ALL=C grep -Eq -e 'sk-[A-Za-z0-9_-]{32,}' "$file"; then
+		kind=api-key
+	elif LC_ALL=C grep -Eq -e 'xox[abposr]-[A-Za-z0-9-]{10,}' "$file"; then
+		kind=slack-token
+	fi
+	[[ -z "$kind" ]] ||
+		die "brief looks like it contains a credential (${kind}); remove it: briefs are stored in the SSM command history"
+}
+
+# Print the sha of origin's branch, or nothing when it is absent. Args: top, branch.
+handoff_remote_sha() {
+	local out
+	out=$(git -C "$1" ls-remote origin "refs/heads/$2" 2>/dev/null) || return 1
+	printf '%s\n' "$out" | awk 'NR == 1 {print $1}'
+}
+
+# Message for a protocol error from the host. Args: code, optional argument.
+handoff_remote_error() {
+	local code=$1 arg=${2:-}
+	case "$code" in
+	usage | identity | not-root) printf 'host rejected the handoff request (%s)\n' "$code" ;;
+	home-not-mounted) printf "persistent home is not mounted on the host; check 'make logs ARGS=provision'\n" ;;
+	gh-missing | gh-unauthenticated) printf "GitHub CLI on the host is missing or not logged in; run 'make setup'\n" ;;
+	unsafe-path | foreign-origin) printf 'host clone under ~/worktrees/<owner>/<repo> is unsafe or points elsewhere; fix it by hand\n' ;;
+	clone-failed | fetch-failed) printf "host could not clone/fetch over HTTPS (repo access for the host's gh session?)\n" ;;
+	branch-not-on-remote | commit-mismatch) printf 'remote branch is missing or moved since the push; retry\n' ;;
+	branch-in-use) printf 'branch is already checked out on the host (earlier handoff?); archive that workspace from the app or continue that agent\n' ;;
+	branch-diverged) printf 'host branch has commits not on the remote; resolve on the host (make ssh), never reset\n' ;;
+	runtime-unsupported) printf 'runtime %s has no handoff adapter\n' "${RUNTIME:-unknown}" ;;
+	workspace-failed) printf 'runtime could not create the workspace\n' ;;
+	agent-failed)
+		if [[ -n "$arg" ]]; then
+			printf 'workspace %s was created without an agent; start one from the app or archive it\n' "$arg"
+		else
+			printf 'handoff did not complete (agent-failed); check the app before retrying\n'
+		fi
+		;;
+	result-invalid | runtime-failed | timeout) printf 'handoff did not complete (%s); check the app before retrying\n' "$code" ;;
+	*) printf 'remote error (unknown)\n' ;;
+	esac
+}
+
+# Die after the hold, reminding the operator that the host stays up.
+handoff_fail() {
+	if [[ -n "$HOLD_UNTIL" ]]; then
+		log "the host stays up under the hold until epoch ${HOLD_UNTIL}; run 'make down' if you will not retry"
+	fi
+	die "$*"
+}
+
+cmd_handoff() {
+	local repo_dir=${AGENT_HOST_HANDOFF_REPO:-} branch=${AGENT_HOST_HANDOFF_BRANCH:-}
+	local brief=${AGENT_HOST_HANDOFF_BRIEF:-} provider=${AGENT_HOST_HANDOFF_PROVIDER:-}
+	local hold=${AGENT_HOST_HANDOFF_HOLD:-} title=${AGENT_HOST_HANDOFF_TITLE:-}
+	while (($# > 0)); do
+		case "$1" in
+		-h | --help)
+			usage
+			return 0
+			;;
+		--repo-dir | --branch | --brief | --provider | --hold | --title)
+			(($# >= 2)) || die "$HANDOFF_USAGE"
+			case "$1" in
+			--repo-dir) repo_dir=$2 ;;
+			--branch) branch=$2 ;;
+			--brief) brief=$2 ;;
+			--provider) provider=$2 ;;
+			--hold) hold=$2 ;;
+			--title) title=$2 ;;
+			esac
+			shift 2
+			;;
+		*) die "$HANDOFF_USAGE" ;;
+		esac
+	done
+	repo_dir=${repo_dir:-$PWD}
+	provider=${provider:-claude}
+	hold=${hold:-4h}
+
+	# Local phase: nothing here touches AWS, and nothing is pushed until it passes.
+	require_cmd git
+	require_cmd aws
+	require_cmd jq
+	require_cmd base64
+	require_instance
+	[[ -n "$brief" ]] || die "$HANDOFF_USAGE"
+	handoff_brief_check "$brief"
+	local seconds
+	seconds=$(handoff_hold_seconds "$hold") || exit 1
+	handoff_valid_provider "$provider" || die 'invalid provider: use name or name/model, for example claude/opus'
+
+	local top origin_url slug
+	top=$(git -C "$repo_dir" rev-parse --show-toplevel 2>/dev/null) || die 'not a git repository'
+	origin_url=$(git -C "$top" config --get remote.origin.url 2>/dev/null || true)
+	slug=$(handoff_slug_from_url "$origin_url") || die 'origin must be a GitHub repository (https or ssh form)'
+	if [[ -z "$branch" ]]; then
+		branch=$(git -C "$top" symbolic-ref --quiet --short HEAD 2>/dev/null) || die 'detached HEAD: pass --branch'
+	fi
+	handoff_valid_branch "$branch" || die 'invalid branch name'
+	git -C "$top" show-ref --verify --quiet "refs/heads/$branch" || die "branch ${branch} does not exist locally"
+	if [[ -z "$title" ]]; then
+		title="handoff ${branch}"
+		title=${title:0:80}
+	fi
+	handoff_valid_title "$title" || die 'invalid title: use up to 80 letters, digits, spaces and . _ : / # -'
+
+	local default_ref default_branch=''
+	default_ref=$(git -C "$top" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)
+	default_branch=${default_ref#origin/}
+	if [[ -n "$default_branch" ]]; then
+		[[ "$branch" != "$default_branch" ]] || die 'hand off a work branch, not the default branch'
+	else
+		[[ "$branch" != main && "$branch" != master ]] || die 'hand off a work branch, not the default branch'
+	fi
+
+	local line wt=''
+	while IFS= read -r line; do
+		case "$line" in
+		'worktree '*) wt=${line#worktree } ;;
+		"branch refs/heads/${branch}")
+			if [[ -n "$wt" && -n "$(git -C "$wt" status --porcelain --untracked-files=normal 2>/dev/null)" ]]; then
+				die "branch ${branch} has uncommitted or untracked changes; commit them (uncommitted work does not travel)"
+			fi
+			;;
+		esac
+	done < <(git -C "$top" worktree list --porcelain)
+
+	local sha remote
+	sha=$(git -C "$top" rev-parse --verify "refs/heads/${branch}^{commit}") || die "cannot resolve branch ${branch}"
+	remote=$(handoff_remote_sha "$top" "$branch") || die 'could not read origin'
+	if [[ "$remote" != "$sha" ]]; then
+		log "pushing ${branch} to origin"
+		git -C "$top" push origin "refs/heads/${branch}:refs/heads/${branch}" >&2 ||
+			die 'push rejected: integrate the remote changes (fetch, then merge or rebase) and retry; never force-push'
+		remote=$(handoff_remote_sha "$top" "$branch") || remote=''
+		[[ "$remote" == "$sha" ]] || die 'remote branch does not match the local commit after push'
+	fi
+
+	local b64
+	b64=$({
+		printf 'Handoff from the workstation: repository %s, branch %s, commit %s.\n' "$slug" "$branch" "$sha"
+		printf 'The workstation configuration, skills and MCP servers are not available here.\n\n'
+		cat "$brief"
+	} | base64 | tr -d '\n') || die 'could not encode the briefing'
+	[[ "$b64" =~ ^[A-Za-z0-9+/]+={0,2}$ ]] || die 'could not encode the briefing'
+
+	# AWS phase.
+	local state
+	state=$(checked_instance_state)
+	case "$state" in
+	stopping) die "instance ${INSTANCE_ID} is stopping; wait until it is stopped and retry" ;;
+	shutting-down | terminated) die "instance ${INSTANCE_ID} is ${state}; cannot hand off" ;;
+	running) ;;
+	*)
+		if [[ -n "$HOURLY_PRICE" ]]; then
+			log "starting the host for the handoff (about \$${HOURLY_PRICE}/h while running)"
+		else
+			log 'starting the host for the handoff'
+		fi
+		;;
+	esac
+	cmd_start --quiet
+
+	local capability
+	capability=$(ssm_run 30 "if test -x ${HANDOFF_ENTRY}; then ${HANDOFF_ENV} ${HANDOFF_ENTRY} --protocol; else printf handoff-missing; fi") ||
+		die 'could not check the deployed handoff helper'
+	case "$capability" in
+	"$HANDOFF_PROTOCOL") ;;
+	handoff-missing) die 'deployed bundle lacks the handoff helper (update pending); publish/provision the updated bundle in an explicitly authorized deployment, then retry' ;;
+	handoff-unsupported) die "runtime ${RUNTIME:-unknown} has no handoff adapter" ;;
+	*) die 'unknown handoff protocol on the host' ;;
+	esac
+
+	if ((seconds > 0)); then
+		write_hold "$seconds"
+	fi
+
+	local command out rc=0 result
+	command="${HANDOFF_ENV} ${HANDOFF_ENTRY} --run --repo '${slug}' --branch '${branch}' --commit ${sha} --provider '${provider}' --title '${title}' --brief-b64 ${b64}"
+	out=$(ssm_run 600 "$command") || rc=$?
+	result=$(printf '%s\n' "$out" | grep '^handoff-' | tail -n 1 || true)
+	local ws_pattern='[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}'
+	local ok_re="^handoff-result-v1 (${ws_pattern}) (${ws_pattern})\$"
+	local err_re="^handoff-error-v1 ([a-z-]{1,40})( ${ws_pattern})?\$"
+	if [[ "$result" =~ $ok_re && "$rc" == 0 ]]; then
+		local ws_id=${BASH_REMATCH[1]} agent_id=${BASH_REMATCH[2]}
+		printf 'handoff:   %s %s @ %s\n' "$slug" "$branch" "${sha:0:12}"
+		printf 'workspace: %s\n' "$ws_id"
+		printf 'agent:     %s\n' "$agent_id"
+		if [[ -n "$HOLD_UNTIL" ]]; then
+			printf 'hold:      until epoch %s\n' "$HOLD_UNTIL"
+		else
+			printf 'hold:      none\n'
+		fi
+		printf '%s\n' 'Follow it from the app paired with the host (relay). Uncommitted local work,'
+		printf '%s\n' 'transcripts and terminals did not travel. Stop the local agent on this branch.'
+		return 0
+	fi
+	if [[ "$result" =~ $err_re ]]; then
+		local err_arg=${BASH_REMATCH[2]# }
+		handoff_fail "$(handoff_remote_error "${BASH_REMATCH[1]}" "$err_arg")"
+	fi
+	handoff_fail 'handoff result missing or invalid; check the app before retrying'
 }
 
 cmd_pin() {
@@ -539,6 +846,7 @@ main() {
 	connect) cmd_connect "${1:-}" ;;
 	setup) cmd_setup ;;
 	hold) cmd_hold "${1:-}" ;;
+	handoff) cmd_handoff "$@" ;;
 	pin) cmd_pin "${1:-}" ;;
 	logs) cmd_logs "${1:-}" "${2:-}" ;;
 	provision) cmd_provision ;;

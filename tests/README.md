@@ -9,7 +9,7 @@ bats tests/core                    # idle watcher + secrets + data mounting
 bats tests/cli                     # literal config and precedence
 bats tests/contract                # every runtime adapter
 bats tests/static                  # repo invariants
-bats host/runtimes/paseo/tests     # Paseo adapter fixtures
+bats host/runtimes/paseo/tests     # Paseo adapter fixtures (activity, handoff)
 make runtime-check                 # contract tests only
 ```
 
@@ -57,6 +57,18 @@ make runtime-check                 # contract tests only
   corrupt state, limits, hold validation and bounds, stop order (pre-stop,
   runtime stop, sync, deferred poweroff) and its fallbacks, usage errors; status
   ignores a hold from a previous boot and never emits leading-zero numbers.
+- `tests/cli/handoff.bats`: `make handoff` / `agent-host handoff` with real git in
+  temporaries and the fake `aws`: invalid briefs, branches, providers, titles,
+  holds and origins never reach AWS or the remote; dirty or untracked trees,
+  default branch, detached HEAD and rejected pushes (never forced); host
+  start/probe/hold/run order, hold defaults and precedence, missing helper or
+  adapter, remote error mapping without raw text, and Makefile values that
+  travel by environment only.
+- `tests/core/handoff.bats`: the host helper (protocol probe, validation,
+  fast-forward-only branch preparation, branch in use or diverged, clone and
+  origin checks, result ids, privilege drop and no history-rewriting commands).
+- `host/runtimes/paseo/tests/handoff.bats`: the adapter against the fake CLI
+  (exact argv, prompt after `--`, exit codes 2/3/4, no pairing commands).
 - `tests/core/pipeline.bats`: pipeline install/refresh flow with fakes, including
   that a SIGTERM to the `--user` shell stops the running step (PID/file based, no
   fixed sleeps) and releases the refresh lock.
