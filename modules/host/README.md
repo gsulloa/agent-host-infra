@@ -54,6 +54,19 @@ El rol de instancia permite solo:
 - `kms:GenerateDataKey*`/`kms:Decrypt` de la CMK solo vía SNS (topic cifrado).
 - Escritura de logs bajo `/agent-host/*` solo si `enable_cloudwatch_logs`.
 
+Deny explícitos (prevalecen sobre `AmazonSSMManagedInstanceCore`, que concede
+`ssm:GetParameter` sobre `*`):
+
+- `ssm:GetParameter*` y `kms:Decrypt` (por `kms:EncryptionContext:PARAMETER_ARN`)
+  sobre `/agent-host/control` y `/agent-host/control/*` (secretos de la control app).
+- `ssm:GetParametersByPath` sobre los paths padre `/agent-host` y `/agent-host/`.
+- `ssm:GetParameter*` y `kms:Decrypt` (por `PARAMETER_ARN`) sobre
+  `/agent-host/remote-start` y `/agent-host/remote-start/*`: el token solo lo usa
+  la Lambda de start, con su propio rol.
+
+El host sigue leyendo `/agent-host/config/*`, `/agent-host/common/*` y
+`/agent-host/runtime/<runtime>/*`.
+
 No hay `ec2:*`, `iam:*`, escritura S3, `ssm:PutParameter` ni `s3:DeleteObject`.
 
 ## Red de la instancia

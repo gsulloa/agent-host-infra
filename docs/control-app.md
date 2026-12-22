@@ -343,8 +343,8 @@ The CMK already exists, so there is no extra key cost. With
 - `ssm:GetCommandInvocation` has no resource-level permissions: a compromised
   Lambda could read results of other commands in the account. The code only reads
   `CommandId` values it created.
-- The remote-start token has the same host-side exposure the control secrets no
-  longer have; a follow-up adds the same deny.
+- The remote-start token gets the same host-side denies (SSM read and KMS
+  decrypt by `PARAMETER_ARN`); see [remote-start.md](remote-start.md#security).
 - The `kms:CreateGrant` statement may be unnecessary; confirm after the first
   start from the app and remove it if so.
 
