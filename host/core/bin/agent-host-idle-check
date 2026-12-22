@@ -3,10 +3,15 @@
 #
 # Decision signals:
 #   - runtime adapter activity (active:true keeps the host alive)
-#   - core shell sessions (reported for diagnostics, but they do not count)
-#   - hold-until file (user requested a temporary stay of idle shutdown)
-#   - IdleShutdown=disabled instance tag (pin)
+#   - setup lease, hold-until file and IdleShutdown=disabled tag (pin): they
+#     keep the host alive and also refresh the activity baseline, so when they
+#     end the host gets the full idle window plus the T-5 warning
+#   - core shell sessions and SSM sessions (reported for diagnostics only; they
+#     do not count as activity)
 #   - max uptime (applies even with activity, unless pinned)
+#
+# Idle never starts before the current boot: state.json survives stop/start on
+# the root volume, so last_activity is clamped to the boot time.
 #
 # The runtime adapter is untrusted input: time out after 15s, require valid
 # JSON and treat every failure as "unknown" (inactive). Never keep the host
@@ -27,7 +32,6 @@ AGENT_HOST_STATE_DIR=${AGENT_HOST_STATE_DIR:-/var/lib/agent-host}
 AGENT_HOST_RUNTIME_DIR=${AGENT_HOST_RUNTIME_DIR:-/opt/agent-host}
 AGENT_HOST_LOCK_FILE=${AGENT_HOST_LOCK_FILE:-/run/agent-host/idle.lock}
 AGENT_HOST_NOW=${AGENT_HOST_NOW:-}
-AGENT_HOST_BOOT_TIME=${AGENT_HOST_BOOT_TIME:-}
 AGENT_HOST_DRY_RUN=${AGENT_HOST_DRY_RUN:-0}
 AGENT_HOST_METRICS=${AGENT_HOST_METRICS:-on}
 AGENT_HOST_RUN_AS=${AGENT_HOST_RUN_AS:-}
@@ -71,29 +75,40 @@ else
 fi
 
 now=$(agent_host_now)
-if [[ -z "$AGENT_HOST_BOOT_TIME" ]]; then
-	if AGENT_HOST_BOOT_TIME=$(date -d "$(uptime -s 2>/dev/null)" +%s 2>/dev/null); then
-		:
-	elif AGENT_HOST_BOOT_TIME=$(stat -c %Y /proc/1 2>/dev/null); then
-		:
-	else
-		AGENT_HOST_BOOT_TIME=$now
-	fi
+boot_time_known=1
+if ! boot_time=$(agent_host_boot_time); then
+	boot_time=$now
+	boot_time_known=0
 fi
-boot_time=$AGENT_HOST_BOOT_TIME
+boot_id=$(agent_host_boot_id || true)
 
 state_file="${AGENT_HOST_STATE_DIR}/state.json"
 last_activity=$boot_time
 failures=0
 last_restart=0
+state_boot_id=''
 if [[ -f "$state_file" ]] && command -v jq >/dev/null 2>&1; then
 	last_activity=$(jq -r '.last_activity // empty' "$state_file" 2>/dev/null || true)
 	failures=$(jq -r '.failures // 0' "$state_file" 2>/dev/null || true)
 	last_restart=$(jq -r '.last_restart // 0' "$state_file" 2>/dev/null || true)
+	state_boot_id=$(jq -r '.boot_id // empty' "$state_file" 2>/dev/null || true)
 fi
-[[ -n "$last_activity" ]] || last_activity=$boot_time
-[[ -n "$failures" ]] || failures=0
-[[ -n "$last_restart" ]] || last_restart=0
+[[ "$last_activity" =~ ^[0-9]+$ ]] || last_activity=$boot_time
+[[ "$failures" =~ ^[0-9]+$ ]] || failures=0
+[[ "$last_restart" =~ ^[0-9]+$ ]] || last_restart=0
+# state.json survives stop/start on the root volume; idle never predates this boot.
+if [[ -n "$boot_id" && -n "$state_boot_id" && "$boot_id" != "$state_boot_id" ]]; then
+	last_activity=$boot_time
+	failures=0
+	last_restart=0
+	rm -f "${AGENT_HOST_STATE_DIR}/notified-idle-"* 2>/dev/null || true
+fi
+if [[ "$boot_time_known" == 1 ]] && ((last_activity < boot_time)); then
+	last_activity=$boot_time
+fi
+if ((last_activity > now)); then
+	last_activity=$now
+fi
 
 runtime_name=unknown
 runtime_json=''
@@ -132,14 +147,6 @@ if shell_sessions_active; then
 fi
 core_signals=$(printf '{"shell_sessions_active":%s,"runtime_status":"%s"}' "$shell_active" "$runtime_status")
 
-# Only a running agent keeps the host alive (plan decision 6). Interactive
-# shells are reported in core_signals for diagnostics but do not reset idle.
-if [[ "$runtime_active" == 1 ]]; then
-	last_activity=$now
-	# A new activity episode should warn again when it next approaches T-5.
-	rm -f "${AGENT_HOST_STATE_DIR}/notified-idle-${boot_time}-"* 2>/dev/null || true
-fi
-
 pinned=0
 idle_tag=$(imds_tag IdleShutdown 2>/dev/null || true)
 if [[ "$idle_tag" == disabled ]]; then
@@ -165,6 +172,17 @@ for lease in "$AGENT_HOST_RUN_DIR"/setup-holds/session.*; do
 		setup_hold_active=1; break
 	fi
 done
+
+# A running agent counts as workload activity. Operator keep-alive signals
+# (setup lease, hold, pin) also refresh the baseline so that when they end the
+# host gets the full idle window and the T-5 warning. Interactive shells and SSM
+# sessions are reported but never reset idle.
+if [[ "$runtime_active" == 1 || "$setup_hold_active" == 1 ||
+	"$hold_active" == 1 || "$pinned" == 1 ]]; then
+	last_activity=$now
+	# A new activity episode should warn again when it next approaches T-5.
+	rm -f "${AGENT_HOST_STATE_DIR}/notified-idle-${boot_time}-"* 2>/dev/null || true
+fi
 
 uptime_seconds=$((now - boot_time))
 idle_seconds=$((now - last_activity))
@@ -236,15 +254,16 @@ if command -v jq >/dev/null 2>&1; then
 		--argjson pinned "$pinned" \
 		--arg decision "$decision" \
 		--arg reason "$reason" \
+		--arg boot_id "$boot_id" \
 		--argjson last_activity "$last_activity" \
 		--argjson failures "$failures" \
 		--argjson last_restart "$last_restart" \
 		--argjson uptime_seconds "$uptime_seconds" \
-		'{runtime:$runtime,idle_seconds:$idle_seconds,core_signals:$core_signals,runtime_signals:$runtime_signals,runtime_reasons:$runtime_reasons,hold_until:$hold_until,pinned:($pinned==1),decision:$decision,reason:$reason,last_activity:$last_activity,failures:$failures,last_restart:$last_restart,uptime_seconds:$uptime_seconds,updated_at:(now|floor)}')
+		'{runtime:$runtime,idle_seconds:$idle_seconds,core_signals:$core_signals,runtime_signals:$runtime_signals,runtime_reasons:$runtime_reasons,hold_until:$hold_until,pinned:($pinned==1),decision:$decision,reason:$reason,last_activity:$last_activity,failures:$failures,last_restart:$last_restart,boot_id:$boot_id,uptime_seconds:$uptime_seconds,updated_at:(now|floor)}')
 else
-	state=$(printf '{"runtime":"%s","idle_seconds":%s,"core_signals":{},"runtime_signals":{},"hold_until":%s,"pinned":%s,"decision":"%s","reason":"%s","last_activity":%s,"failures":%s,"last_restart":%s,"uptime_seconds":%s}' \
+	state=$(printf '{"runtime":"%s","idle_seconds":%s,"core_signals":{},"runtime_signals":{},"hold_until":%s,"pinned":%s,"decision":"%s","reason":"%s","last_activity":%s,"failures":%s,"last_restart":%s,"boot_id":"%s","uptime_seconds":%s}' \
 		"$runtime_name" "$idle_seconds" "$hold_until" "$pinned" "$decision" "$reason" \
-		"$last_activity" "$failures" "$last_restart" "$uptime_seconds")
+		"$last_activity" "$failures" "$last_restart" "$boot_id" "$uptime_seconds")
 fi
 write_state "$state_file" "$state"
 

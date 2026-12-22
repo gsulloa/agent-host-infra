@@ -18,6 +18,7 @@ AGENT_HOST_IMDS_TAG_DIR=${AGENT_HOST_IMDS_TAG_DIR:-}
 AGENT_HOST_LOCK_FILE=${AGENT_HOST_LOCK_FILE:-/run/agent-host/idle.lock}
 AGENT_HOST_NOW=${AGENT_HOST_NOW:-}
 AGENT_HOST_BOOT_TIME=${AGENT_HOST_BOOT_TIME:-}
+AGENT_HOST_BOOT_ID=${AGENT_HOST_BOOT_ID:-}
 AGENT_HOST_SHELL_SESSIONS=${AGENT_HOST_SHELL_SESSIONS:-}
 
 log() {
@@ -41,6 +42,35 @@ agent_host_now() {
 	else
 		date +%s
 	fi
+}
+
+# Boot epoch. /proc/stat btime is a fixed kernel value; `uptime -s` is derived
+# from now - /proc/uptime and may jitter by a second between calls.
+agent_host_boot_time() {
+	local value
+	if [[ -n "$AGENT_HOST_BOOT_TIME" ]]; then
+		printf '%s\n' "$AGENT_HOST_BOOT_TIME"
+		return 0
+	fi
+	value=$(awk '$1 == "btime" { print $2; exit }' /proc/stat 2>/dev/null || true)
+	if [[ ! "$value" =~ ^[1-9][0-9]*$ ]]; then
+		value=$(date -d "$(uptime -s 2>/dev/null)" +%s 2>/dev/null || true)
+	fi
+	if [[ ! "$value" =~ ^[1-9][0-9]*$ ]]; then
+		value=$(stat -c %Y /proc/1 2>/dev/null || true)
+	fi
+	[[ "$value" =~ ^[1-9][0-9]*$ ]] || return 1
+	printf '%s\n' "$value"
+}
+
+# Kernel boot id; changes on every boot. Tests override AGENT_HOST_BOOT_ID.
+agent_host_boot_id() {
+	local value=${AGENT_HOST_BOOT_ID:-}
+	if [[ -z "$value" && -r /proc/sys/kernel/random/boot_id ]]; then
+		value=$(head -c 64 /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '[:space:]' || true)
+	fi
+	[[ "$value" =~ ^[A-Za-z0-9-]{1,64}$ ]] || return 1
+	printf '%s\n' "$value"
 }
 
 aws_region() {
@@ -161,14 +191,26 @@ shell_sessions_active() {
 # are resolved here so callers only describe the metric itself.
 publish_metrics() {
 	[[ "$AGENT_HOST_METRICS" == "on" ]] || return 0
-	command -v aws >/dev/null 2>&1 || return 0
-	command -v jq >/dev/null 2>&1 || return 0
+	if ! command -v aws >/dev/null 2>&1; then
+		log warn 'metrics skipped: aws CLI not found'
+		return 0
+	fi
+	if ! command -v jq >/dev/null 2>&1; then
+		log warn 'metrics skipped: jq not found'
+		return 0
+	fi
 
 	local instance_id payload
-	instance_id=$(agent_host_instance_id 2>/dev/null) || return 0
-	payload=$(jq -cn --arg id "$instance_id" --argjson metrics "$1" '
+	if ! instance_id=$(agent_host_instance_id 2>/dev/null); then
+		log warn 'metrics skipped: no instance id from IMDS'
+		return 0
+	fi
+	if ! payload=$(jq -cn --arg id "$instance_id" --argjson metrics "$1" '
 		[$metrics[] | . + {Dimensions: [{Name: "InstanceId", Value: $id}]}]
-	') || return 0
+	' 2>/dev/null); then
+		log warn 'metrics skipped: invalid metric payload'
+		return 0
+	fi
 	aws_cli cloudwatch put-metric-data --namespace AgentHost \
 		--metric-data "$payload" >/dev/null 2>&1 || log warn 'could not publish metrics'
 }

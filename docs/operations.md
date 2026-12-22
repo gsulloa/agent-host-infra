@@ -45,6 +45,25 @@ The `agent-host-idle.timer` runs the watcher every 60 s. It shuts down when:
 Exceptions: the first `boot_grace_minutes` (15), an `IdleShutdown=disabled`
 pin, or a future hold file. A T-5 warning is sent once per idle episode.
 
+Idle time is counted from the last activity **of this boot**, never from before
+it: `state.json` survives stop/start on the root volume, so the watcher clamps
+`last_activity` to the boot time and discards the counters of a previous boot
+(`state.json` stores the kernel `boot_id`). A host started and left unused shuts
+down `idle_minutes` (30) after boot, with the T-5 warning at 25.
+
+What counts as activity (refreshes the idle counter on every tick): a running
+agent (adapter `active:true`), the `make setup` lease, a live hold and the pin.
+When any of them ends there are a full `idle_minutes` left, with the T-5 warning.
+
+What does **not** count: SSM sessions (`make connect`, `make ssh`, the terminal
+left open after the `make setup` wizard finishes), SSH, open port-forwards
+without agent traffic, and polling from the control app. For long interactive
+work use `make hold ARGS=2h`.
+
+If the watcher cannot publish metrics (missing `aws`/`jq`, no IMDS), it logs a
+`metrics skipped: ...` warning (see `make logs ARGS=idle`); the heartbeat alarm
+could then stop the host.
+
 `activity.sh` failure, timeout, missing log or invalid JSON is treated as
 inactive; a broken adapter must not pin the host on. Three consecutive unknown
 results restart `agent-host-runtime` at most once per hour.
@@ -56,7 +75,9 @@ make hold ARGS=2h30m   # 30m, 1h, 2h30m, 90s
 ```
 
 Writes an epoch to `/var/lib/agent-host/hold-until`. Holds do not override max
-uptime. The host must be running with SSM Online (see "Logs and provisioning").
+uptime. While a hold is live it also refreshes the idle counter, so when it
+expires or is cleared `idle_minutes` more remain, with the T-5 warning. The host
+must be running with SSM Online (see "Logs and provisioning").
 
 ### Pin
 
@@ -66,7 +87,9 @@ make pin ARGS=off
 ```
 
 Creates/deletes the `IdleShutdown=disabled|enabled` instance tag. Pinning wins
-over both idle and max uptime. It needs local `ec2:CreateTags` permission and is
+over both idle and max uptime. While pinned the idle counter is refreshed, so
+removing the pin leaves `idle_minutes` more (unless max uptime is already
+exceeded). It needs local `ec2:CreateTags` permission and is
 not available through the remote-start Lambda; the phone control app
 (`docs/control-app.md`) can pin and hold.
 
@@ -525,8 +548,9 @@ expires by itself and `/run` clears at reboot. Pin retains precedence over max
 uptime; max uptime still wins over setup. A pre-existing pin can therefore keep
 the VM on after setup: it is never disabled automatically.
 
-Leaving setup releases its hold without stopping the VM or resetting the idle
-counter. The watcher may stop it at its next tick if it was already idle.
+Leaving setup releases its hold without stopping the VM. While the lease lives
+it refreshes the idle counter at each tick, so after setup ends the host keeps
+a full `idle_minutes` window with the T-5 warning.
 Use `make status` and, deliberately, `make down`. Incremental setup compute is
 up to roughly one hour per execution at configured HOURLY_PRICE, plus watcher
 cadence/startup and download/storage costs. Repeated executions, active agents
