@@ -201,12 +201,92 @@ old_refs() {
 	grep -qF 'about 7.50' docs/deployment.md
 }
 
-@test "the shrink runbook covers snapshot, copy, cutover, rollback and retirement" {
-	local s t
-	s=$(awk '/^## Shrink the data volume \(#53, human\)$/ { f = 1; next } f && /^## / { exit } f' docs/operations.md)
+# Prints the shrink runbook section of the operations doc $1.
+runbook() {
+	awk '/^## Shrink the data volume \(#53, human\)$/ { f = 1; next } f && /^## / { exit } f' "$1"
+}
+
+# Prints the lines of stdin from the first one starting with $1 up to (excluding)
+# the first later one starting with $2.
+between() {
+	awk -v a="$1" -v b="$2" 'index($0, a) == 1 { f = 1 } f && index($0, b) == 1 && !index($0, a) { exit } f' 
+}
+
+# Line number of the first line containing the fixed string $1 in stdin.
+line_of() {
+	grep -nF -m1 -- "$1" | cut -d: -f1
+}
+
+# Succeeds when the runbook in $1 has every required anchor, in order.
+runbook_ok() {
+	local s b d t n flat
+	s=$(runbook "$1")
 	[ -n "$s" ]
-	for t in 'create-snapshot' 'make hold' 'rsync -aHAX' '--checksum' 'e2label' 'agent-host-data-old' 'make provision' '### Rollback' '### Retire the old volume' 'delete-volume' 'sudo -i' 'mask --runtime' 'unmask --runtime' 'Key=Snapshot,Value=daily' 'kms-key-id'; do
-		grep -qF -- "$t" <<<"$s"
+	flat=$(tr -s '[:space:]' ' ' <<<"$s")
+	for t in 'create-snapshot' 'make hold ARGS=3h' 'rsync -aHAX' '--checksum' 'e2label' 'e2label "$OLD_DEV" agent-host-data-old' 'make provision' '### Rollback' '### Retire the old volume' 'aws ec2 delete-volume' 'sudo -i'; do
+		grep -qF -- "$t" <<<"$s" || return 1
 	done
-	run ! grep -Eq 'state rm|taint|force-unlock|-target|fuser -k' <<<"$s"
+	# Step 6 restarts from a cold boot; the new volume is encrypted with the CMK alias.
+	[[ "$flat" == *'fresh boot: `make down`, wait until the instance is `stopped`'* ]] || return 1
+	[[ "$flat" == *'--kms-key-id alias/agent-host --tag-specifications'* ]] || return 1
+	# The runtime is blocked with a temporary drop-in, never with mask.
+	grep -Eq 'systemctl (un)?mask' <<<"$s" && return 1
+	[ "$(grep -c "printf '\[Unit\]\\\\nRefuseManualStart=yes\\\\n' > /run/systemd/system/agent-host-runtime.service.d/53-migration.conf" <<<"$s")" -ge 2 ] || return 1
+	[ "$(grep -c 'rm -f /run/systemd/system/agent-host-runtime.service.d/53-migration.conf' <<<"$s")" -ge 3 ] || return 1
+	grep -qF 'systemctl show -p RefuseManualStart agent-host-runtime.service   # must print RefuseManualStart=yes' <<<"$s" || return 1
+	# Step 12 removes the drop-in before the label swap ends and before make provision.
+	n=$(line_of 'rm -f /run/systemd/system/agent-host-runtime.service.d/53-migration.conf' <<<"$s")
+	[ -n "$n" ] && [ "$n" -lt "$(line_of '13. On the workstation run `make provision`' <<<"$s")" ] || return 1
+	# Rollback B: copy back to the old volume before relabeling.
+	b=$(between '- **B.' '- **C.' <<<"$s")
+	[ -n "$b" ]
+	[ "$(line_of '/home/agent/ /mnt/agent-host-data-old/' <<<"$b")" -lt "$(line_of 'e2label "$NEW_DEV" agent-host-data-new' <<<"$b")" ] || return 1
+	# Rollback D: project tags so DLM and the budget see the restored volume.
+	d=$(between '- **D.' '- Terraform:' <<<"$s")
+	for t in 'Key=Project,Value=agent-host}' 'Key=Snapshot,Value=daily}'; do
+		grep -qF -- "$t" <<<"$d" || return 1
+	done
+	grep -qF 'OLD_VOL' <<<"$d" || return 1
+	grep -qF 'OLD_DEV' <<<"$(between '- **C.' '- **D.' <<<"$s")" || return 1
+	! grep -Eq 'state rm|taint|force-unlock|-target|fuser -k' <<<"$s"
+}
+
+# Moves the copy-back line of Rollback B after the relabel to invert the order.
+invert_rollback_b() {
+	awk '
+		index($0, "/home/agent/ /mnt/agent-host-data-old/") && !done { held = $0; done = 1; next }
+		{ print }
+		index($0, "e2label \"$NEW_DEV\" agent-host-data-new") { print held }
+	' "$1" >"$BATS_TEST_TMPDIR/operations.md"
+}
+
+@test "the shrink runbook covers snapshot, copy, cutover, rollback and retirement" {
+	run runbook_ok docs/operations.md
+	[ "$status" -eq 0 ]
+}
+
+@test "the runbook checks fail when a safeguard is removed or misplaced" {
+	local f=docs/operations.md
+	mutate $f 'RefuseManualStart=yes' 'X' '    printf'
+	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
+	mutate $f 'RefuseManualStart=yes' 'X' '  printf'
+	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
+	mutate $f 'rm -f /run/systemd/system/agent-host-runtime.service.d/53-migration.conf' 'true'
+	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
+	mutate $f 'systemctl show -p RefuseManualStart' 'systemctl is-active'
+	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
+	mutate $f 'alias/agent-host --tag' 'alias/wrong --tag'
+	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
+	mutate $f 'Key=Project,Value=agent-host},' '' "  'ResourceType=volume"
+	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
+	mutate $f '`make down`, wait' 'wait'
+	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
+	invert_rollback_b $f
+	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
+	mutate $f 'e2label "$OLD_DEV" agent-host-data-old' 'true'
+	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
+	mutate $f 'make hold ARGS=3h' 'make hold'
+	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
+	mutate $f 'systemctl stop agent-host-runtime.service' 'systemctl mask --runtime --now agent-host-runtime.service'
+	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
 }

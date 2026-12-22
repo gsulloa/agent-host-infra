@@ -654,12 +654,23 @@ one is attached and blank.
    Used must be below 80 % of available.
 9. Hot copy with the runtime up:
    `rsync -aHAX --numeric-ids --delete /home/agent/ /mnt/agent-host-data-new/`.
-10. Quiesce: `systemctl mask --runtime --now agent-host-runtime.service`
-    (stops it and keeps `agent-host-idle-check`, which restarts the runtime
-    after repeated probe failures, from starting it again until step 12 or a
-    rollback unmasks it). Close sessions of the `agent` user, and check that
-    `pgrep -u agent` and `fuser -vm /home/agent` print nothing. Do not kill
-    processes with `fuser`.
+10. Quiesce. Masking the unit has no effect here because it lives in
+    `/etc/systemd/system`, so block restarts with a temporary drop-in under
+    `/run` (it disappears on reboot). `agent-host-idle-check` restarts the
+    runtime after repeated probe failures; the drop-in makes that restart fail
+    until step 12 or a rollback removes it:
+
+    ```sh
+    install -d /run/systemd/system/agent-host-runtime.service.d
+    printf '[Unit]\nRefuseManualStart=yes\n' > /run/systemd/system/agent-host-runtime.service.d/53-migration.conf
+    systemctl daemon-reload
+    systemctl stop agent-host-runtime.service
+    systemctl show -p RefuseManualStart agent-host-runtime.service   # must print RefuseManualStart=yes
+    ! systemctl start agent-host-runtime.service                      # must be refused
+    ```
+
+    Close sessions of the `agent` user, and check that `pgrep -u agent` and
+    `fuser -vm /home/agent` print nothing. Do not kill processes with `fuser`.
 11. Final copy and verification:
 
     ```sh
@@ -669,8 +680,9 @@ one is attached and blank.
     stat -c '%u:%g %a' /home/agent /mnt/agent-host-data-new                       # equal
     ```
 
-    On any difference repeat steps 10 and 11 (confirm the runtime is still
-    masked and stopped) or go to Rollback A.
+    On any difference repeat steps 10 and 11 (confirm that
+    `systemctl show -p RefuseManualStart agent-host-runtime.service` still
+    prints `yes` and the runtime is stopped) or go to Rollback A.
 
 ### Cutover
 
@@ -686,11 +698,13 @@ one is attached and blank.
     cp -p /etc/fstab /etc/fstab.pre-53
     sed -i "\|^UUID=${OLD_UUID}[[:space:]]\{1,\}/home/agent[[:space:]]|d" /etc/fstab
     grep -n '/home/agent' /etc/fstab   # must print nothing
+    rm -f /run/systemd/system/agent-host-runtime.service.d/53-migration.conf
+    rmdir --ignore-fail-on-non-empty /run/systemd/system/agent-host-runtime.service.d
     systemctl daemon-reload
-    systemctl unmask --runtime agent-host-runtime.service
     ```
 
-    `make provision` starts the runtime again once the new volume is mounted.
+    Removing the drop-in before `make provision` is required: with it in place
+    provisioning cannot start the runtime. `make provision` starts the runtime again once the new volume is mounted.
     If the relabel is left half done (no `agent-host-data` label), the mount
     helper sees a data-sized disk with an ext4 signature and aborts; it never
     formats.
@@ -712,13 +726,15 @@ one is attached and blank.
 ### Rollback
 
 - **A. Before the cutover** (failure in steps 7-11): `umount
-  /mnt/agent-host-data-new`, then `systemctl unmask --runtime agent-host-runtime.service` and
-  `systemctl start agent-host-runtime.service`.
+  /mnt/agent-host-data-new`, remove the drop-in
+  (`rm -f /run/systemd/system/agent-host-runtime.service.d/53-migration.conf`),
+  run `systemctl daemon-reload` and then `systemctl start
+  agent-host-runtime.service`.
   The old volume was not touched. Retry from step 8; reformat the new volume
   only after `findmnt` confirms it is unmounted and is `$NEW_DEV`.
 - **B. After the cutover, old volume still attached.** If anything was written
   to the new volume after the cutover and must be kept, copy it back first:
-  `systemctl mask --runtime --now agent-host-runtime.service`, mount the old
+  create the step 10 drop-in again and stop the runtime, mount the old
   volume aside (`install -d /mnt/agent-host-data-old && mount "$OLD_DEV"
   /mnt/agent-host-data-old`), run `rsync -aHAX --numeric-ids --delete
   /home/agent/ /mnt/agent-host-data-old/` and `umount
@@ -727,26 +743,34 @@ one is attached and blank.
 
   ```sh
   cd /
-  systemctl mask --runtime --now agent-host-runtime.service
+  install -d /run/systemd/system/agent-host-runtime.service.d
+  printf '[Unit]\nRefuseManualStart=yes\n' > /run/systemd/system/agent-host-runtime.service.d/53-migration.conf
+  systemctl daemon-reload
+  systemctl stop agent-host-runtime.service
   umount /home/agent
   e2label "$NEW_DEV" agent-host-data-new
   e2label "$OLD_DEV" agent-host-data
   cp -p /etc/fstab.pre-53 /etc/fstab
+  rm -f /run/systemd/system/agent-host-runtime.service.d/53-migration.conf
+  rmdir --ignore-fail-on-non-empty /run/systemd/system/agent-host-runtime.service.d
   systemctl daemon-reload
-  systemctl unmask --runtime agent-host-runtime.service
   ```
 
   and run `make provision`.
 - **C. Old volume detached but not deleted:** `aws ec2 attach-volume
   --volume-id "$OLD_VOL" --instance-id <instance-id> --device /dev/sdf`, then B.
+  Recompute `OLD_DEV` on the host as in step 7 (the ID is unchanged but the
+  device name may differ).
 - **D. Old volume deleted:** create a volume from the manual or a DLM snapshot in
   the host AZ (`aws ec2 create-volume --snapshot-id <snapshot-id>
   --availability-zone <az> --volume-type gp3 --encrypted --kms-key-id
   alias/agent-host --tag-specifications
-  'ResourceType=volume,Tags=[{Key=Name,Value=agent-host-data},{Key=Project,Value=agent-host},{Key=Snapshot,Value=daily}]'`),
+  'ResourceType=volume,Tags=[{Key=Name,Value=agent-host-data},{Key=Project,Value=agent-host},{Key=ManagedBy,Value=terraform},{Key=Snapshot,Value=daily}]'`),
   using the project CMK alias (`alias/<name>`, the one `envs/prod` reads,
-  `agent-host` by default) and the same tags Terraform sets, so DLM and the
-  budget filter see it. Attach it at `/dev/sdf`, then B.
+  `agent-host` by default). `Snapshot=daily` is what DLM targets and `Project`
+  is what the budget filter uses; add any extra `tags` from your tfvars too.
+  Attach it at `/dev/sdf`, then set `OLD_VOL` to the restored volume ID and
+  recompute `OLD_DEV` as in step 7 (both differ from the original), then B.
 - Terraform: rollback does not touch the state. `data_v2` stays managed
   (attached, unmounted, about 2.40 USD/month). Abandoning the shrink for good
   (re-adopting the old volume with `import`) needs a new issue and human review;
