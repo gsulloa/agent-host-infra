@@ -23,6 +23,11 @@ variable "kms_key_arn" {
   type        = string
 }
 
+variable "alerts_topic_arn" {
+  description = "SNS topic ARN notified by the auth-failure alarm (encrypted with the CMK)."
+  type        = string
+}
+
 variable "instance_hourly_usd" {
   description = "Reference hourly price used for cost estimates."
   type        = number

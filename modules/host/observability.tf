@@ -1,7 +1,6 @@
-#trivy:ignore:AVD-AWS-0136:AWS-managed SNS key avoids coupling the CMK policy to SNS
 resource "aws_sns_topic" "alerts" {
   name              = "${var.name}-alerts"
-  kms_master_key_id = "alias/aws/sns"
+  kms_master_key_id = var.kms_key_arn
   tags              = var.tags
 }
 
@@ -12,7 +11,7 @@ resource "aws_sns_topic_subscription" "email" {
   endpoint  = var.alert_email
 }
 
-data "aws_iam_policy_document" "sns_events" {
+data "aws_iam_policy_document" "alerts_topic" {
   statement {
     sid       = "AllowAccountOwner"
     actions   = ["sns:Publish", "sns:Subscribe", "sns:GetTopicAttributes"]
@@ -36,15 +35,44 @@ data "aws_iam_policy_document" "sns_events" {
 
     condition {
       test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+
+    condition {
+      test     = "StringEquals"
       variable = "aws:SourceArn"
       values   = [aws_cloudwatch_event_rule.state_change.arn]
+    }
+  }
+
+  statement {
+    sid       = "AllowCloudWatchAlarmsPublish"
+    actions   = ["sns:Publish"]
+    resources = [aws_sns_topic.alerts.arn]
+
+    principals {
+      type        = "Service"
+      identifiers = ["cloudwatch.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:aws:cloudwatch:${var.region}:${data.aws_caller_identity.current.account_id}:alarm:${var.name}-*"]
     }
   }
 }
 
 resource "aws_sns_topic_policy" "alerts" {
   arn    = aws_sns_topic.alerts.arn
-  policy = data.aws_iam_policy_document.sns_events.json
+  policy = data.aws_iam_policy_document.alerts_topic.json
 }
 
 # Safety net A: the idle watcher stopped publishing heartbeats while the
@@ -93,7 +121,7 @@ resource "aws_cloudwatch_composite_alarm" "heartbeat" {
     "ALARM(${aws_cloudwatch_metric_alarm.cpu_present.alarm_name})",
   ])
 
-  alarm_actions = [aws_lambda_function.heartbeat_stop.arn]
+  alarm_actions = [aws_lambda_function.heartbeat_stop.arn, aws_sns_topic.alerts.arn]
   tags          = var.tags
 
   depends_on = [aws_lambda_permission.heartbeat_stop]
@@ -116,7 +144,7 @@ resource "aws_cloudwatch_metric_alarm" "cpu_idle" {
   threshold           = 3
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "notBreaching"
-  alarm_actions       = ["arn:aws:automate:${var.region}:ec2:stop"]
+  alarm_actions       = ["arn:aws:automate:${var.region}:ec2:stop", aws_sns_topic.alerts.arn]
   tags                = var.tags
 }
 

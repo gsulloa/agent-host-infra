@@ -99,10 +99,11 @@ añadir uno está en [docs/runtimes.md](docs/runtimes.md).
 5. **Encendido remoto** (opcional): Function URL + token; ver
    [docs/remote-start.md](docs/remote-start.md).
 
-Para preparar su entorno personal después de desplegar el bundle actualizado:
+Para preparar su entorno personal después de desplegar el bundle actualizado
+(sustituya `<perfil>` por su perfil de AWS CLI):
 
 ```sh
-AWS_PROFILE=GulloaAdmin make setup
+AWS_PROFILE=<perfil> make setup
 ```
 
 El asistente enciende y espera el host, verifica que la sesión no tenga logging
@@ -138,7 +139,8 @@ formatea Terraform y Bash. `make runtime-check` corre el contrato de runtimes.
 Lee [CLAUDE.md](CLAUDE.md), el [contrato del pipeline](.claude/pipeline/PIPELINE.md)
 y la [política de modelos](.claude/pipeline/MODELS.md). Los agentes implementan
 solo el plan aprobado en su rama, ejecutan `make check`, commitean y entregan
-handoff. Planner/coder/reviewer no publican ni operan AWS, salvo los comentarios
+handoff. El plan se escribe en `.claude/plans/` del worktree (ignorado por git) y
+la PR resume su alcance, decisiones, costos y blast radius. Planner/coder/reviewer no publican ni operan AWS, salvo los comentarios
 de revisión autorizados. Solo el orquestador publica/mergea bajo los gates.
 Desplegar requiere una solicitud explícita independiente del pipeline.
 
@@ -162,6 +164,21 @@ Las reglas de comandos de Codex bloquean acciones destructivas; AWS normal,
 del repo. El sandbox y las aprobaciones del entorno siguen aplicando. Reinicia
 la sesión tras cambiar reglas; detalles y límites en
 [CODEX.md](.claude/pipeline/CODEX.md#alcance-de-las-restricciones).
+
+### Datos personales
+
+`tests/static/personal-data.bats` falla si un archivo versionado contiene rutas
+`/Users/<usuario>`, perfiles AWS que no sean placeholders (`<perfil>`,
+`example`), emails reales, account IDs, instance IDs o Function URLs. Use
+placeholders en docs y valores ficticios en tests (`123456789012`,
+`i-0123456789abcdef0`, `@example.invalid`).
+
+Antes de commitear, configure en este repo el email noreply de GitHub
+(Settings → Emails muestra el ID):
+
+```sh
+git config user.email '<id>+<usuario>@users.noreply.github.com'
+```
 
 ## Costos
 

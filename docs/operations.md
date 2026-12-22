@@ -333,6 +333,18 @@ host only, 14-day CMK-encrypted logs), not through the EC2 automate action. The
 host installs AWS CLI v2 from the official installer at first boot because
 Ubuntu 24.04 has no `awscli` apt package.
 
+The alarms `<name>-heartbeat`, `<name>-cpu-idle` and `<name>-control-auth-failed`
+and the EC2 state changes notify the SNS topic `<name>-alerts`, which is
+encrypted with the CMK.
+
+After the first apply, verify with a manual stop/start that the email arrives
+and `FailedInvocations` of the `<name>-ec2-state-change` rule stays at 0. If
+EventBridge delivery fails, remove the `aws:SourceAccount` condition from the
+`AllowEventBridgePublish` statement of the topic policy
+(`modules/host/observability.tf`), keeping `aws:SourceArn`. If CloudWatch alarm
+delivery fails with KMS AccessDenied, remove `aws:SourceArn` from the
+`AllowCloudWatchAlarmsViaSns` key policy statement first.
+
 ## Deploy (plan and apply)
 
 Deploying requires an explicit user request (see the next section). Pass
@@ -513,11 +525,12 @@ for `agent`; add it manually if you want other repos to avoid SSH too.
 ## Interactive personal setup
 
 After an explicitly authorized deployment/provisioning has installed the updated
-bundle, run from a real terminal on the workstation:
+bundle, run from a real terminal on the workstation (replace `<profile>` with
+your AWS CLI profile):
 
 ```sh
-AWS_PROFILE=GulloaAdmin make setup
-# equivalent: AWS_PROFILE=GulloaAdmin ./bin/agent-host setup
+AWS_PROFILE=<profile> make setup
+# equivalent: AWS_PROFILE=<profile> ./bin/agent-host setup
 ```
 
 This preserves the selected profile, starts the host if needed, waits for SSM

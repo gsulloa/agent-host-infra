@@ -6,6 +6,8 @@ con apagado por inactividad. Conversación y planes en español; código claro.
 Leer `.claude/pipeline/PIPELINE.md` y `.claude/pipeline/MODELS.md` antes de actuar.
 Base main; trabajar en rama por issue. Planner planifica, coder implementa y
 commitea, reviewer verifica y comenta; solo el orquestador hace push/PR/merge.
+El plan vive en `.claude/plans/` del worktree (ignorado, no se commitea) y
+su resumen queda en el cuerpo de la PR.
 Merge squash solo con WORKS, make check-strict verde sobre HEAD actual y PR ready.
 Una ronda de fix y una re-verificación. Bloqueos: `BLOCKED — QUESTIONS:`.
 

@@ -165,6 +165,7 @@ module "control_app" {
   instance_id         = module.host.instance_id
   instance_arn        = module.host.instance_arn
   kms_key_arn         = data.aws_kms_alias.agent_host.target_key_arn
+  alerts_topic_arn    = module.host.alerts_topic_arn
   instance_hourly_usd = var.instance_hourly_usd
   ebs_gb              = var.root_volume_gb + var.data_volume_gb
   max_uptime_hours    = var.max_uptime_hours

@@ -15,11 +15,11 @@ command documents, two SecureString secrets and an auth-failure alarm. See
 - `aws_ssm_parameter.{token,session_key}`: `REPLACE_ME`, `ignore_changes`,
   `prevent_destroy`.
 - `aws_iam_role.control` with an inline policy, log group (14 days, encrypted with the CMK), metric
-  filter and alarm without actions.
+  filter and alarm notifying the alerts topic.
 
 ## Inputs and outputs
 
-See `variables.tf` and `outputs.tf`. `function_url` is sensitive.
+See `variables.tf` and `outputs.tf`. `alerts_topic_arn` is the SNS topic notified by the auth-failure alarm. `function_url` is sensitive.
 
 ## IAM and blast radius
 

@@ -11,12 +11,15 @@ Python 3.12 handler for the remote-start Function URL. Deployed by
 | `GET` | `{status, instance_id, state}` |
 | other | `405 {"status":"method_not_allowed"}` |
 | bad/missing bearer | `401 {"status":"unauthorized"}` before any EC2 call |
+| unusable token in SSM (placeholder, empty, < 32 chars) | `401 {"status":"unauthorized"}` and log `{"event":"misconfigured"}` |
 | missing env | `500 {"status":"misconfigured"}` |
 | AWS failure | `502 {"status":"aws_error"}` |
 
 The `Authorization` header is matched case-insensitively, must start with
-`Bearer `, and is compared with `hmac.compare_digest`. The token comes from the
-`TOKEN_PARAM_NAME` SecureString. Request headers are never logged.
+`Bearer `, and is compared as SHA-256 digests with `hmac.compare_digest`; tokens longer than
+256 characters are rejected. The token comes from the `TOKEN_PARAM_NAME`
+SecureString. The expected token is cached for at most 300 s; unusable values
+and errors are not cached. Request headers are never logged.
 
 ## Environment
 
@@ -28,6 +31,7 @@ The `Authorization` header is matched case-insensitively, must start with
 
 ```sh
 python3 -m py_compile lambda/start.py
+python3 tests/static/start_handler_test.py
 ```
 
 ## lambda/stop.py
