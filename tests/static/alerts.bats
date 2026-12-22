@@ -23,6 +23,9 @@ block() { awk -v start="$1" '$0 ~ start { f = 1 } f { print } f && /^}/ { exit }
 	echo "$b" | grep -q '"events.amazonaws.com"'
 	[ "$(echo "$b" | grep -c 'aws:SourceArn')" -eq 2 ]
 	[ "$(echo "$b" | grep -c 'aws:SourceAccount')" -eq 2 ]
+	echo "$b" | grep -qF 'values   = [aws_cloudwatch_event_rule.state_change.arn]'
+	echo "$b" | grep -qF 'values   = ["arn:aws:cloudwatch:${var.region}:${data.aws_caller_identity.current.account_id}:alarm:${var.name}-*"]'
+	run ! grep -E 'values *= *\["\*"\]' <<<"$b"
 	echo "$b" | grep -qF ':alarm:${var.name}-*'
 	# No unconditioned wildcard principal.
 	run ! grep -E 'identifiers *= *\["\*"\]' <<<"$b"
@@ -37,8 +40,13 @@ block() { awk -v start="$1" '$0 ~ start { f = 1 } f { print } f && /^}/ { exit }
 	echo "$b" | grep -q '"cloudwatch.amazonaws.com"'
 	echo "$b" | grep -q '"events.amazonaws.com"'
 	echo "$b" | grep -qF ':alarm:${var.name}-*'
-	echo "$b" | grep -qF ':rule/${var.name}-*'
-	[ "$(echo "$b" | grep -c '"aws:SourceAccount"')" -ge 2 ]
+	[ "$(echo "$b" | grep -c '"aws:SourceAccount"')" -ge 1 ]
+	cw=$(echo "$b" | awk 'index($0, "\"AllowCloudWatchAlarmsViaSns\"") { f = 1 } f { print } f && /^      },?$/ { exit }')
+	echo "$cw" | grep -qF '"aws:SourceAccount" = local.account_id'
+	echo "$cw" | grep -qF '"aws:SourceArn" = "arn:aws:cloudwatch:${var.region}:${local.account_id}:alarm:${var.name}-*"'
+	# EventBridge: AWS does not support aws:Source* in the KMS policy for it.
+	eb=$(echo "$b" | awk 'index($0, "\"AllowEventBridgeRulesViaSns\"") { f = 1 } f { print } f && /^      },?$/ { exit }')
+	run ! grep -E 'aws:Source|Condition' <<<"$eb"
 	# The service statements never get admin or re-encrypt actions.
 	for sid in AllowCloudWatchAlarmsViaSns AllowEventBridgeRulesViaSns; do
 		s=$(echo "$b" | awk -v sid="\"$sid\"" 'index($0, sid) { f = 1 } f { print } f && /^      },?$/ { exit }')

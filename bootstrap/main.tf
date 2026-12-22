@@ -68,9 +68,13 @@ resource "aws_kms_key" "agent_host" {
         }
       },
       # CloudWatch alarms and EventBridge rules publish to the alerts SNS topic,
-      # which is encrypted with this key; SNS calls KMS on their behalf. Scoped
-      # to this account and to project-named alarms/rules (confused deputy).
-      # If deliveries fail with KMS AccessDenied, drop aws:SourceArn first.
+      # which is encrypted with this key; SNS calls KMS on their behalf.
+      # CloudWatch is scoped to this account and to project-named alarms
+      # (confused deputy); if deliveries fail with KMS AccessDenied, drop
+      # aws:SourceArn first. EventBridge has no Condition on purpose: AWS
+      # documents aws:SourceAccount/SourceArn/SourceOrgID as unsupported in
+      # the KMS policy for EventBridge-to-encrypted-topic delivery. The topic
+      # policy still limits who may publish.
       {
         Sid       = "AllowCloudWatchAlarmsViaSns"
         Effect    = "Allow"
@@ -88,10 +92,6 @@ resource "aws_kms_key" "agent_host" {
         Principal = { Service = "events.amazonaws.com" }
         Action    = ["kms:Decrypt", "kms:GenerateDataKey*"]
         Resource  = "*"
-        Condition = {
-          StringEquals = { "aws:SourceAccount" = local.account_id }
-          ArnLike      = { "aws:SourceArn" = "arn:aws:events:${var.region}:${local.account_id}:rule/${var.name}-*" }
-        }
       },
     ]
   })
