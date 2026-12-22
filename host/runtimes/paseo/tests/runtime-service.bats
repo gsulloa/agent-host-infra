@@ -50,3 +50,19 @@ FAKE
 
 	[ "$status" -eq 0 ]
 }
+
+@test "owner socket directory lives outside PrivateTmp" {
+	unit="$RUNTIME_DIR/runtime.service"
+
+	grep -qx 'RuntimeDirectory=agent-host-runtime' "$unit"
+	grep -qx 'RuntimeDirectoryMode=0700' "$unit"
+	grep -qx 'Environment=XDG_RUNTIME_DIR=/run/agent-host-runtime' "$unit"
+	grep -qx 'PrivateTmp=true' "$unit"
+	grep -qx 'ProtectSystem=full' "$unit"
+	grep -qx 'NoNewPrivileges=true' "$unit"
+	grep -qx 'User=agent' "$unit"
+}
+
+@test "sandbox is not relaxed" {
+	run ! grep -Eq '^(PrivateTmp=(false|no)|ProtectSystem=(false|no)|NoNewPrivileges=(false|no))' "$RUNTIME_DIR/runtime.service"
+}
