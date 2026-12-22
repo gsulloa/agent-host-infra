@@ -94,10 +94,11 @@ añadir uno está en [docs/runtimes.md](docs/runtimes.md).
 5. **Encendido remoto** (opcional): Function URL + token; ver
    [docs/remote-start.md](docs/remote-start.md).
 
-Para preparar su entorno personal después de desplegar el bundle actualizado:
+Para preparar su entorno personal después de desplegar el bundle actualizado
+(sustituya `<perfil>` por su perfil de AWS CLI):
 
 ```sh
-AWS_PROFILE=GulloaAdmin make setup
+AWS_PROFILE=<perfil> make setup
 ```
 
 El asistente enciende y espera el host, verifica que la sesión no tenga logging
@@ -157,6 +158,21 @@ Las reglas de comandos de Codex bloquean acciones destructivas; AWS normal,
 del repo. El sandbox y las aprobaciones del entorno siguen aplicando. Reinicia
 la sesión tras cambiar reglas; detalles y límites en
 [CODEX.md](.claude/pipeline/CODEX.md#alcance-de-las-restricciones).
+
+### Datos personales
+
+`tests/static/personal-data.bats` falla si un archivo versionado contiene rutas
+`/Users/<usuario>`, perfiles AWS que no sean placeholders (`<perfil>`,
+`example`), emails reales, account IDs, instance IDs o Function URLs. Use
+placeholders en docs y valores ficticios en tests (`123456789012`,
+`i-0123456789abcdef0`, `@example.invalid`).
+
+Antes de commitear, configure en este repo el email noreply de GitHub
+(Settings → Emails muestra el ID):
+
+```sh
+git config user.email '<id>+<usuario>@users.noreply.github.com'
+```
 
 ## Costos
 
