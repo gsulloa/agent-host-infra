@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+bats_require_minimum_version 1.5.0
 setup() {
  REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/../.." && pwd)
  TEST_TMP=$(mktemp -d)
@@ -28,20 +29,23 @@ teardown() { rm -rf "$TEST_TMP"; }
 
 @test "rejects older revisions, other upstreams or epochs and malformed values" {
  PATH="$TEST_TMP/bin:$PATH"
- for v in 1:2.43.0-1ubuntu7.3 1:2.43.0-1ubuntu7 1:2.43.1-1ubuntu1 1:2.45.0-1 1:2.42.0-1ubuntu9 2.43.0-1ubuntu7.5 '' --x '1:2.43.0-1ubuntu7.5;x' $'1:2.43.0-1ubuntu7.5\n' 12345:2.43.0-1; do
-  ! debpin_satisfied "$v" "$PIN"
+ for v in 1:2.43.0-1ubuntu7.3 1:2.43.0-1ubuntu7 1:2.43.1-1ubuntu1 1:2.45.0-1 1:2.42.0-1ubuntu9 2.43.0-1ubuntu7.5 '' --x '1:2.43.0-1ubuntu7.5;x' $'1:2.43.0-1ubuntu7.5\n' 12345:2.43.0-1 1:2.43.0~rc1-1 1:2.43.0-1ubuntu7.4~24.04; do
+  run ! debpin_satisfied "$v" "$PIN"
  done
 }
 
 @test "does not call dpkg when the upstream differs" {
  PATH="$TEST_TMP/bin:$PATH"
- ! debpin_satisfied 1:2.45.0-1 "$PIN"
+ run ! debpin_satisfied 1:2.45.0-1 "$PIN"
  [ ! -s "$DPKG_CALLS" ]
 }
 
 @test "works with the real dpkg when available" {
- [ -x /usr/bin/dpkg ] || skip 'dpkg not installed'
+ command -v dpkg >/dev/null || skip 'dpkg not installed'
+ [ "$(command -v dpkg)" != "$TEST_TMP/bin/dpkg" ]
  debpin_satisfied 1:2.43.0-1ubuntu7.5 "$PIN"
- ! debpin_satisfied 1:2.43.0-1ubuntu7.3 "$PIN"
- ! debpin_satisfied 1:2.45.0-1 "$PIN"
+ run ! debpin_satisfied 1:2.43.0-1ubuntu7.3 "$PIN"
+ run ! debpin_satisfied 1:2.45.0-1 "$PIN"
+ run ! debpin_satisfied 1:2.43.0~rc1-1 "$PIN"
+ run ! debpin_satisfied 1:2.43.0-1ubuntu7.4~24.04 "$PIN"
 }

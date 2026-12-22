@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+bats_require_minimum_version 1.5.0
 setup() {
  REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/../.." && pwd)
  TEST_TMP=$(mktemp -d)
@@ -342,23 +343,23 @@ git_install_run() { run bash -c 'source "$SETUP_GIT_INSTALLER"; git_install_pack
  git_install_run
  [ "$status" -eq 0 ]
  grep -Fxq 'install -y --no-install-recommends git=1:2.43.0-1ubuntu7.5 git-man=1:2.43.0-1ubuntu7.5' "$SETUP_APT_CALLS"
- ! grep -q 'git=1:2.43.0-1ubuntu7 ' "$SETUP_APT_CALLS"
+ run ! grep -q 'git=1:2.43.0-1ubuntu7 ' "$SETUP_APT_CALLS"
 }
 
 @test "Git installer refuses offers from another upstream, foreign origin, missing git-man or architecture" {
  git_installer_fakes
  SETUP_GIT_OFFERED='1:2.43.0-1ubuntu7 1:2.45.0-1' git_install_run
  [ "$status" -eq 1 ]
- ! grep -q '^install ' "$SETUP_APT_CALLS"
+ run ! grep -q '^install ' "$SETUP_APT_CALLS"
  SETUP_GIT_ORIGIN=evil.test git_install_run
  [ "$status" -eq 1 ]
- ! grep -q '^install ' "$SETUP_APT_CALLS"
+ run ! grep -q '^install ' "$SETUP_APT_CALLS"
  SETUP_GIT_OFFERED=1:2.43.0-1ubuntu7.5 SETUP_GIT_FOREIGN_VERSION=1:2.43.0-1ubuntu7.5 git_install_run
  [ "$status" -eq 1 ]
- ! grep -q '^install ' "$SETUP_APT_CALLS"
+ run ! grep -q '^install ' "$SETUP_APT_CALLS"
  SETUP_GITMAN_MISSING=1 git_install_run
  [ "$status" -eq 1 ]
- ! grep -q '^install ' "$SETUP_APT_CALLS"
+ run ! grep -q '^install ' "$SETUP_APT_CALLS"
  SETUP_GIT_ARCH=riscv64 git_install_run
  [ "$status" -eq 1 ]
 }
@@ -368,10 +369,10 @@ git_install_run() { run bash -c 'source "$SETUP_GIT_INSTALLER"; git_install_pack
  pinned() { bash -c 'source "$SETUP_LIB"; setup_tool_pinned "$@"' _ "$@"; }
  pinned git 1:2.43.0-1ubuntu7.5 1:2.43.0-1ubuntu7.4
  pinned git 1:2.43.0-1ubuntu7.4 1:2.43.0-1ubuntu7.4
- ! pinned git 1:2.43.0-1ubuntu7.3 1:2.43.0-1ubuntu7.4
- ! pinned git 1:2.45.0-1 1:2.43.0-1ubuntu7.4
- ! pinned git '' 1:2.43.0-1ubuntu7.4
- ! pinned gh 2.106.0 2.105.0
+ run ! pinned git 1:2.43.0-1ubuntu7.3 1:2.43.0-1ubuntu7.4
+ run ! pinned git 1:2.45.0-1 1:2.43.0-1ubuntu7.4
+ run ! pinned git '' 1:2.43.0-1ubuntu7.4
+ run ! pinned gh 2.106.0 2.105.0
  pinned gh 2.105.0 2.105.0
 }
 
