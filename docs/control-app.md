@@ -68,34 +68,32 @@ errors and output.
    increase first.
 4. **P4. No name collisions.** Each command must return nothing or NotFound.
    Expected: `get-function` fails with `ResourceNotFoundException`, `get-role`
-   with `NoSuchEntity`, and the three listing commands print nothing.
+   with `NoSuchEntity`, and the two listing commands print nothing.
 
    ```sh
    aws lambda get-function --function-name agent-host-control
    aws iam get-role --role-name agent-host-control
    aws logs describe-log-groups --log-group-name-prefix /aws/lambda/agent-host-control \
      --query 'logGroups[].logGroupName' --output text
-   aws ssm describe-parameters --parameter-filters Key=Name,Option=BeginsWith,Values=/agent-host/control \
-     --query 'Parameters[].Name' --output text
    aws ssm list-documents --filters Key=Owner,Values=Self \
      --query "DocumentIdentifiers[?starts_with(Name, 'agent-host-Remote')].Name" --output text
    ```
 
-   If anything exists, do not apply; importing is a human decision.
+   If anything exists, do not apply; importing is a human decision. Existing
+   `/agent-host/control/*` parameters are fine: Terraform does not manage them
+   (#18).
 5. **P5. Plan.** Set `TF_VAR_alert_email`, then
    `terraform -chdir=envs/prod plan -out=prod.tfplan`. Expected exactly
-   `Plan: 14 to add, 0 to change, 0 to destroy.`, all under `module.control_app[0]`:
+   `Plan: 12 to add, 0 to change, 0 to destroy.`, all under `module.control_app[0]`:
    `aws_iam_role.control`, `aws_iam_role_policy.control`,
    `aws_cloudwatch_log_group.control` (with `kms_key_id` = the CMK ARN),
    `aws_lambda_function.control`, `aws_lambda_function_url.control`,
    `aws_lambda_permission.url`, `aws_lambda_permission.url_invoke`,
-   `aws_ssm_parameter.token`, `aws_ssm_parameter.session_key`,
    `aws_ssm_document.remote_status`, `aws_ssm_document.remote_hold`,
    `aws_ssm_document.remote_stop`, `aws_cloudwatch_log_metric_filter.auth_failed`
    and `aws_cloudwatch_metric_alarm.auth_failed`. Any update, replace or destroy
    (especially in `module.host`, the bundle, secrets or alerts) blocks the apply.
-   The saved plan embeds the previous state, which already holds real secrets of
-   other parameters (#18): always delete it, also if you reject the plan here.
+   The saved plan embeds the previous state: always delete it, also if you reject the plan here.
 6. **P6. Apply.** Delete the plan whether the apply succeeds, fails or is aborted:
 
    ```sh
@@ -103,8 +101,8 @@ errors and output.
    ```
 
    If you stop after P5 or interrupt the apply, still run
-   `rm -f envs/prod/prod.tfplan`. The parameters are created as `REPLACE_ME`; until
-   step 7 nobody can log in.
+   `rm -f envs/prod/prod.tfplan`. The secret parameters do not exist until
+   step 7; until then nobody can log in.
 
 ### After the apply
 
@@ -168,12 +166,11 @@ errors and output.
    ```
 
    Each loop line prints `/agent-host/control/<p>  <version>  64  False`; the
-   table shows `KeyId` `alias/agent-host` for both. The last column is `True` while the value is still the placeholder (step 7 not
-   applied). The value itself is never printed.
+   table shows `KeyId` `alias/agent-host` for both. The last column is `True` while the value is still the placeholder (before
+   step 7 `get-parameter` fails with `ParameterNotFound`). The value itself is never printed.
 
-   After the next refresh Terraform stores the decrypted values in the
-   CMK-encrypted state (tracked in #18); `ignore_changes` keeps Terraform from
-   rewriting them.
+   Terraform never reads these parameters, so their values never reach the
+   state.
 9. **Host bundle.** `agent-host-remote` is already published; if the app reports
    `update_pending`, run `make provision`.
 10. **URL.** `terraform -chdir=envs/prod output -raw control_app_url`. It is not a
@@ -206,8 +203,8 @@ errors and output.
 
 Keep the evidence free of the URL, token, cookies and account ID.
 
-- [ ] The plan matched the 14 creations; after the apply `terraform plan` shows
-  `No changes` (secrets do not drift thanks to `ignore_changes`).
+- [ ] The plan matched the 12 creations; after the apply `terraform plan` shows
+  `No changes` (the secrets are not managed by Terraform).
 - [ ] The log group uses the CMK:
   `aws logs describe-log-groups --log-group-name-prefix /aws/lambda/agent-host-control --query 'logGroups[].kmsKeyId' --output text`
   equals the CMK ARN, and the first invocations write log lines there.
@@ -350,6 +347,7 @@ The CMK already exists, so there is no extra key cost. With
 
 ## Teardown
 
-The Lambda, the Function URL and the secrets carry `prevent_destroy`. Removing
-the module requires human intervention and is not part of any automated rollback.
+The Lambda and the Function URL carry `prevent_destroy`; the secrets are
+outside Terraform and survive removing the module (a human deletes them if
+desired). Removing the module requires human intervention and is not part of any automated rollback.
 To disable quickly, use `control_app_paused = true`.

@@ -58,7 +58,7 @@ añadir uno está en [docs/runtimes.md](docs/runtimes.md).
    terraform apply
    ```
 
-3. **Secretos** (fuera del repo; Terraform crea placeholders `REPLACE_ME`):
+3. **Secretos** (fuera del repo y fuera del state; Terraform no los crea ni gestiona):
 
    Define una vez en tu shell el helper `put_agent_secret` de
    [docs/operations.md](docs/operations.md#secrets) (archivo temporal privado;
@@ -69,8 +69,8 @@ añadir uno está en [docs/runtimes.md](docs/runtimes.md).
    ```
 
    Completa también la contraseña del runtime, la autenticación de los agentes
-   elegidos y el token de remote start si se habilita. Después de sustituir los
-   placeholders, refresca el CLI y vuelve a provisionar como indica el paso 4.
+   elegidos y el token de remote start si se habilita. Después de crearlos (la lista sale de
+   `terraform output -json secret_parameter_names`), refresca el CLI y vuelve a provisionar como indica el paso 4.
    Rutas en
    [envs/prod/README.md](envs/prod/README.md).
 

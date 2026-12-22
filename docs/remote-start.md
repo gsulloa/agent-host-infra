@@ -10,8 +10,8 @@ idle; this only covers start.
 ## Option C (implemented): Lambda Function URL + bearer token
 
 1. Terraform creates the `agent-host-start` Lambda, its Function URL and the
-   SecureString `/agent-host/remote-start/token` (placeholder `REPLACE_ME`).
-2. A human sets the real token with the `put_agent_secret` helper from
+   SecureString `/agent-host/remote-start/token` is not managed by Terraform (#18).
+2. A human creates or rotates the token with the `put_agent_secret` helper from
    [operations.md](operations.md#secrets) (the value never reaches argv, history
    or the terminal):
 

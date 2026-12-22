@@ -74,3 +74,11 @@ output "control_app_session_key_param" {
   description = "SSM parameter that holds the control app cookie signing key."
   value       = try(module.control_app[0].session_key_param_name, null)
 }
+
+output "secret_parameter_names" {
+  description = "SecureString parameters a human creates out of band with put_agent_secret or put_control_secret. Names only; never values."
+  value = concat(
+    module.host.secret_parameter_names,
+    try([module.control_app[0].token_param_name, module.control_app[0].session_key_param_name], []),
+  )
+}
