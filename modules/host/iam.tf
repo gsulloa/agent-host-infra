@@ -67,6 +67,19 @@ data "aws_iam_policy_document" "host" {
     resources = [aws_sns_topic.alerts.arn]
   }
 
+  # The alerts topic is encrypted with the CMK; SNS needs a data key to publish.
+  statement {
+    sid       = "EncryptAlertsViaSns"
+    actions   = ["kms:GenerateDataKey*", "kms:Decrypt"]
+    resources = [var.kms_key_arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["sns.${var.region}.amazonaws.com"]
+    }
+  }
+
   dynamic "statement" {
     for_each = var.enable_cloudwatch_logs ? [1] : []
 
