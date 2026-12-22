@@ -11,6 +11,8 @@ debpin_upstream() {
 		epoch=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
 	fi
 	if [[ "$value" == *-* ]]; then value=${value%-*}; fi
+	# After removing the epoch and the revision the upstream must still be non-empty
+	# and start with a digit (rejects 1:abc-1 or 1:-1, which pass the first check).
 	[[ "$value" =~ ^[0-9][A-Za-z0-9.+~:-]*$ ]] || return 1
 	printf '%s:%s\n' "$((10#$epoch))" "$value"
 }
