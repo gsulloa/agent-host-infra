@@ -248,6 +248,7 @@ FAKE
  export SETUP_INPUT=''
  run python3 "$PTY" bash -c 'source "$SETUP_LIB"; setup_foreground timeout -k 1s 1 bash -c '\''[[ -t 0 && -t 1 && -t 2 ]] || exit 17; bash -c "sleep 3; touch \\"\$HOME/escaped-child\\"" & wait'\'''
  [ "$status" -eq 124 ]
+ [[ "$output" != *'0<&0'* ]]
  sleep 3
  [ ! -e "$HOME/escaped-child" ]
 }
@@ -269,16 +270,22 @@ FAKE
  [ "$before" = "$after" ]
 }
 
-@test "Git installer uses exact Ubuntu pins idempotently and refuses downgrade or foreign origin" {
+git_installer_fakes() {
  export GIT_PACKAGE_VERSION=1:2.43.0-1ubuntu7.4 SETUP_GIT_INSTALLER="$REPO_ROOT/host/agents/git/install.sh"
  export SETUP_APT_CALLS="$TEST_TMP/apt-calls"
+ : > "$SETUP_APT_CALLS"
  cat > "$TEST_TMP/bin/dpkg-query" <<'FAKE'
 #!/usr/bin/env bash
 printf '%s' "${SETUP_GIT_INSTALLED:-}"
 FAKE
  cat > "$TEST_TMP/bin/dpkg" <<'FAKE'
 #!/usr/bin/env bash
-if [[ "$1" == --print-architecture ]]; then printf '%s' "${SETUP_GIT_ARCH:-arm64}"; else [[ "${SETUP_GIT_NEWER:-0}" == 1 ]]; fi
+if [[ "$1" == --print-architecture ]]; then printf '%s' "${SETUP_GIT_ARCH:-arm64}"; exit 0; fi
+[[ "$1" == --compare-versions ]] || exit 2
+a=$2 op=$3 b=$4
+[[ "$a" != "$b" ]] || { [[ "$op" == ge ]]; exit; }
+top=$(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -1)
+if [[ "$op" == gt || "$op" == ge ]]; then [[ "$top" == "$a" ]]; else exit 2; fi
 FAKE
  cat > "$TEST_TMP/bin/apt-get" <<'FAKE'
 #!/usr/bin/env bash
@@ -286,29 +293,97 @@ printf '%s\n' "$*" >> "$SETUP_APT_CALLS"
 FAKE
  cat > "$TEST_TMP/bin/apt-cache" <<'FAKE'
 #!/usr/bin/env bash
-printf '%s | %s | https://%s/ubuntu-ports noble-updates/main arm64 Packages\n' "$2" "$GIT_PACKAGE_VERSION" "${SETUP_GIT_ORIGIN:-ports.ubuntu.com}"
+[[ "${SETUP_GITMAN_MISSING:-0}" == 1 && "$2" == git-man ]] && exit 0
+for v in ${SETUP_GIT_OFFERED:-$GIT_PACKAGE_VERSION}; do
+ printf '%s | %s | https://%s/ubuntu-ports noble-updates/main arm64 Packages\n' "$2" "$v" "${SETUP_GIT_ORIGIN:-ports.ubuntu.com}"
+done
+if [[ -n "${SETUP_GIT_FOREIGN_VERSION:-}" ]]; then
+ printf '%s | %s | https://evil.test/ubuntu noble/main arm64 Packages\n' "$2" "$SETUP_GIT_FOREIGN_VERSION"
+fi
 FAKE
  chmod +x "$TEST_TMP/bin/dpkg" "$TEST_TMP/bin/dpkg-query" "$TEST_TMP/bin/apt-get" "$TEST_TMP/bin/apt-cache"
- run bash -c 'source "$SETUP_GIT_INSTALLER"; git_install_package'
+}
+
+git_install_run() { run bash -c 'source "$SETUP_GIT_INSTALLER"; git_install_package'; }
+
+@test "Git installer installs the exact pin when absent and is idempotent" {
+ git_installer_fakes
+ git_install_run
  [ "$status" -eq 0 ]
  grep -Fxq 'install -y --no-install-recommends git=1:2.43.0-1ubuntu7.4 git-man=1:2.43.0-1ubuntu7.4' "$SETUP_APT_CALLS"
  export SETUP_GIT_INSTALLED=$GIT_PACKAGE_VERSION
  count=$(wc -l < "$SETUP_APT_CALLS")
- run bash -c 'source "$SETUP_GIT_INSTALLER"; git_install_package'
+ git_install_run
  [ "$status" -eq 0 ]
  [ "$(wc -l < "$SETUP_APT_CALLS")" = "$count" ]
- export SETUP_GIT_INSTALLED=newer SETUP_GIT_NEWER=1
- run bash -c 'source "$SETUP_GIT_INSTALLER"; git_install_package'
+}
+
+@test "Git installer accepts a newer Ubuntu revision of the same upstream without apt" {
+ git_installer_fakes
+ export SETUP_GIT_INSTALLED=1:2.43.0-1ubuntu7.5
+ git_install_run
+ [ "$status" -eq 0 ]
+ [[ "$output" == *'satisfies pin'* ]]
+ [ ! -s "$SETUP_APT_CALLS" ]
+}
+
+@test "Git installer refuses another upstream without downgrading" {
+ git_installer_fakes
+ export SETUP_GIT_INSTALLED=1:2.45.0-1
+ git_install_run
  [ "$status" -eq 1 ]
- [ "$(wc -l < "$SETUP_APT_CALLS")" = "$count" ]
- unset SETUP_GIT_INSTALLED SETUP_GIT_NEWER
- export SETUP_GIT_ORIGIN=evil.test
- run bash -c 'source "$SETUP_GIT_INSTALLER"; git_install_package'
+ [[ "$output" == *'different upstream'* ]]
+ [ ! -s "$SETUP_APT_CALLS" ]
+}
+
+@test "Git installer upgrades an old revision to the highest Ubuntu revision of the same upstream" {
+ git_installer_fakes
+ export SETUP_GIT_INSTALLED=1:2.43.0-1ubuntu7.3 SETUP_GIT_OFFERED='1:2.43.0-1ubuntu7 1:2.43.0-1ubuntu7.5'
+ git_install_run
+ [ "$status" -eq 0 ]
+ grep -Fxq 'install -y --no-install-recommends git=1:2.43.0-1ubuntu7.5 git-man=1:2.43.0-1ubuntu7.5' "$SETUP_APT_CALLS"
+ ! grep -q 'git=1:2.43.0-1ubuntu7 ' "$SETUP_APT_CALLS"
+}
+
+@test "Git installer refuses offers from another upstream, foreign origin, missing git-man or architecture" {
+ git_installer_fakes
+ SETUP_GIT_OFFERED='1:2.43.0-1ubuntu7 1:2.45.0-1' git_install_run
  [ "$status" -eq 1 ]
- [ "$(grep -c '^install ' "$SETUP_APT_CALLS")" -eq 1 ]
- export SETUP_GIT_ARCH=riscv64
- run bash -c 'source "$SETUP_GIT_INSTALLER"; git_install_package'
+ ! grep -q '^install ' "$SETUP_APT_CALLS"
+ SETUP_GIT_ORIGIN=evil.test git_install_run
  [ "$status" -eq 1 ]
+ ! grep -q '^install ' "$SETUP_APT_CALLS"
+ SETUP_GIT_OFFERED=1:2.43.0-1ubuntu7.5 SETUP_GIT_FOREIGN_VERSION=1:2.43.0-1ubuntu7.5 git_install_run
+ [ "$status" -eq 1 ]
+ ! grep -q '^install ' "$SETUP_APT_CALLS"
+ SETUP_GITMAN_MISSING=1 git_install_run
+ [ "$status" -eq 1 ]
+ ! grep -q '^install ' "$SETUP_APT_CALLS"
+ SETUP_GIT_ARCH=riscv64 git_install_run
+ [ "$status" -eq 1 ]
+}
+
+@test "setup_tool_pinned accepts a newer Ubuntu revision only for git" {
+ git_installer_fakes
+ pinned() { bash -c 'source "$SETUP_LIB"; setup_tool_pinned "$@"' _ "$@"; }
+ pinned git 1:2.43.0-1ubuntu7.5 1:2.43.0-1ubuntu7.4
+ pinned git 1:2.43.0-1ubuntu7.4 1:2.43.0-1ubuntu7.4
+ ! pinned git 1:2.43.0-1ubuntu7.3 1:2.43.0-1ubuntu7.4
+ ! pinned git 1:2.45.0-1 1:2.43.0-1ubuntu7.4
+ ! pinned git '' 1:2.43.0-1ubuntu7.4
+ ! pinned gh 2.106.0 2.105.0
+ pinned gh 2.105.0 2.105.0
+}
+
+@test "setup_foreground prints no job text or notifications and keeps output and exit code" {
+ export SETUP_INPUT=''
+ run python3 "$PTY" bash -c 'source "$SETUP_LIB"; setup_foreground bash -c "[[ -t 0 && -t 1 ]] && echo child-tty; exit 7"; rc=$?; echo "rc=$rc flags=$-"; sleep 0.1 & wait; echo end'
+ [ "$status" -eq 0 ]
+ [[ "$output" == *child-tty* && "$output" == *rc=7* && "$output" == *end* ]]
+ [[ "$output" != *'0<&0'* && "$output" != *'"$@"'* && "$output" != *Done* && "$output" != *'[1]'* ]]
+ flags=${output#*flags=}
+ flags=${flags%%$'\n'*}
+ [[ "$flags" != *m* ]]
 }
 
 @test "real Git identity and helper refuse XDG file and ancestor symlinks before mutation" {

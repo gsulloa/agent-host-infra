@@ -25,7 +25,11 @@ run, so no instance recreation is needed.
 `make setup` reuses these installers with a clean system PATH, after explicit
 consent for missing/mismatched tools. `git/install.sh` adds the controlled Ubuntu
 24.04 archive Git/git-man package pin, supports amd64/arm64 and refuses a silent
-downgrade. It is not added to unattended `agent_clis` by this feature.
+downgrade. The pin is a floor within one upstream: the same epoch and upstream
+with an equal or newer Ubuntu revision (for example from unattended-upgrades)
+is accepted without apt; installs pick the highest such Ubuntu revision offered
+for both git and git-man, and another upstream is refused (update the pin in a
+reviewed change). It is not added to unattended `agent_clis` by this feature.
 Pins for nvm and project Node are separate from system Node in `versions.env`.
 Project nvm runs only as agent; global CLI installations continue using system
 Node. No installer logs in or modifies personal profiles. The interactive
