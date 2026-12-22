@@ -39,11 +39,11 @@ no_leftovers() {
 }
 
 @test "no guide or script passes a secret with --value or reads JSON from /dev/stdin" {
-	run git grep --untracked -nE -e '--value' -- . ':(exclude).claude/plans' ':(exclude)tests'
+	run git grep --untracked -nE -e '--value' -- . ':(exclude)tests'
 	offending=$(printf '%s\n' "$output" | grep -v 'systemctl show .*--value' | grep -v '^$' || true)
 	[ -z "$offending" ]
 	[[ "$output" == *'systemctl show'* ]]
-	run git grep --untracked -nF -e 'file:///dev/stdin' -- . ':(exclude).claude/plans' ':(exclude)tests'
+	run git grep --untracked -nF -e 'file:///dev/stdin' -- . ':(exclude)tests'
 	[ "$status" -eq 1 ]
 }
 
