@@ -1,6 +1,6 @@
 "use strict";
 (function () {
-  const VERSION = "3";
+  const VERSION = "4";
   const BACKOFF = [5, 10, 20, 60];
   const HOST_EVERY_MS = 15000;
   const FAILURES_BEFORE_ERROR = 3;
@@ -23,6 +23,7 @@
     startedAt: 0,
     busy: false,
     authed: false,
+    seq: 0,
   };
 
   async function api(method, path, body) {
@@ -156,7 +157,13 @@
     text("shutdown", shutdown);
     text("hold-until", holdUntil);
     show("pin-banner", s.pinned);
-    el("pin-toggle").checked = s.pinned;
+    const pinToggle = el("pin-toggle");
+    pinToggle.disabled = app.busy;
+    // While an action runs, the switch shows the user's choice; the final tick
+    // of act() restores the server state.
+    if (!app.busy) {
+      pinToggle.checked = s.pinned;
+    }
     text(
       "pin-note",
       "Costo aproximado con pin: " + fmtMoney(s.cost.pin_daily_usd) + " por día."
@@ -228,8 +235,12 @@
     if (document.visibilityState !== "visible") {
       return;
     }
+    const seq = ++app.seq;
     try {
       const result = await api("GET", "/api/status");
+      if (seq !== app.seq) {
+        return; // a newer tick or an action owns rendering and scheduling
+      }
       if (result.status === 401) {
         showLogin();
         return;
@@ -240,6 +251,9 @@
       app.status = result.data;
       if (app.status.phase === "runtime_starting") {
         await refreshHost();
+        if (seq !== app.seq) {
+          return;
+        }
       } else {
         app.host = null;
         app.lastHost = 0;
@@ -249,6 +263,9 @@
       render();
       schedule(BACKOFF[0]);
     } catch (error) {
+      if (seq !== app.seq) {
+        return;
+      }
       app.failures += 1;
       show("offline", true);
       if (app.failures >= FAILURES_BEFORE_ERROR) {
@@ -263,6 +280,9 @@
       return;
     }
     app.busy = true;
+    app.seq += 1; // discard status reads started before the action
+    window.clearTimeout(app.timer);
+    app.timer = null;
     setMessage("");
     render();
     try {
@@ -459,7 +479,10 @@
     el("hold-chips")
       .querySelectorAll("button")
       .forEach((chip) => {
-        chip.addEventListener("click", () => act(() => setHold(Number(chip.dataset.seconds))));
+        chip.addEventListener("click", () => {
+          const seconds = Number(chip.dataset.seconds);
+          act(() => setHold(seconds));
+        });
       });
     el("hold-form").addEventListener("submit", (event) => {
       event.preventDefault();
@@ -469,7 +492,8 @@
     });
     el("hold-clear").addEventListener("click", () => act(() => setHold(0)));
     el("pin-toggle").addEventListener("change", (event) => {
-      act(() => setPin(event.target.checked));
+      const want = event.target.checked; // read before act(): render() resets the switch
+      act(() => setPin(want));
     });
     el("connect-load").addEventListener("click", loadConnect);
     document.addEventListener("visibilitychange", () => {

@@ -213,10 +213,122 @@ PY
 	f=docs/control-app.md
 	run grep -nE -- '--value "\$\(openssl' "$f"
 	[ "$status" -eq 1 ]
-	grep -q 'length(Parameter.Value)' "$f"
-	grep -q 'file:///dev/stdin' "$f"
+	run grep -nF 'file:///dev/stdin' "$f"
+	[ "$status" -eq 1 ]
+	run grep -nE -- '--value' "$f"
+	[ "$status" -eq 1 ]
+	grep -qF 'umask 077' "$f"
+	grep -qF 'tmp=$(mktemp)' "$f"
+	grep -qF '"file://$tmp"' "$f"
+	grep -qF 'rm -P --' "$f"
+	grep -qF 'AWS_PAGER=""' "$f"
+	grep -qF "Parameter.Value == 'REPLACE_ME'" "$f"
+	grep -qF 'length(Parameter.Value)' "$f"
+	grep -qF -- '--placeholder' "$f"
+	grep -qF 'rm -f envs/prod/prod.tfplan' "$f"
 	grep -q 'DenyControlAppSecrets' "$f"
 	grep -q 'Plan: 14 to add, 0 to change, 0 to destroy' "$f"
+}
+
+@test "PWA sends the pin and hold values the user chose and polling never overrides the switch" {
+	if ! command -v node >/dev/null 2>&1; then
+		skip "node not installed (make check-strict requires it)"
+	fi
+	run node tests/static/control_app_dom_test.mjs
+	echo "$output"
+	[ "$status" -eq 0 ]
+}
+
+@test "PWA listeners read the DOM before act()" {
+	f=lambda/control/static/app.js
+	run grep -nE 'act\([^;]*event\.' "$f"
+	[ "$status" -eq 1 ]
+	run grep -nE 'act\(\(\) => [a-zA-Z]+\([^)]*(\.checked|\.value|dataset)' "$f"
+	[ "$status" -eq 1 ]
+	grep -qF 'const want = event.target.checked;' "$f"
+	grep -qE 'if \(!app\.busy\) \{' "$f"
+	grep -qF 'pinToggle.disabled = app.busy;' "$f"
+}
+
+@test "documented secret helper works in bash and zsh without argv, pager or leftovers" {
+	command -v openssl >/dev/null 2>&1 || skip "openssl not installed"
+	command -v python3 >/dev/null 2>&1 || skip "python3 not installed"
+	helper="$BATS_TEST_TMPDIR/helper.sh"
+	awk '/^ *put_control_secret\(\) \($/,/^ *\)$/' docs/control-app.md >"$helper"
+	[ -s "$helper" ]
+	grep -q 'put-parameter' "$helper"
+
+	mkdir -p "$BATS_TEST_TMPDIR/bin"
+	cat >"$BATS_TEST_TMPDIR/bin/aws" <<'EOF'
+#!/usr/bin/env bash
+[ "${AWS_PAGER-unset}" = "" ] || exit 9
+[ "$1 $2" = "ssm put-parameter" ] || exit 8
+shift 2
+path=""
+query=""
+output=""
+while [ $# -gt 0 ]; do
+	case $1 in
+	--cli-input-json) path=${2#file://} ;;
+	--query) query=$2 ;;
+	--output) output=$2 ;;
+	esac
+	shift 2
+done
+[ "$query" = Version ] && [ "$output" = text ] || exit 8
+python3 -I - "$path" "$FAKE_AWS_LOG" "$@" <<'PY' || exit 7
+import json, os, re, stat, sys
+path, log = sys.argv[1], sys.argv[2]
+assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+data = json.load(open(path))
+assert data["Type"] == "SecureString"
+assert data["KeyId"] == "alias/agent-host"
+assert data["Overwrite"] is True
+assert data["Name"] in ("/agent-host/control/token", "/agent-host/control/session_key")
+value = data["Value"]
+assert re.fullmatch(r"[0-9a-f]{64}", value) or value == "REPLACE_ME"
+assert not any(value in arg for arg in sys.argv[1:])
+with open(log, "a") as handle:
+	handle.write("ok %s %d\n" % (data["Name"], len(value)))
+PY
+echo 2
+exit "${FAKE_AWS_RC:-0}"
+EOF
+	chmod +x "$BATS_TEST_TMPDIR/bin/aws"
+	export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+	export FAKE_AWS_LOG="$BATS_TEST_TMPDIR/aws.log"
+
+	shells=(bash)
+	if command -v zsh >/dev/null 2>&1; then shells+=(zsh); fi
+	for sh in "${shells[@]}"; do
+		: >"$FAKE_AWS_LOG"
+		tmpdir="$BATS_TEST_TMPDIR/tmp-$sh"
+		mkdir -p "$tmpdir"
+		export TMPDIR="$tmpdir"
+
+		run "$sh" -c 'source "$1"; put_control_secret /agent-host/control/token && put_control_secret /agent-host/control/session_key' _ "$helper"
+		[ "$status" -eq 0 ]
+		[ "$output" = $'2\n2' ]
+		grep -qxF 'ok /agent-host/control/token 64' "$FAKE_AWS_LOG"
+		grep -qxF 'ok /agent-host/control/session_key 64' "$FAKE_AWS_LOG"
+		[ -z "$(ls -A "$tmpdir")" ]
+
+		: >"$FAKE_AWS_LOG"
+		run "$sh" -c 'source "$1"; put_control_secret /agent-host/control/token --placeholder' _ "$helper"
+		[ "$status" -eq 0 ]
+		grep -qxF 'ok /agent-host/control/token 10' "$FAKE_AWS_LOG"
+		[ -z "$(ls -A "$tmpdir")" ]
+
+		: >"$FAKE_AWS_LOG"
+		run "$sh" -c 'source "$1"; put_control_secret /agent-host/common/gh_token' _ "$helper"
+		[ "$status" -eq 2 ]
+		[ ! -s "$FAKE_AWS_LOG" ]
+		[ -z "$(ls -A "$tmpdir")" ]
+
+		FAKE_AWS_RC=255 run "$sh" -c 'source "$1"; put_control_secret /agent-host/control/token' _ "$helper"
+		[ "$status" -ne 0 ]
+		[ -z "$(ls -A "$tmpdir")" ]
+	done
 }
 
 @test "status screen renders the issue's detail fields with textContent only" {

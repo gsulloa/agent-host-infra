@@ -80,6 +80,8 @@ fi
 if [[ -d tests ]]; then
 	applicable=1
 	if available bats; then
+		# node runs the PWA DOM test (tests/static/control_app_dom_test.mjs).
+		available node || true
 		bats -r tests
 		for dir in host/runtimes/*/tests; do
 			[[ -d "$dir" ]] || continue

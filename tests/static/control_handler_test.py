@@ -298,13 +298,14 @@ class ControlTest(unittest.TestCase):
         self.assertIn(0.3, self.sleeps)
         self.assertIn('"event":"auth_failed"', self.out.getvalue())
 
-    # 5
+    # 4b
     def test_server_does_not_trim_the_presented_token(self):
         for presented in (TOKEN + "\n", " " + TOKEN, TOKEN + " "):
             response = self.call(event("POST", "/api/session", body={"token": presented}))
             self.assertEqual(response["statusCode"], 401)
             self.assertNotIn("cookies", response)
 
+    # 5
     def test_placeholder_or_short_secrets_always_fail_closed(self):
         for value in ("REPLACE_ME", "", "s" * 31):
             auth.clear_cache()
