@@ -28,7 +28,7 @@ Every directory under `host/runtimes/` (including `_template`) must contain:
 
 ```sh
 RUNTIME_NAME=paseo
-RUNTIME_DEFAULT_VERSION=0.15.4
+RUNTIME_DEFAULT_VERSION=0.22.3
 RUNTIME_ARCHS="arm64 x86_64"
 RUNTIME_NODE_MIN=22.16.0
 RUNTIME_REQUIRED_SECRETS="daemon_password"
@@ -37,6 +37,9 @@ RUNTIME_EXTRA_EGRESS=""
 RUNTIME_STATE_DIRS="/home/agent/.paseo"
 RUNTIME_SUPPORTS_RELAY=true
 ```
+
+Runtimes may pin package integrity next to the manifest (Paseo:
+`checksums.txt`, used by `lib/fetch-package.sh`).
 
 - `RUNTIME_ARCHS` must include `arm64` (the default host).
 - `RUNTIME_REQUIRED_SECRETS` becomes SecureString parameters under
@@ -74,6 +77,9 @@ RUNTIME_SUPPORTS_RELAY=true
   `After=home-agent.mount` stops the runtime if the mount disappears. Keep the
   existing network and secrets dependencies. This applies to `_template` too.
 - `Restart=on-failure`, `KillSignal=SIGTERM`, `TimeoutStopSec=60`.
+- A runtime that serves local IPC under `$XDG_RUNTIME_DIR` must set
+  `RuntimeDirectory` (0700) and `XDG_RUNTIME_DIR` instead of relaxing
+  `PrivateTmp`.
 - Bind to `127.0.0.1`; the host has no ingress. Remote access is relay or SSM.
 - Do not store secrets in the unit; they come from `/run` (tmpfs).
 

@@ -1,0 +1,9 @@
+# Pinned npm dist.integrity (SRI sha512) per Paseo version.
+# Columns: <version> <@getpaseo/cli integrity> <@getpaseo/server integrity>
+# The packages are architecture independent: the same values cover arm64 and x86_64.
+# Refresh with `npm view @getpaseo/cli@<v> dist.integrity` and
+# `npm view @getpaseo/server@<v> dist.integrity`, and cross-check by hashing the
+# tarball from https://registry.npmjs.org (see docs/operations.md).
+# Keep the previous version to allow a rollback.
+0.22.3 sha512-ArnoO6nq1x+h89ZhstG75NvrDBgf2VPk/465kfrNVlqDzrcJ+n5ffcBY76hMV2g0HH8KgNFdETzYDyaoS6sGFQ== sha512-7IzH1n2gLDqowi9J2QzlmDYTqSP3xGZYVGFpSA/OxFJW4WbwA7aHBaSrjIUNUxS2PjF8eXY7HMNR1fWM+b+A1A==
+0.15.4 sha512-uTKpUNQ1FnUpPawA12eESmPBSebLK7bdoTV2piAAJY/2rGMxvOwFfy8QNUt4LOxIFoXjUyp6xR1jIvaAPSd9bg== sha512-LB0WwgQKXlq+OsUwReBgFUQfy25QC3FRNuKSyIqR7P/wpE2yIv4S0QXQbZ1vckLSv5wOrNhSct0eOi/T+fnRYQ==

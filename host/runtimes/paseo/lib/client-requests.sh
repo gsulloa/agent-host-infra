@@ -5,8 +5,10 @@
 # inboundSessionRequestTypesTop, ignoring the noisy keys below. Prints one
 # integer; read-only, always exits 0.
 #
-# [a verificar] against Paseo 0.15.4: the exact field location and timestamp
-# key are accepted in a few tolerant shapes. Adjust if the log format changes.
+# Paseo (checked against the 0.15.4 and 0.22.3 sources) logs
+# inboundSessionRequestTypesTop as an array of [type, count] pairs, every 30 s.
+# An object map is still accepted. Lines without a usable timestamp never
+# count, so a malformed log cannot keep the host alive.
 
 set -euo pipefail
 
@@ -49,6 +51,7 @@ if [[ ! -r "$log" ]] || ! command -v jq >/dev/null 2>&1; then
 fi
 
 tail -n 5000 "$log" 2>/dev/null |
+	{ grep -F 'ws_runtime_metrics' || true; } |
 	jq -Rrs --argjson since "$since" --argjson now "$now" --arg exclude "$exclude" '
 		($exclude | split(",") | map(select(length > 0))) as $ex
 		| [
@@ -59,19 +62,23 @@ tail -n 5000 "$log" 2>/dev/null |
 			| (if ($t | type) == "number" then
 					(if $t > 100000000000 then ($t / 1000) else $t end)
 				elif ($t | type) == "string" then
-					(try ($t | fromdateiso8601) catch (($t | tonumber?) // 0))
+					(try ($t | sub("\\.[0-9]+"; "") | fromdateiso8601)
+						catch (($t | tonumber?) // 0))
 				else 0 end) as $epoch
-			| select($epoch == 0 or ($now - ($epoch | floor)) <= $since)
+			| select($epoch > 0 and ($now - ($epoch | floor)) <= $since)
 			| (.inboundSessionRequestTypesTop
 				// .payload.inboundSessionRequestTypesTop
 				// .data.inboundSessionRequestTypesTop
-				// {}) as $m
-			| if ($m | type) == "object" then
-					[ $m | to_entries[]
-						| select(.key as $k | ($ex | index($k) | not))
-						| (.value | tonumber? // 0)
-					] | add // 0
-				else 0 end
+				// []) as $m
+			| (if ($m | type) == "array" then
+					[ $m[] | select(type == "array" and length >= 2)
+						| {key: (.[0] | tostring), value: .[1]} ]
+				elif ($m | type) == "object" then
+					[ $m | to_entries[] ]
+				else [] end)
+			| [ .[] | select(.key as $k | ($ex | index($k) | not))
+				| (.value | tonumber? // 0) ]
+			| add // 0
 		]
 		| add // 0
 	' 2>/dev/null || printf '0\n'

@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
 # Health and connect adapter tests with fake curl/paseo.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
 	REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/../../../.." && pwd)
 	HEALTH="$REPO_ROOT/host/runtimes/paseo/health.sh"
@@ -45,4 +47,12 @@ teardown() {
 	run "$CONNECT" --info
 	[ "$status" -eq 0 ]
 	! echo "$output" | grep -Eiq 'token|password|bearer'
+}
+
+@test "connect --info prints a valid client command" {
+	run "$CONNECT" --info
+
+	[ "$status" -eq 0 ]
+	[[ "$output" == *'paseo --host ssh://agent-host status'* ]]
+	run ! grep -q 'agent-host connect$' <<<"$output"
 }
