@@ -41,8 +41,10 @@ make runtime-check                 # contract tests only
   ingress, cloud-init size, sshd hardening, idle template keys, untracked
   generated/secret files, executable entrypoints, no AWS access keys. Source
   scanning excludes provider caches and still catches real generic-layer code;
-  the two daemon-log fixtures must be tracked (stage them before the gate).
-- `tests/static/plan-drift.bats`: the instance ignores `associate_public_ip_address` so a stopped host is not replaced, the bundle object is create-before-destroy, and `alert_email` is checked in prod but never committed.
+  the two daemon-log fixtures must be tracked (stage them before the gate); the
+  development guide lists every strict-gate tool, and the README has Mermaid
+  diagrams, links the docs and the MIT `LICENSE`.
+- `tests/static/plan-drift.bats`: secret SecureStrings ignore `value`/`key_id` and keep `prevent_destroy` (with a parser self-test), the instance ignores `associate_public_ip_address` so a stopped host is not replaced, the bundle object is create-before-destroy, and `alert_email` is checked in prod but never committed.
 - `tests/static/secrets-state.bats`: no aws_ssm_parameter resource is a SecureString (or non-literal type), no SSM data source decrypts project secrets, the former secret resources are forgotten with removed blocks with destroy = false, and nothing references them (#18).
 - `tests/static/alerts.bats`: the alerts SNS topic uses the CMK (no `alias/aws/sns`), the key and topic policies scope CloudWatch and EventBridge by account and ARN, the host reaches the key only via SNS, and the heartbeat, cpu-idle and auth-failure alarms notify the topic while keeping their stop actions.
 - `tests/static/remote-start.bats`: the start handler returns `401` before any
@@ -79,6 +81,12 @@ make runtime-check                 # contract tests only
   sibling issues: `.claude/plans/` (#31) and the profile in
   `scripts/check-codex.py` (#32) are excluded; prose mentions without an
   assignment context are not detected.
+- `tests/static/md-links.bats` with `tests/static/md_links_check.py`: every
+  relative link, image and reference definition in tracked Markdown files
+  (outside code) points to a tracked file or directory inside the repository,
+  and fragments match a GitHub heading anchor of the target (duplicates `-1`,
+  `-2`). External URLs are skipped. Negative samples are built at runtime in
+  temporary repos.
 - `tests/static/control-app.bats` and `tests/static/control_handler_test.py`:
   control Lambda with a stubbed SDK (auth, CSRF, routes, operations, logs,
   caches, headers), PWA invariants (no inline script, no injection sinks,

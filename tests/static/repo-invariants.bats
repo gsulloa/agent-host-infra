@@ -145,8 +145,8 @@ generic_layers_clean() {
  grep -q 'trap _pipeline_abort INT TERM HUP' "$root/host/core/lib/pipeline.sh"
 }
 
-@test "README requirements list every tool the strict gate requires" {
-	section=$(awk '/^## Requisitos/ {f=1; next} /^## / {f=0} f' README.md)
+@test "development guide lists every tool the strict gate requires" {
+	section=$(awk '/^## Requirements/ {f=1; next} /^## / {f=0} f' docs/development.md)
 	[ -n "$section" ]
 	tools=$(grep -oE 'available [a-z0-9]+' scripts/check.sh | awk '{print $2}' | sort -u)
 	[[ "$tools" == *node* ]]
@@ -171,4 +171,17 @@ generic_layers_clean() {
 	run ! grep -q '^NVM_COMMIT=d849570131111dc1c5bc7aac5f7c1fb4de8fbe86$' host/versions.env
 	grep -Fq "rev-parse --verify --quiet 'HEAD^{commit}'" host/core/lib/setup.sh
 	grep -Fq 'refs/tags/<version>^{}' host/versions.env
+}
+
+@test "README presents the project with Mermaid diagrams, docs and an MIT license" {
+	grep -qx '```mermaid' README.md
+	grep -qx 'MIT License' LICENSE
+	grep -qE '^Copyright \(c\) [0-9]{4} ' LICENSE
+	grep -qF '](LICENSE)' README.md
+	for doc in docs/deployment.md docs/development.md docs/operations.md; do
+		grep -qF "]($doc" README.md || {
+			echo "README does not link $doc"
+			return 1
+		}
+	done
 }
