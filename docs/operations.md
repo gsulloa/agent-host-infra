@@ -609,9 +609,13 @@ password field, never on a command line); it is not used by `make handoff`.
 What does not travel: uncommitted changes (commit them), ignored files,
 transcripts of the local session, terminals, and Claude configuration, skills or
 MCP servers of the Mac. Put what the agent needs in the briefing and the
-repository. The briefing is sent as an SSM Run Command parameter and is visible
-in the command history to anyone with `ssm:ListCommands`; do not put secrets in
-it. The limit for command parameters was not measured against AWS; if AWS
+repository. The briefing is not secret-safe, so do not put secrets in it. It
+appears as base64 in the argument list of `aws ssm send-command` on the Mac and
+of the root processes on the host (visible in `/proc` to local users while they
+run), as plain text in the argument list of `paseo run` inside the host (Paseo
+0.22.3 takes the prompt as an argument), and in the SSM command history for
+anyone with `ssm:ListCommands`. Only the hand-off between the root stage and
+the agent-user stage goes through stdin. The limit for command parameters was not measured against AWS; if AWS
 rejects a large briefing the CLI shows only the error class.
 
 ### Shutdown and cost

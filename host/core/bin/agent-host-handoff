@@ -3,8 +3,12 @@
 #
 #   --protocol  print handoff-v1 when the runtime has an adapter.
 #   --run       root: validate the request and drop to the agent user. The
-#               briefing arrives base64-encoded in --brief-b64 and travels on
-#               stdin from there on, never in argv.
+#               briefing arrives base64-encoded in --brief-b64 (so it is in the
+#               argv of this root process and of the sudo/ssm wrappers above it,
+#               visible in /proc to local users while they run) and is passed
+#               to the agent-user stage on stdin, not in that stage's argv. The
+#               adapter then hands it to the runtime CLI, which may put it in
+#               its own argv (Paseo 0.22.3 takes the prompt as an argument).
 #   --user      agent only: clone/fetch, prepare the branch, call the adapter.
 #
 # stdout carries exactly one protocol line (handoff-result-v1 / handoff-error-v1);
