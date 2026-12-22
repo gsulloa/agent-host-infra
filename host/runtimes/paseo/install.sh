@@ -30,6 +30,12 @@ fi
 
 install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 0750 "$PASEO_HOME_DIR" "$WORKTREES_ROOT"
 
+# Older probes ran the CLI as root and could leave a root-owned client id that
+# the agent-side CLI cannot read. Hand it back to the runtime user.
+if [[ "$(id -u)" -eq 0 && -f "${PASEO_HOME_DIR}/cli-client-id" ]]; then
+	chown -h "${AGENT_USER}:${AGENT_USER}" "${PASEO_HOME_DIR}/cli-client-id"
+fi
+
 set_string() {
 	as_agent paseo daemon config set "$1" "$2" --home "$PASEO_HOME_DIR" --string >/dev/null
 }

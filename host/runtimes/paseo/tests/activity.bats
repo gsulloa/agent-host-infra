@@ -126,3 +126,53 @@ teardown() {
 	[ "$status" -eq 0 ]
 	run ! jq -e '.active == true' <<<"$output"
 }
+
+make_root_fakes() {
+	cat >"$TMPDIR_TEST/bin/id" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+-u) echo 0 ;;
+"-u agent") echo 1001 ;;
+*) exit 1 ;;
+esac
+FAKE
+	chmod +x "$TMPDIR_TEST/bin/id"
+}
+
+make_runuser_fake() {
+	export RUNUSER_LOG="$TMPDIR_TEST/runuser.log"
+	: >"$RUNUSER_LOG"
+	cat >"$TMPDIR_TEST/bin/runuser" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$RUNUSER_LOG"
+while [[ $# -gt 0 && "$1" != -- ]]; do shift; done
+shift
+exec "$@"
+FAKE
+	chmod +x "$TMPDIR_TEST/bin/runuser"
+}
+
+@test "as root the CLI probe runs as the agent user" {
+	make_root_fakes
+	make_runuser_fake
+	export FAKE_PASEO_LS="$FIXTURES/paseo-ls-running.json"
+	cp "$FIXTURES/daemon-log-empty.log" "$PASEO_HOME/daemon.log"
+
+	run "$ADAPTER"
+
+	[ "$status" -eq 0 ]
+	echo "$output" | jq -e '.signals.running_agents == 1'
+	grep -q -- '-u agent -- env HOME=/home/agent' "$RUNUSER_LOG"
+	grep -q 'paseo ls -g --background --json' "$RUNUSER_LOG"
+}
+
+@test "as a regular user the CLI probe does not use runuser" {
+	make_runuser_fake
+	export FAKE_PASEO_LS="$FIXTURES/paseo-ls-running.json"
+	cp "$FIXTURES/daemon-log-empty.log" "$PASEO_HOME/daemon.log"
+
+	run "$ADAPTER"
+
+	[ "$status" -eq 0 ]
+	run ! test -s "$RUNUSER_LOG"
+}
