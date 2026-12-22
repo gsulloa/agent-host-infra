@@ -172,3 +172,16 @@ generic_layers_clean() {
 	grep -Fq "rev-parse --verify --quiet 'HEAD^{commit}'" host/core/lib/setup.sh
 	grep -Fq 'refs/tags/<version>^{}' host/versions.env
 }
+
+@test "README presents the project with Mermaid diagrams, docs and an MIT license" {
+	grep -qx '```mermaid' README.md
+	grep -qx 'MIT License' LICENSE
+	grep -qE '^Copyright \(c\) [0-9]{4} ' LICENSE
+	grep -qF '](LICENSE)' README.md
+	for doc in docs/deployment.md docs/development.md docs/operations.md; do
+		grep -qF "]($doc" README.md || {
+			echo "README does not link $doc"
+			return 1
+		}
+	done
+}

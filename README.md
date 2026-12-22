@@ -1,188 +1,377 @@
 # agent-host-infra
 
-VM on-demand en AWS para orquestadores de agentes (Paseo, T3 Code, etc.), con
-apagado automático por inactividad, estado persistente, acceso solo por SSM y
-un CLI local. Terraform fija `1.11.4`; no hay GitHub Actions. El despliegue se
-ejecuta expresamente, por un humano o por un colaborador autorizado tras revisar
-el plan; las etapas planner/coder/reviewer solo preparan y verifican cambios.
+An on-demand AWS virtual machine for AI coding-agent orchestrators that turns
+itself off when nobody is using it.
 
-## Arquitectura
+Terraform and Bash provision a single EC2 host where long-running coding agents
+(Claude Code, Codex) work under an orchestrator runtime (currently the Paseo
+daemon, behind a pluggable adapter). The host has no inbound ports, is reached
+only through AWS Systems Manager, keeps its work on an encrypted persistent
+volume and stops itself after 30 idle minutes. A local CLI, a phone web app and
+an iOS Shortcut start it again on demand.
 
-```
-bootstrap/            bucket de state, artifacts, CMK y roles OIDC
-envs/prod/            VPC + host + remote start (state remoto)
-modules/network/      VPC 10.42.0.0/16, sin ingress, sin NAT ni endpoints
-modules/host/         Ubuntu 24.04 arm64, SSM, EBS de datos, DLM, alarmas
-modules/remote_start/ Lambda + Function URL para despertar el host
-host/core/            provisioner, secrets, mount, fetcher, idle watcher
-host/agents/          instaladores de Git, claude-code, codex y gh
-host/runtimes/        adaptadores por runtime (contrato + Paseo)
-bin/agent-host        CLI de operación
-lambda/start.py       handler de la Function URL
-```
+## Why
 
-El runtime activo se elige en `envs/prod/terraform.tfvars`
-(`agent_host_runtime`); el host no conoce nombres de runtime. El contrato para
-añadir uno está en [docs/runtimes.md](docs/runtimes.md).
+Coding agents run for minutes or hours, often while the developer is away from
+the laptop. Running them on a laptop ties them to an open lid; running them on
+an always-on VM pays for compute that sits idle most of the day. This project
+makes the VM behave like a laptop that sleeps:
 
-## Requisitos
+- **Pay for compute only while agents work.** An idle watcher stops the instance
+  after `idle_minutes` without activity, with a warning five minutes before.
+- **Keep the work.** Repositories, sessions and agent logins live on a separate,
+  encrypted `gp3` data volume with daily snapshots; stop/start loses nothing.
+- **Nothing listens on the internet.** The security group has no inbound rules;
+  administration goes through SSM Session Manager and the runtime is reached
+  through its outbound relay or an SSM port forward.
+- **Layered safety nets.** A maximum uptime, a CloudWatch heartbeat alarm that
+  stops a host whose watcher died, EC2 state-change alerts and an AWS budget make
+  sure a forgotten or broken host does not keep billing.
 
-- Terraform 1.11.x, AWS CLI v2 con el plugin de Session Manager y `jq`.
-- Credenciales AWS con permiso para `apply` en la cuenta objetivo.
-- `bats`, `shellcheck`, `tflint`, `trivy`, `checkov`, `shfmt`, `gitleaks`, `node`
-  (test DOM de la PWA), `python3` (tests y validación de Codex) y el CLI `codex`
-  (valida `.codex/`) para el gate completo; `make check` avisa cuáles faltan y
-  `make check-strict` falla si falta alguno. `zsh` es opcional: si está
-  instalado, los tests ejecutan también ahí los helpers de secretos documentados.
+## Architecture
 
-## Puesta en marcha
+```mermaid
+flowchart LR
+    dev["Workstation<br/>bin/agent-host CLI and make"]
+    phone["Phone<br/>web app or iOS Shortcut"]
+    relay["Runtime relay<br/>outbound connection only"]
+    mail["Operator email"]
 
-1. **Bootstrap una vez** (state local, luego remoto). Revisa `terraform.tfvars`
-   (sin secretos) y aplica solo un plan revisado durante un despliegue autorizado:
+    subgraph aws["AWS account, one region"]
+        subgraph vpc["VPC: one public subnet, no NAT, no EIP"]
+            host["EC2 host, Ubuntu 24.04 arm64<br/>IMDSv2 only, egress-only security group<br/>runtime, agent CLIs, idle watcher"]
+        end
+        ebs[("EBS gp3 data volume<br/>/home/agent, CMK-encrypted")]
+        dlm["Data Lifecycle Manager<br/>daily snapshots, keep 7"]
+        ssm["Systems Manager<br/>Session Manager, Run Command,<br/>Parameter Store SecureStrings"]
+        artifacts[("S3 artifacts<br/>content-addressed host bundle")]
+        tfstate[("S3 Terraform state")]
+        kms["KMS customer managed key<br/>EBS, S3, SSM, logs, SNS"]
+        cw["CloudWatch<br/>heartbeat metric and composite alarm"]
+        lstop["Lambda heartbeat-stop"]
+        lstart["Lambda start<br/>Function URL and bearer token"]
+        lcontrol["Lambda control app<br/>Function URL and session cookie"]
+        events["EventBridge<br/>EC2 state changes"]
+        sns["SNS alerts topic"]
+        budget["AWS Budgets"]
+    end
 
-   ```sh
-   cd bootstrap
-   cp terraform.tfvars.example terraform.tfvars
-   terraform init && terraform plan
-   terraform apply
-   terraform output -raw backend_hcl > ../envs/prod/backend.hcl
-   ```
-
-2. **Entorno de producción**. Aplica solo un plan revisado durante un despliegue
-   autorizado:
-
-   ```sh
-   cd envs/prod
-   terraform init -backend-config=backend.hcl
-   terraform plan
-   terraform apply
-   ```
-
-3. **Secretos** (fuera del repo; Terraform crea placeholders `REPLACE_ME`):
-
-   Define una vez en tu shell el helper `put_agent_secret` de
-   [docs/operations.md](docs/operations.md#secrets) (archivo temporal privado;
-   el valor no pasa por argv, el historial ni la terminal) y ejecuta:
-
-   ```sh
-   put_agent_secret /agent-host/common/gh_token
-   ```
-
-   Completa también la contraseña del runtime, la autenticación de los agentes
-   elegidos y el token de remote start si se habilita. Después de sustituir los
-   placeholders, refresca el CLI y vuelve a provisionar como indica el paso 4.
-   Rutas en
-   [envs/prod/README.md](envs/prod/README.md).
-
-4. **CLI local**:
-
-   ```sh
-   ./bin/agent-host refresh-config
-   ./bin/agent-host provision
-   ./bin/agent-host up
-   ./bin/agent-host status
-   ./bin/agent-host ssh
-   ./bin/agent-host down
-   ```
-
-   `refresh-config` cachea outputs en `.agent-host.env`; `provision` se ejecuta
-   con la instancia inicial aún online en SSM; `up` inicia, espera SSM y health.
-
-   Atajos: `make up`, `make down`, `make status`, `make ssh`, `make tunnel`,
-   `make logs`, `make hold`, `make pin`, `make provision`, `make connect`, `make setup`.
-
-   El CLI usa entorno explícito > archivo > defaults. `AGENT_HOST_CONFIG`
-   permite elegir otro archivo; este se lee como pares literales, sin ejecutar
-   comandos. Una variable explícitamente vacía no toma el valor del archivo:
-   los campos con default usan ese default y `INSTANCE_ID` requiere valor.
-
-5. **Encendido remoto** (opcional): Function URL + token; ver
-   [docs/remote-start.md](docs/remote-start.md).
-
-Para preparar su entorno personal después de desplegar el bundle actualizado
-(sustituya `<perfil>` por su perfil de AWS CLI):
-
-```sh
-AWS_PROFILE=<perfil> make setup
+    dev -->|"SSM session or port forward"| ssm
+    ssm -->|"agent channel opened by the host"| host
+    dev -.->|"reviewed Terraform deploys"| tfstate
+    phone -->|HTTPS| lstart
+    phone -->|HTTPS| lcontrol
+    phone -.->|"runtime client"| relay
+    host -->|outbound| relay
+    lstart -->|"StartInstances"| host
+    lcontrol -->|"start, stop, pin tag"| host
+    lcontrol -->|"three fixed SSM documents"| ssm
+    host --- ebs
+    dlm -->|snapshots| ebs
+    host -->|"bundle at boot"| artifacts
+    host -->|"config and secrets"| ssm
+    host -->|"heartbeat every 60 s"| cw
+    cw -->|"heartbeat missing"| lstop
+    lstop -->|"StopInstances"| host
+    cw --> sns
+    events --> sns
+    host -->|"T-5 warning"| sns
+    sns --> mail
+    budget --> mail
 ```
 
-El asistente enciende y espera el host, verifica que la sesión no tenga logging
-SSM habilitado y guía Git, nvm/Node de proyectos y los logins GitHub, Codex con
-ChatGPT y Claude con suscripción como `agent`. Las aprobaciones ocurren en su
-navegador local; puede omitir pasos y reanudar con el mismo comando sin borrar
-sesiones/repos. Los datos quedan en `/home/agent` cifrado y una lease propia
-acota el hold de setup a 60 minutos, conservando pin y max uptime. No despliega
-un bundle faltante ni cambia credenciales del servicio. Lea el
-[primer uso y reanudación](docs/operations.md#interactive-personal-setup),
-incluidos los requisitos de logging, cachés persistentes y costos.
+| Component | Role |
+| --- | --- |
+| `modules/network` | Dedicated VPC with one public subnet and an egress-only security group (HTTPS, HTTP, NTP and any port the runtime manifest declares). No NAT gateway, Elastic IP or VPC endpoints. |
+| `modules/host` | The EC2 instance, its IAM role, the persistent data volume and snapshot policy, SSM parameters, the host bundle upload, alarms, the alerts topic and the monthly budget. |
+| `host/` | What runs on the instance: a provisioner that downloads the bundle by hash, materializes secrets, mounts the data volume, installs pinned agent CLIs and the runtime, plus the idle watcher (systemd timer). |
+| `host/runtimes/<name>` | Runtime adapters behind a small [contract](docs/runtimes.md) (`install`, `health`, `activity`, `connect`, `pre-stop`...). Terraform reads the manifest; the generic layers never name a runtime. |
+| `modules/remote_start` | Start-only Lambda behind a Function URL for a one-tap phone shortcut. |
+| `modules/control_app` | Phone web app (PWA) to see status, start, stop, hold and pin the host. |
+| `bootstrap/` | One-time root: Terraform state bucket, artifacts bucket, KMS key and inert GitHub OIDC roles for a future CI. |
 
-Antes de darlo por operativo, completa el [ensayo humano del primer uso](docs/operations.md#first-use-acceptance-human).
-El gate local no valida AWS, pairing, formatos reales de actividad ni apagado.
+## Lifecycle
 
-## Operación
-
-- Apagado por inactividad: 30 min con el runtime inactivo; tope de 12 h.
-  `make hold ARGS=2h` o `make pin ARGS=on` para excepciones.
-- App web para el teléfono (encender, apagar, hold, pin): [docs/control-app.md](docs/control-app.md).
-- Datos en `/home/agent` (EBS `gp3`), snapshot diario DLM con retención 7 días.
-- Sin SSH público (puerto 22 cerrado), sin NAT, sin EIP ni endpoints. SSM es el
-  único camino de administración; Tailscale está documentado y deshabilitado.
-- Runbook completo, recuperación y cambio de runtime en
-  [docs/operations.md](docs/operations.md).
-
-## Calidad y pipeline
-
-`make check` ejecuta lo aplicable y avisa si falta una herramienta;
-`make check-strict` exige todas. `make test` es alias del gate y `make fmt`
-formatea Terraform y Bash. `make runtime-check` corre el contrato de runtimes.
-
-Lee [CLAUDE.md](CLAUDE.md), el [contrato del pipeline](.claude/pipeline/PIPELINE.md)
-y la [política de modelos](.claude/pipeline/MODELS.md). Los agentes implementan
-solo el plan aprobado en su rama, ejecutan `make check`, commitean y entregan
-handoff. El plan se escribe en `.claude/plans/` del worktree (ignorado por git) y
-la PR resume su alcance, decisiones, costos y blast radius. Planner/coder/reviewer no publican ni operan AWS, salvo los comentarios
-de revisión autorizados. Solo el orquestador publica/mergea bajo los gates.
-Desplegar requiere una solicitud explícita independiente del pipeline.
-
-Reinicia la sesión de OpenCode tras añadir agentes para que descubra
-`.opencode/agents/`. Los defaults requieren OpenCode V2; consulta MODELS.md para
-disponibilidad y fallback.
-
-### Codex
-
-Integración nativa: [instrucciones](AGENTS.md), agentes en `.codex/agents/`,
-configuración y reglas en `.codex/`. Abre una sesión nueva en un proyecto de
-confianza y pide: “Ejecuta el pipeline para la issue #N usando los agentes
-planner, coder y reviewer secuencialmente”. Lee
-[CODEX.md](.claude/pipeline/CODEX.md) para modelos, aprobaciones y límites del
-sandbox. `python3 scripts/check-codex.py` valida la configuración sin inferencia
-(requiere Python 3.11+ y Codex CLI 0.163.0); `make check` lo incluye si están
-instalados y `make check-strict` los exige.
-
-Las reglas de comandos de Codex bloquean acciones destructivas; AWS normal,
-`terraform apply` y push/PR no tienen prohibiciones generales ni prompts extra
-del repo. El sandbox y las aprobaciones del entorno siguen aplicando. Reinicia
-la sesión tras cambiar reglas; detalles y límites en
-[CODEX.md](.claude/pipeline/CODEX.md#alcance-de-las-restricciones).
-
-### Datos personales
-
-`tests/static/personal-data.bats` falla si un archivo versionado contiene rutas
-`/Users/<usuario>`, perfiles AWS que no sean placeholders (`<perfil>`,
-`example`), emails reales, account IDs, instance IDs o Function URLs. Use
-placeholders en docs y valores ficticios en tests (`123456789012`,
-`i-0123456789abcdef0`, `@example.invalid`).
-
-Antes de commitear, configure en este repo el email noreply de GitHub
-(Settings → Emails muestra el ID):
-
-```sh
-git config user.email '<id>+<usuario>@users.noreply.github.com'
+```mermaid
+stateDiagram-v2
+    [*] --> Stopped
+    Stopped --> Booting: make up, web app or Shortcut
+    Booting --> Active: SSM online and runtime healthy
+    Active --> Idle: no agent activity
+    Idle --> Active: activity, hold or pin
+    Idle --> Warned: idle for idle_minutes minus 5
+    Warned --> Active: activity, hold or pin
+    Warned --> Stopping: idle for idle_minutes
+    Active --> Stopping: make down, web app stop or max uptime
+    Stopping --> Stopped: pre-stop hook, then EC2 stop
 ```
 
-## Costos
+- `make up` starts the instance, waits for SSM and runtime health and prints how
+  to connect. `make down` runs the runtime pre-stop hook and stops it.
+- **Activity** is what the runtime adapter reports (a running agent or recent
+  client requests), the `make setup` lease, a live hold or the pin. SSM shells,
+  SSH and open port forwards do **not** count.
+- `make hold ARGS=2h` keeps the host up for a while; holds end at the next stop.
+  `make pin ARGS=on` disables idle shutdown and max uptime until unpinned.
+- The first `boot_grace_minutes` (15) after boot never trigger an idle stop. A
+  host started and never used stops `idle_minutes` (30) after boot.
+- A warning (wall message and SNS alert) is sent five minutes before an idle stop.
+- Unless pinned, the host stops after `max_uptime_hours` (12) even if agents are
+  busy.
+- Independent of the watcher, a composite CloudWatch alarm stops the instance
+  when the watcher heartbeat is missing for 15 minutes while the instance reports
+  CPU metrics.
 
-On-demand `m7g.large` solo mientras corre; sin NAT/EIP/endpoints. EBS y
-snapshots se cobran apagado. Presupuesto `agent-host-monthly` con avisos al 80 %
-real y 100 % previsto si `alert_email` está configurado. Cifras orientativas y
-no contractuales.
+Details, logs and recovery: [docs/operations.md](docs/operations.md). Phone
+control: [docs/control-app.md](docs/control-app.md) and
+[docs/remote-start.md](docs/remote-start.md).
+
+## Design decisions
+
+### Security
+
+- **Zero ingress.** The only security group has egress rules only and a test
+  fails if an inbound rule appears. There is no SSH port and no public service;
+  SSM Session Manager (IAM-authenticated, CloudTrail-audited) is the only
+  administration path. SSH, when wanted, is tunneled over SSM.
+- **IMDSv2 required** with a hop limit of 1, and termination protection on the
+  instance.
+- **Least-privilege IAM with explicit denies.** The host role reads only its own
+  parameter prefix and decrypts only through SSM, S3 and SNS. It explicitly
+  denies the control app secrets, including a KMS deny by encryption context
+  that also covers recursive path reads. Each Lambda is scoped to the one
+  instance: the start function cannot stop, the stop function cannot start, the
+  control app can only send three fixed SSM documents and cannot run arbitrary
+  commands. Nothing can terminate the instance.
+- **One customer managed key** with rotation encrypts the root and data volumes,
+  the state and artifacts buckets, SecureString parameters, Lambda environments,
+  log groups and the alerts topic. Buckets are versioned, TLS-only and block
+  public access.
+- **Secrets stay out of the repository and tfvars.** Terraform only creates
+  `REPLACE_ME` placeholders and ignores later value changes; real values are set
+  out of band with a helper that keeps them out of argv, shell history and the
+  terminal. The Function URLs authenticate in the handler with constant-time
+  comparisons and fail closed while a token is a placeholder or too short.
+- **Supply chain.** Tool and runtime versions are pinned in
+  [`host/versions.env`](host/versions.env) and runtime packages are verified
+  against recorded checksums. The host bundle is addressed by its SHA-256, so a
+  new bundle never rewrites the instance user data.
+- **Destructive changes need a human.** The instance, data volume, key, buckets
+  and secret parameters carry `prevent_destroy`; plans that delete or replace
+  them are never applied by automation.
+
+### Cost
+
+- **No always-on networking.** No NAT gateway, Elastic IP or interface
+  endpoints: the instance uses a public IPv4 address that exists only while it
+  runs, behind a security group with no inbound rules.
+- **Stop, do not terminate.** The OS powers off with shutdown behavior `stop`,
+  so the root volume, packages and caches survive and boot is fast.
+- **Several independent ways to stop:** the idle watcher, max uptime, the
+  heartbeat alarm and an optional low-CPU alarm (off by default because an agent
+  waiting on an LLM can sit near zero CPU).
+- **Cheap observability by default:** basic EC2 monitoring, no X-Ray, CloudWatch
+  Logs for the host off by default, 14-day retention for Lambda logs.
+- **A monthly budget** with alerts at 80 % actual and 100 % forecast.
+
+### Trade-offs
+
+- A **public subnet with a public IPv4** instead of a private subnet with NAT or
+  VPC endpoints: far cheaper for a host that is off most of the time, at the
+  cost of a public address while it runs (no inbound rules, so nothing answers
+  on it) and a small hourly IPv4 charge.
+- **On-demand, not Spot:** predictable stop/start with a persistent root volume
+  and no interruptions in the middle of an agent run, at a higher hourly price.
+- **Public Lambda Function URLs** (`AuthType NONE`) with authentication in the
+  handler instead of API Gateway, Cognito or a custom domain: no fixed cost,
+  bounded by reserved concurrency and an auth-failure alarm.
+- **Heuristic idle detection.** Activity comes from the runtime adapter; an SSM
+  shell alone does not keep the host up, so long interactive work needs a hold.
+- **Single host, single availability zone.** Snapshots protect data, not
+  availability.
+
+## Estimated cost
+
+Assumptions: `us-east-1`, on-demand Linux list prices at the time of writing,
+default variables (`m7g.large`, 30 GiB root and 100 GiB data `gp3`), control app
+and remote start enabled, host CloudWatch Logs disabled. Verify with the AWS
+Pricing Calculator for your region and date; figures exclude taxes, internet
+egress beyond the free allowance and any LLM subscriptions or API usage.
+
+Fixed monthly cost, also while stopped:
+
+| Item | Basis | USD/month |
+| --- | --- | --- |
+| EBS `gp3` root + data | 130 GiB × 0.08 (`ebs_gb_month_usd`) | 10.40 |
+| Data volume snapshots | 7 daily incremental snapshots, about 10 GiB changed data × 0.05 | ~0.50 |
+| KMS customer managed key | 1 key | 1.00 |
+| CloudWatch alarms | 2 metric alarms, 1 composite alarm, 1 control app alarm | ~0.80 |
+| Lambda, SNS, S3, EventBridge, SSM standard parameters, Lambda logs | light personal use | ~0.10–0.50 |
+| **Baseline** | | **~13** |
+
+While running: `estimated_hourly_usd` (0.082 for `m7g.large`) + 0.005 for the
+public IPv4 address + about 0.001 for the three custom heartbeat metrics
+≈ **0.088 USD/hour**.
+
+| Usage pattern | Running hours/month | Compute | Total ≈ USD/month |
+| --- | --- | --- | --- |
+| Stopped all month | 0 | 0 | 13 |
+| Light: 2 h on 10 days | 20 | 1.76 | 15 |
+| Typical: 4 h on 22 workdays | 88 | 7.74 | 21 |
+| Heavy: 8 h on 22 workdays | 176 | 15.49 | 29 |
+| Always on (pinned 24/7, what idle shutdown avoids) | 730 | 64.24 | 77 |
+
+Bounded mistakes: a host started and never used stops after about 30 minutes
+(≈ 0.04 USD); an agent that never goes idle is stopped by max uptime after
+12 hours (≈ 1.06 USD); a pin costs about 2.10 USD per day until removed.
+
+Notes:
+
+- `estimated_hourly_usd` comes from the `instance_hourly_usd` variable and is
+  not derived from the region or instance type: update it when you change
+  either. `make status` and the control app use it for their estimates.
+- Storage dominates the idle month. With the default sizes the stopped baseline
+  is above the default `monthly_budget_usd = 10`, so set the budget to your
+  expected usage or shrink `data_volume_gb`.
+- The budget filters on the `Project` tag, which must be activated as a cost
+  allocation tag in Billing; untagged line items are not counted. Treat it as
+  an alert, not a hard cap.
+- For comparison, a NAT gateway alone costs about 33 USD/month before data
+  processing, and the three interface endpoints SSM needs in a private subnet
+  cost about 22 USD/month per availability zone.
+
+## Deploy to your own account
+
+Deploying is always an explicit, human-reviewed action; the agents that build
+this repository never run it. In short:
+
+1. Install Terraform 1.11 (`.terraform-version` pins 1.11.4), AWS CLI v2 with the
+   Session Manager plugin and `jq`, and select credentials for the target
+   account.
+2. Review `bootstrap/terraform.tfvars.example` (region, name, GitHub OIDC
+   settings), plan and apply `bootstrap/` once, and write the generated
+   `envs/prod/backend.hcl`.
+3. Review `envs/prod/terraform.tfvars`, pass `alert_email` through
+   `TF_VAR_alert_email` or a gitignored `local.auto.tfvars`, then plan, check the
+   pre-apply checklist and apply `envs/prod/`.
+4. Replace the secret placeholders with the `put_agent_secret` helper from
+   [docs/operations.md](docs/operations.md#secrets).
+5. Run `./bin/agent-host refresh-config`, `./bin/agent-host provision`,
+   `make up` and `make setup`.
+
+The full walkthrough, including variables to adapt and what is not automated, is
+in [docs/deployment.md](docs/deployment.md).
+
+## Quality
+
+`make check-strict` is the gate every change must pass on its final commit; it
+fails if any required tool is missing (`make check` runs what is installed and
+warns about the rest). There is no remote CI: the gate is local and
+reproducible.
+
+- Terraform: `fmt -check`, `init -backend=false` and `validate` for every root
+  and module, `tflint`, `trivy config` and `checkov` (every skip carries a
+  justification inline).
+- Bash: `shellcheck` and `shfmt` on every shell script, including extensionless
+  executables.
+- Tests (Bats, Python and Node), all hermetic (no AWS, root or network): the
+  idle watcher, data mounting, secrets, the CLI, every runtime adapter against
+  the contract, the Lambda handlers with a stubbed SDK, the control app DOM, and
+  static invariants such as no ingress, IMDSv2, `prevent_destroy`, plan drift
+  guards, alert wiring and IAM scoping.
+- Repository hygiene: `gitleaks`, a personal-data scanner (local paths, AWS
+  profiles, emails, account and instance IDs, Function URLs), a
+  private-reference scanner, a relative link check for every Markdown file and
+  validation of the agent configuration.
+
+Real AWS behavior (apply, SSM timing, idle stop, snapshots, alert delivery) is
+covered by a manual [first-use acceptance](docs/operations.md#first-use-acceptance-human).
+Tool list and commands: [docs/development.md](docs/development.md).
+
+## How it was built
+
+The repository is developed by a small pipeline of AI agents with fixed roles
+and gates, driven from GitHub issues:
+
+```mermaid
+flowchart LR
+    issue["Issue"] --> planner["Planner<br/>local plan: scope, files, tests,<br/>IAM, SG and secrets blast radius,<br/>cost and shutdown"]
+    planner --> coder["Coder<br/>implements on a branch,<br/>runs the gate, commits"]
+    coder --> pr["Orchestrator<br/>pushes a draft PR"]
+    pr --> reviewer["Reviewer<br/>different model, make check-strict,<br/>findings with severity"]
+    reviewer -->|"needs fix, at most once"| coder
+    reviewer -->|"works and gate green on HEAD"| merge["Squash merge"]
+```
+
+- Only the orchestrator pushes, opens pull requests and merges. A merge needs
+  the reviewer's "works" verdict and a green `make check-strict` on the current
+  head; any new commit invalidates the verdict.
+- There is exactly one fix round. If it does not resolve the findings, the
+  pipeline stops and asks a human.
+- Planner, coder and reviewer never operate AWS or run mutating Terraform.
+  Deploying is a separate, explicit request, and plans that delete or replace
+  resources need human approval.
+- The same role instructions exist for Claude Code, Codex and OpenCode, and a
+  test keeps them identical. The reviewer uses a different model from the coder
+  whenever the harness allows it.
+- Plans are local working files; each pull request carries their summary
+  (scope, decisions, cost, blast radius).
+
+Contract and model policy (written in Spanish):
+[PIPELINE.md](.claude/pipeline/PIPELINE.md) and
+[MODELS.md](.claude/pipeline/MODELS.md). Details in
+[docs/development.md](docs/development.md#agent-pipeline).
+
+## Known limitations
+
+- **One host, one environment, one availability zone.** No high availability;
+  the subnet is pinned to the region's first zone.
+- **One deployment per account and region.** SSM parameter paths are fixed under
+  `/agent-host/`, even if you change `name`.
+- **Idle detection depends on the runtime adapter.** Only the Paseo adapter
+  exists; its activity signals come from the daemon's CLI and logs and may need
+  updates when the runtime changes.
+- **No CI.** GitHub OIDC roles are created without permissions for a future
+  activation; the quality gate is local.
+- **AWS behavior is validated by hand.** The local gate does not exercise AWS,
+  pairing or real shutdown timing.
+- **Open hardening work.** Secret parameter values are not yet kept out of the
+  Terraform state (today the state bucket is private, versioned and encrypted
+  with the project key).
+- **Optional features not implemented:** Tailscale is documented but disabled.
+- **Cost figures are estimates** based on list prices and the assumptions above.
+
+## Repository layout
+
+```text
+bootstrap/              state and artifacts buckets, KMS key, inert GitHub OIDC roles
+envs/prod/              the single environment: network, host, remote start, control app
+modules/network/        VPC, public subnet, egress-only security group
+modules/host/           instance, IAM, SSM parameters, data volume, snapshots, alarms, budget
+modules/remote_start/   start-only Lambda behind a Function URL
+modules/control_app/    phone web app Lambda, fixed SSM documents, auth-failure alarm
+host/core/              provisioner, secrets, data mount, bundle fetcher, idle watcher, setup
+host/agents/            pinned installers for git, claude-code, codex, gh and openspec
+host/runtimes/          runtime adapters: contract template and Paseo
+lambda/                 start, heartbeat-stop and control app handlers (Python 3.12)
+bin/agent-host          local CLI behind the make targets
+scripts/                local quality gate and helpers
+tests/                  hermetic Bats, Python and Node tests
+docs/                   deployment, operations, development and feature guides
+```
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [docs/deployment.md](docs/deployment.md) | Deploy to your own AWS account |
+| [docs/operations.md](docs/operations.md) | CLI, idle shutdown, hold and pin, secrets, snapshots, recovery, runtime upgrades |
+| [docs/control-app.md](docs/control-app.md) | Phone web app: activation, pairing, security, cost |
+| [docs/remote-start.md](docs/remote-start.md) | One-tap start from an iOS Shortcut |
+| [docs/runtimes.md](docs/runtimes.md) | Runtime adapter contract and how to add one |
+| [docs/development.md](docs/development.md) | Quality gate, tests and the agent pipeline |
+| [tests/README.md](tests/README.md) | What each test suite covers |
+
+## License
+
+[MIT](LICENSE).
