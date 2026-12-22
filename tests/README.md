@@ -17,7 +17,8 @@ make runtime-check                 # contract tests only
 
 - `tests/core/idle-check.bats`: active, idle shutdown, unknown/invalid JSON,
   adapter timeout, restart after three failures, boot grace, pin, hold, max
-  uptime, T-5 warning once, concurrent-run lock. Uses
+  uptime, T-5 warning once, concurrent-run lock, numbers with leading zeros in
+  state/hold files, holds from a previous boot (mtime). Uses
   `tests/fixtures/runtime-fake` and fake `systemctl`/`wall`; the test creates a
   fake `timeout` itself.
 - `tests/core/mount-data.bats`: delayed/missing attachment, bounded retries,
@@ -49,7 +50,19 @@ make runtime-check                 # contract tests only
   composite alarm action with an alarm-scoped invoke permission.
 - `tests/core/remote.bats`: `agent-host-remote` status allowlist and size, health,
   corrupt state, limits, hold validation and bounds, stop order (pre-stop,
-  runtime stop, sync, deferred poweroff) and its fallbacks, usage errors.
+  runtime stop, sync, deferred poweroff) and its fallbacks, usage errors; status
+  ignores a hold from a previous boot and never emits leading-zero numbers.
+- `tests/core/pipeline.bats`: pipeline install/refresh flow with fakes, including
+  that a SIGTERM to the `--user` shell stops the running step (PID/file based, no
+  fixed sleeps) and releases the refresh lock.
+- `tests/core/setup.bats` and `tests/core/debpin.bats`: Git installer pin and
+  Ubuntu origin anchored at the start of the URL field; `debpin_upstream` rejects
+  an empty or non-numeric upstream after stripping epoch and revision.
+- `tests/static/secret-docs.bats`: no `--value` or `/dev/stdin` secrets anywhere
+  in the repo, guides use `put_agent_secret`, no comments in pasteable `sh`
+  blocks, and the documented helper runs in bash and zsh with
+  `tests/fixtures/secrets/aws` (real argv and temporary path, `noclobber`,
+  failures, rejected names and values).
 - `tests/static/control-app.bats` and `tests/static/control_handler_test.py`:
   control Lambda with a stubbed SDK (auth, CSRF, routes, operations, logs,
   caches, headers), PWA invariants (no inline script, no injection sinks,
@@ -57,13 +70,15 @@ make runtime-check                 # contract tests only
   `tests/static/control_app_dom_test.mjs` runs `app.js` with a minimal DOM in node
   (pin and hold send the values the user chose; polling and stale status never
   override the switch). The secret helper in `docs/control-app.md` is executed in
-  bash and zsh with a fake `aws`.
+  bash and zsh with the shared fake `aws` (`tests/fixtures/secrets/aws`): real
+  argv, leftovers by real path and `noclobber`.
 - `host/runtimes/paseo/tests`: fixture-driven activity and health/connect tests.
 
 ## Fixtures
 
 - `tests/fixtures/runtime-fake`: env-controlled adapter for core tests.
 - `tests/fixtures/paseo/{paseo,paseo-fail}`: fake CLI.
+- `tests/fixtures/secrets/aws`: fake `aws ssm put-parameter` for documented helpers.
 - `tests/fixtures/bin/{aws,systemctl,systemd-run,wall}`: minimal fakes.
 - `host/runtimes/paseo/fixtures`: anonymized `paseo ls` and daemon-log windows.
 
