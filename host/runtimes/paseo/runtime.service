@@ -13,6 +13,13 @@ EnvironmentFile=-/run/agent-host/secrets.env
 EnvironmentFile=-/run/agent-host/runtime.env
 Environment=HOME=/home/agent
 Environment=PASEO_HOME=/home/agent/.paseo
+# Paseo 0.22+ serves local CLI calls on a private owner socket under
+# $XDG_RUNTIME_DIR/paseo. Keep it out of PrivateTmp so the probes (activity,
+# health, pre-stop, connect) can reach it; the directory is 0700 and owned by
+# agent, and the socket itself is 0600.
+RuntimeDirectory=agent-host-runtime
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/agent-host-runtime
 # systemd expands ${DAEMON_PASSWORD} from the EnvironmentFile above. Paseo
 # accepts PASEO_PASSWORD in the process environment when no hash is stored.
 ExecStart=/usr/bin/env PASEO_LISTEN=127.0.0.1:6767 PASEO_RELAY_ENABLED=true PASEO_PASSWORD=${DAEMON_PASSWORD} paseo daemon run --home /home/agent/.paseo

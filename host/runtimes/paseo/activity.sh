@@ -9,14 +9,25 @@
 # failure yields status "unknown" and active false; it must never keep the host
 # alive because the adapter is broken.
 #
-# [a verificar] against Paseo 0.15.4: the log metric field shape and the exact
-# request-type names are empirical and can change between releases.
+# The log shape was checked against the Paseo 0.22.3 sources (see README);
+# the request types a connected but idle app sends still need host evidence.
 
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PASEO_HOME_DIR=${PASEO_HOME:-/home/agent/.paseo}
 WINDOW_SECONDS=${PASEO_ACTIVITY_WINDOW:-120}
+AGENT_USER=${AGENT_HOST_RUN_AS:-agent}
+AGENT_HOME=/home/${AGENT_USER}
+
+# The idle watcher runs this probe as root. Run the CLI as the runtime user so it
+# never leaves root-owned files (cli-client-id) in PASEO_HOME and reaches the
+# daemon's owner socket the same way an agent session does.
+paseo_cmd=(paseo)
+if [[ "$(id -u)" -eq 0 ]] && id -u "$AGENT_USER" >/dev/null 2>&1 &&
+	command -v runuser >/dev/null 2>&1; then
+	paseo_cmd=(runuser -u "$AGENT_USER" -- env HOME="$AGENT_HOME" PASEO_HOME="$PASEO_HOME_DIR" paseo)
+fi
 
 run_with_timeout() {
 	local seconds=$1
@@ -37,7 +48,7 @@ fi
 cli_ok=false
 running_agents=0
 if command -v paseo >/dev/null 2>&1; then
-	if output=$(run_with_timeout 8 paseo ls -g --background --json --home "$PASEO_HOME_DIR" 2>/dev/null); then
+	if output=$(run_with_timeout 8 "${paseo_cmd[@]}" ls -g --background --json --home "$PASEO_HOME_DIR" 2>/dev/null); then
 		if command -v jq >/dev/null 2>&1 && printf '%s' "$output" | jq -e . >/dev/null 2>&1; then
 			running_agents=$(printf '%s' "$output" | jq -r '
 				(if type == "array" then . else (.data // []) end)

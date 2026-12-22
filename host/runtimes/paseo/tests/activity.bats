@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
 # Activity adapter tests. No bats-support/bats-assert dependencies.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
 	REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/../../../.." && pwd)
 	ADAPTER="$REPO_ROOT/host/runtimes/paseo/activity.sh"
@@ -79,4 +81,98 @@ teardown() {
 		--since 120 --now 1700000100 --log "$FIXTURES/daemon-log-metrics.log")
 
 	[ "$requests" -eq 6 ]
+}
+
+@test "real 0.22.3 metric pairs keep the host active" {
+	export FAKE_PASEO_LS="$FIXTURES/paseo-ls-idle.json"
+	cp "$FIXTURES/daemon-log-0.22.3.jsonl" "$PASEO_HOME/daemon.log"
+
+	run "$ADAPTER"
+
+	[ "$status" -eq 0 ]
+	echo "$output" | jq -e '.active == true'
+	echo "$output" | jq -e '.signals.recent_client_requests == 3'
+	echo "$output" | jq -e '.signals.log_ok == true'
+}
+
+@test "client-requests sums 0.22.3 pairs and skips old, untimestamped and unrelated lines" {
+	requests=$("$REPO_ROOT/host/runtimes/paseo/lib/client-requests.sh" \
+		--since 120 --now 1700000100 --log "$FIXTURES/daemon-log-0.22.3.jsonl")
+
+	[ "$requests" -eq 3 ]
+}
+
+@test "only heartbeats, pings and agent polling do not keep the host active" {
+	export FAKE_PASEO_LS="$FIXTURES/paseo-ls-idle.json"
+	cp "$FIXTURES/daemon-log-0.22.3-idle.jsonl" "$PASEO_HOME/daemon.log"
+
+	run "$ADAPTER"
+
+	[ "$status" -eq 0 ]
+	echo "$output" | jq -e '.active == false'
+	echo "$output" | jq -e '.status == "ok"'
+	echo "$output" | jq -e '.signals.recent_client_requests == 0'
+}
+
+@test "a metrics line without a timestamp never counts" {
+	export FAKE_PASEO_LS="$FIXTURES/paseo-ls-idle.json"
+	sed -n '5p' "$FIXTURES/daemon-log-0.22.3.jsonl" >"$PASEO_HOME/daemon.log"
+
+	requests=$("$REPO_ROOT/host/runtimes/paseo/lib/client-requests.sh" \
+		--since 120 --now 1700000100 --log "$PASEO_HOME/daemon.log")
+	[ "$requests" -eq 0 ]
+
+	run "$ADAPTER"
+	[ "$status" -eq 0 ]
+	run ! jq -e '.active == true' <<<"$output"
+}
+
+make_root_fakes() {
+	cat >"$TMPDIR_TEST/bin/id" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+-u) echo 0 ;;
+"-u agent") echo 1001 ;;
+*) exit 1 ;;
+esac
+FAKE
+	chmod +x "$TMPDIR_TEST/bin/id"
+}
+
+make_runuser_fake() {
+	export RUNUSER_LOG="$TMPDIR_TEST/runuser.log"
+	: >"$RUNUSER_LOG"
+	cat >"$TMPDIR_TEST/bin/runuser" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$RUNUSER_LOG"
+while [[ $# -gt 0 && "$1" != -- ]]; do shift; done
+shift
+exec "$@"
+FAKE
+	chmod +x "$TMPDIR_TEST/bin/runuser"
+}
+
+@test "as root the CLI probe runs as the agent user" {
+	make_root_fakes
+	make_runuser_fake
+	export FAKE_PASEO_LS="$FIXTURES/paseo-ls-running.json"
+	cp "$FIXTURES/daemon-log-empty.log" "$PASEO_HOME/daemon.log"
+
+	run "$ADAPTER"
+
+	[ "$status" -eq 0 ]
+	echo "$output" | jq -e '.signals.running_agents == 1'
+	grep -q -- '-u agent -- env HOME=/home/agent' "$RUNUSER_LOG"
+	grep -q 'paseo ls -g --background --json' "$RUNUSER_LOG"
+}
+
+@test "as a regular user the CLI probe does not use runuser" {
+	make_runuser_fake
+	export FAKE_PASEO_LS="$FIXTURES/paseo-ls-running.json"
+	cp "$FIXTURES/daemon-log-empty.log" "$PASEO_HOME/daemon.log"
+
+	run "$ADAPTER"
+
+	[ "$status" -eq 0 ]
+	run ! test -s "$RUNUSER_LOG"
 }
