@@ -1,6 +1,6 @@
 "use strict";
 (function () {
-  const VERSION = "2";
+  const VERSION = "3";
   const BACKOFF = [5, 10, 20, 60];
   const HOST_EVERY_MS = 15000;
   const FAILURES_BEFORE_ERROR = 3;
@@ -403,7 +403,9 @@
   async function login(event) {
     event.preventDefault();
     const input = el("token");
-    const token = input.value;
+    // Pasted tokens often carry a trailing newline or space; the server still
+    // compares the exact value in constant time.
+    const token = input.value.trim();
     input.value = "";
     show("login-error", false);
     try {

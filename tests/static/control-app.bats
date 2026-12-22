@@ -106,6 +106,15 @@ PY
 	grep -q "const CACHE = \"ah-v${version}\";" lambda/control/static/sw.js
 }
 
+@test "login trims the pasted token in the PWA and versions stay in sync" {
+	f=lambda/control/static/app.js
+	grep -qE 'const token = input\.value\.trim\(\);' "$f"
+	run grep -nE 'trim\(' lambda/control/auth.py lambda/control/app.py
+	[ "$status" -eq 1 ]
+	version=$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' lambda/control/app.py)
+	grep -q "const VERSION = \"${version}\";" "$f"
+}
+
 @test "control module has no arbitrary command, destructive or CORS surface" {
 	run grep -rniE 'AWS-RunShellScript|TerminateInstances|DeleteTags|delete_tags' modules/control_app --include='*.tf' --exclude-dir=.terraform
 	[ "$status" -eq 1 ]
