@@ -107,3 +107,32 @@ generic_layers_clean() {
 @test "no AWS access keys are committed" {
 	! git grep -qE 'AKIA[0-9A-Z]{16}' -- . ':(exclude)*.md'
 }
+
+@test "provision refreshes the agents pipeline after the runtime restart and never aborts on it" {
+	grep -q 'agent-host-pipeline" --provision || rc=\$?' host/core/provision
+	local cli_line pipeline_line
+	cli_line=$(grep -n '^run systemctl restart agent-host-runtime.service$' host/core/provision | cut -d: -f1)
+	pipeline_line=$(grep -n '^refresh_agents_pipeline$' host/core/provision | cut -d: -f1)
+	[ -n "$cli_line" ] && [ -n "$pipeline_line" ] && [ "$pipeline_line" -gt "$cli_line" ]
+}
+
+@test "the pipeline entrypoint drops to agent with a clean environment" {
+	grep -q 'runuser -u agent' host/core/bin/agent-host-pipeline
+	grep -q 'env -i' host/core/bin/agent-host-pipeline
+}
+
+@test "host code never clones GitHub over SSH" {
+	! grep -rn 'git clone git@' host
+	# The SSH forms may only appear in pipeline.sh as insteadOf/allowlist data.
+	local files
+	files=$(grep -rl 'git@github.com:' host || true)
+	[ -z "$files" ] || [ "$files" = host/core/lib/pipeline.sh ]
+}
+
+@test "openspec is pinned, installed without lifecycle scripts and enabled by default" {
+	grep -q '^OPENSPEC_VERSION=1\.6\.0$' host/versions.env
+	grep -q -- '--ignore-scripts' host/agents/openspec/install.sh
+	[ -x host/agents/openspec/install.sh ]
+	grep -q 'default *= *\["claude-code", "codex", "gh", "openspec"\]' modules/host/variables.tf
+	grep -q 'default *= *\["claude-code", "codex", "gh", "openspec"\]' envs/prod/variables.tf
+}

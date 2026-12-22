@@ -81,7 +81,10 @@ make provision          # re-download the bundle and re-run the provisioner
 ```
 
 `provision` is idempotent. It reloads SSM config, secrets, agent CLIs, the
-runtime and the units without recreating the instance.
+runtime and the units without recreating the instance. It also refreshes the
+agents pipeline as the `agent` user; the result (`agents pipeline ready`,
+`pending` or `refresh failed`) is a single line in the `make provision` output
+and in `make logs ARGS=provision`, and never aborts provisioning.
 
 `provision`, `logs`, `hold`, `connect`, `ssh` and `tunnel` require the instance
 to be `running` with SSM `Online`. They never start it (that would incur compute
@@ -311,6 +314,69 @@ still apply. Rules are prefix-based and do not cover every flag ordering or AWS
 service; inspect the operation rather than relying solely on a rule match.
 Restart Codex after changing rules; this does not change higher-level policies.
 
+## Agents pipeline and openspec
+
+What is installed:
+
+- `openspec` (`@fission-ai/openspec`, pinned as `OPENSPEC_VERSION` in
+  `host/versions.env`) as a root-owned global CLI at `/usr/bin/openspec`, like
+  the other agent CLIs: it is in `agent_clis` and `make setup` offers to repair
+  it. It is installed with `--ignore-scripts`. Its telemetry is not disabled by
+  this repo (follow-up: set `OPENSPEC_TELEMETRY=0` in the runtime unit).
+- The agents pipeline (`AGENTS_PIPELINE_REPO` in `host/versions.env`) in
+  `/home/agent/.meki-pipeline`, owned by `agent` on the encrypted persistent
+  volume. The active release follows the pipeline's own `v*` tags.
+
+When: `make provision` refreshes it as `agent` when `gh` is already
+authenticated (a recreated instance on an existing volume needs no manual
+step); otherwise it is skipped with an info line. On a new volume the
+"Pipeline de agentes y openspec" step of `make setup` installs it right after
+the GitHub login. The pipeline also updates itself on session start.
+
+Never over SSH: the clone uses `gh repo clone` (HTTPS, the personal `gh`
+session of `agent`; the SSM `gh_token` secret is not used). While the refresh
+runs, Git has `GIT_ALLOW_PROTOCOL=https`, `GIT_SSH_COMMAND=/bin/false`,
+`insteadOf` rewrites from `git@github.com:`/`ssh://` to HTTPS and no hooks, all
+through process environment variables; `~/.gitconfig` is not touched. An
+`origin` that is SSH or the legacy `gsulloa/agents-pipeline` is normalised to
+`https://github.com/MekiLabs/agents-pipeline.git`; any other origin is kept and
+reported for manual review. The refresh runs only as `agent`, with a clean
+environment and timeouts, uses `git pull --ff-only` (never reset, stash or
+clean) and skips when the home volume is not mounted.
+
+Verify (human, on the host after an authorized deployment):
+
+```sh
+runuser -u agent -- bash -lc 'command -v openspec && openspec --version'
+runuser -u agent -- bash -lc 'v=$(node ~/.meki-pipeline/current/bin/agents-pipeline.mjs version); [ "$v" = "$(cat ~/.meki-pipeline/current/VERSION)" ] && echo "ok $v"'
+git -C /home/agent/.meki-pipeline/repo remote get-url origin
+```
+
+`agents-pipeline brief pipeline` only works inside a consumer repository
+(outside one it exits 2 with `BLOCKED — not inside a git repository`, and
+inside one it needs `.claude/pipeline/config.json` and writes `.claude/pipeline/.brief/`),
+so the install verifies with `agents-pipeline version` against `current/VERSION`.
+Run `brief pipeline` from a consumer repo clone when you want that check.
+
+Timeouts: the internal steps (auth check 20 s, clone 240 s or pull 60 s,
+bootstrap 240 s, verification 20 s) add up to less than the 600 s outer limit.
+Long commands run through `timeout`; a SIGTERM/SIGINT (outer timeout or Ctrl-C
+in `make setup`) is forwarded to them and the refresh lock fd is closed for
+their children, so nothing is left holding the lock. Short Git commands
+(`config`, `remote set-url`, `status`) still inherit the fd for milliseconds.
+Exit code 3 means skipped; the reason (disabled, home not mounted, node/git/gh
+missing, gh not authenticated, refresh in progress) is logged just before it.
+
+Freeze or disable: set `pin_version` in `~/.meki-pipeline/config.json` (this
+repo never writes it) to freeze the release; set `AGENTS_PIPELINE_REPO=` in
+`host/versions.env` and publish a new bundle to disable the preinstall.
+
+Trade-off: `bootstrap.sh` runs from the tip of the private pipeline repo as
+`agent`, so whoever can write to it can run code as `agent` on the host. That
+code already runs in every Claude session, so preinstalling it does not widen
+the trust boundary. Not applied: a global `url.https://github.com/.insteadOf`
+for `agent`; add it manually if you want other repos to avoid SSH too.
+
 ## Interactive personal setup
 
 After an explicitly authorized deployment/provisioning has installed the updated
@@ -353,7 +419,7 @@ third-party terminal recording is outside these checks.
 The supervisor requires agent's existing `/home/agent` mount to match the
 provisioned UUID, ext4 label and owner. No fallback home, mount/format operation
 or recursive ownership change occurs. It offers explicit root-level repair of
-Git and the existing versioned CLI installers. Skipping/unavailable pins are
+Git and the existing versioned CLI installers (including `openspec`). Skipping/unavailable pins are
 pending, never an implicit downgrade. Git uses the Ubuntu 24.04 archive pin
 from `host/versions.env`, with matching git-man; retired pins must be refreshed
 in a reviewed bundle. Installers never authenticate.
@@ -383,7 +449,11 @@ clean environment, without API keys, AWS variables, BASH_ENV or login profiles:
 5. Claude: approve `claude auth login --claudeai` with your subscription. On a
    headless host, open its URL locally and complete the manual code flow in the
    terminal. No Console billing, `setup-token` or inference is used.
-6. Optionally clone `OWNER/REPO` or `https://github.com/OWNER/REPO[.git]` into
+6. Agents pipeline and openspec: installs or refreshes
+   `~/.meki-pipeline` with the same gh session (see
+   [Agents pipeline and openspec](#agents-pipeline-and-openspec)). It stays
+   pending until step 3 succeeds and can be retried.
+7. Optionally clone `OWNER/REPO` or `https://github.com/OWNER/REPO[.git]` into
    `~/worktrees/<owner>/<repo>`. Existing destinations and failed partial clones
    are preserved; inspect partial directories yourself before retrying. Symlink
    escapes, credentials in URLs, SSH, other hosts/protocols and shell payloads

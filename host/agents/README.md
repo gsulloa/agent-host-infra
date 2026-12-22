@@ -2,7 +2,8 @@
 
 Each subdirectory installs one command-line agent on the host. The provisioner
 runs `install.sh` for every name listed in the `agent_clis` Terraform variable
-(`["claude-code","codex","gh"]` by default).
+(`["claude-code","codex","gh","openspec"]` by default). `openspec` installs
+with `npm install -g --ignore-scripts` because the installers run as root.
 
 ## Adding a CLI
 

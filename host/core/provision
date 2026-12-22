@@ -168,6 +168,22 @@ install_agent_clis() {
 	done
 }
 
+# Clone/refresh the agents pipeline as the agent user over HTTPS. Never fatal:
+# a missing gh session, no network or an unmounted home must not stop provision.
+refresh_agents_pipeline() {
+	local rc=0
+	if [[ "$dry_run" == 1 ]]; then
+		log info 'dry-run: would refresh the agents pipeline as the agent user'
+		return 0
+	fi
+	"${AGENT_HOST_RUNTIME_DIR}/core/bin/agent-host-pipeline" --provision || rc=$?
+	case "$rc" in
+	0) log info 'agents pipeline ready' ;;
+	3) log info 'agents pipeline skipped (rc 3): see the reason logged above (disabled, home not mounted, tools missing, gh not authenticated or refresh in progress)' ;;
+	*) log warn "agents pipeline refresh failed (rc ${rc}); provisioning continues" ;;
+	esac
+}
+
 install_runtime() {
 	local runtime=$1
 	local runtime_version=$2
@@ -304,5 +320,9 @@ clear_stale_hold
 run systemctl restart agent-host-secrets.service
 run systemctl start agent-host-idle.timer
 run systemctl restart agent-host-runtime.service
+
+# Last on purpose: it is optional and can take minutes, so it must never delay
+# the runtime or the idle timer.
+refresh_agents_pipeline
 
 log info 'provisioning complete'
