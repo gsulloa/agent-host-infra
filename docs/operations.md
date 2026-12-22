@@ -223,7 +223,10 @@ terraform -chdir=envs/prod state pull |
 ```
 
 Previous versions of the state object in S3 (the bucket is versioned) can still
-hold secrets from before the migration. See
+hold secrets from before the migration. Bootstrap expires noncurrent state
+versions after `state_noncurrent_version_days` days (default 30, see
+[bootstrap/README.md](../bootstrap/README.md#recursos-y-costo)); to delete them
+right away, see
 [Migrate secrets out of the Terraform state](#migrate-secrets-out-of-the-terraform-state-18-human).
 
 ## Snapshots and data
@@ -515,8 +518,12 @@ re-encrypted or deleted.
    `session_key` (sessions drop within 5 minutes). Finish with
    `make provision` while the host is on and verify each one with the
    length/placeholder query, never printing values.
-6. Optional cleanup of old state versions (destructive, human only; lifecycle
-   of the state bucket is tracked in #48). After steps 4 and 5 the old versions
+6. Optional immediate cleanup of old state versions (destructive, human only).
+   The bootstrap lifecycle rule (#48) already deletes noncurrent state versions
+   `state_noncurrent_version_days` days (default 30) after they are replaced,
+   plus expired delete markers and incomplete uploads; this step only shortens
+   that window. Trade-off: once deleted, an older state can no longer be
+   restored after a bad apply. After steps 4 and 5 the old versions
    only hold revoked secrets, so deleting them is defense in depth. List them;
    the current version (`IsLatest`) does not appear and must be the one checked
    in step 4:

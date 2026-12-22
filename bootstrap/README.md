@@ -62,12 +62,43 @@ amplio sin uso. Al activar workflows, adjunta políticas acotadas por rol.
 - Buckets y llave con `prevent_destroy`: para recrearlos hay que quitar la
   protección de forma explícita y revisada.
 - Sin NAT, sin recursos siempre encendidos; el costo de S3/KMS es mínimo.
+- Lifecycle del bucket de state (#48): las versiones no actuales del state
+  expiran a los `state_noncurrent_version_days` días (default 30, entero entre
+  7 y 90) desde que se reemplazan; también se eliminan los marcadores de
+  borrado sin versiones detrás (por ejemplo, del `.tflock`) y los multipart
+  incompletos a los 7 días. La versión actual nunca expira; el versionado,
+  el cifrado y `prevent_destroy` no cambian.
+  Equilibrio: más días amplían la ventana para recuperar un state anterior
+  tras un apply erróneo; menos días acortan la vida de states antiguos, que
+  pueden conservar secretos ya revocados de antes de #18. Para borrarlos de
+  inmediato tras una rotación, sigue el paso 6 del
+  [runbook de migración](../docs/operations.md#migrate-secrets-out-of-the-terraform-state-18-human).
 
 ### Orden de apply con envs/prod
 
 Bootstrap primero (solo update in-place de `aws_kms_key.agent_host`) y luego
 `envs/prod`. Con el orden inverso el host sigue publicando, pero las alarmas y la
 regla de EventBridge no entregan hasta aplicar bootstrap.
+
+### Apply del lifecycle del state (#48)
+
+Solo bootstrap; `envs/prod` no cambia. El plan esperado es
+`1 to add, 0 to change, 0 to destroy` con
+`aws_s3_bucket_lifecycle_configuration.state` como único recurso nuevo. Si
+aparece cualquier otro cambio que no explique una PR mergeada, o un
+`destroy`/`replace`, no apliques. Tras el apply, S3 empieza a expirar en uno o
+dos días las versiones no actuales que ya superan los N días (incluidas las
+anteriores a #18): esa purga es irreversible, así que si necesitas conservar
+alguna versión, descárgala antes a un lugar privado (trátala como sensible).
+Verificación de solo lectura desde `bootstrap/`:
+
+```sh
+aws s3api get-bucket-lifecycle-configuration --bucket "$(terraform output -raw state_bucket)"
+aws s3api get-bucket-versioning --bucket "$(terraform output -raw state_bucket)"
+```
+
+Debe mostrar las tres reglas con `"Status": "Enabled"` y el versionado en
+`"Status": "Enabled"`.
 
 ## Notas
 
