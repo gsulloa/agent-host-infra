@@ -164,6 +164,34 @@ PY
 	[[ "$parent" == *'ssm:GetParametersByPath'* ]]
 }
 
+@test "control log group uses the CMK covered by the bootstrap key policy" {
+	block=$(awk '/resource "aws_cloudwatch_log_group" "control"/,/^}/' modules/control_app/main.tf)
+	echo "$block" | grep -qE 'kms_key_id *= *var\.kms_key_arn'
+	echo "$block" | grep -qE 'name *= *"/aws/lambda/\$\{var\.name\}-control"'
+	grep -qF 'log-group:/aws/lambda/${var.name}-*' bootstrap/main.tf
+	grep -qE '^name *= *"agent-host"' envs/prod/terraform.tfvars
+	boot=$(awk '/variable "name"/,/^}/' bootstrap/variables.tf)
+	echo "$boot" | grep -qE 'default *= *"agent-host"'
+}
+
+@test "no CloudWatch log group uses the AWS-managed logs alias" {
+	run grep -rn 'alias/aws/logs' modules envs --include='*.tf' --exclude-dir=.terraform
+	[ "$status" -eq 1 ]
+	total=0
+	covered=0
+	for f in modules/*/*.tf; do
+		counts=$(awk '
+			/^resource "aws_cloudwatch_log_group"/ { inblock = 1; total++; next }
+			inblock && /^}/ { inblock = 0 }
+			inblock && /kms_key_id *= *var\.kms_key_arn/ { covered++ }
+			END { print total + 0, covered + 0 }' "$f")
+		total=$((total + ${counts% *}))
+		covered=$((covered + ${counts#* }))
+	done
+	[ "$total" -ge 4 ]
+	[ "$total" -eq "$covered" ]
+}
+
 @test "control app is off by default" {
 	run awk '/variable "enable_control_app"/,/^}/' envs/prod/variables.tf
 	[[ "$output" == *"default     = false"* ]]
