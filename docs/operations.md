@@ -473,11 +473,12 @@ for `agent`; add it manually if you want other repos to avoid SSH too.
 ## Interactive personal setup
 
 After an explicitly authorized deployment/provisioning has installed the updated
-bundle, run from a real terminal on the workstation:
+bundle, run from a real terminal on the workstation (replace `<profile>` with
+your AWS CLI profile):
 
 ```sh
-AWS_PROFILE=GulloaAdmin make setup
-# equivalent: AWS_PROFILE=GulloaAdmin ./bin/agent-host setup
+AWS_PROFILE=<profile> make setup
+# equivalent: AWS_PROFILE=<profile> ./bin/agent-host setup
 ```
 
 This preserves the selected profile, starts the host if needed, waits for SSM
