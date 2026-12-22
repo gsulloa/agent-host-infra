@@ -43,6 +43,10 @@ so a broken adapter cannot pin the host on.
 
 ## Limitations
 
+- Only `running` agents and client requests in the last 120 s count as Paseo
+  activity. An SSM port-forward left open without traffic does not. For the
+  other signals (setup lease, hold, pin) see `docs/operations.md`.
+
 - Relay availability depends on Paseo's relay; there is no fallback ingress.
 - The daemon log is rotated by the runtime, so very long idle periods may show
   `log_ok=false`. Running agents still keep the host alive.

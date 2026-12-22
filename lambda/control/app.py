@@ -318,14 +318,23 @@ def _host_body(parsed, pinned):
     limits = parsed["limits"]
     state = parsed["state"]
     limit_seconds = limits["idle_limit_min"] * 60
+    boot_time = parsed["boot_time"]
     idle_seconds = None
     updated_at = None
+    reason = decision = None
     if state is not None:
         updated_at = state["updated_at"]
-        if state["idle_seconds"] is not None:
-            elapsed = max(0, host_now - updated_at) if updated_at is not None else 0
-            idle_seconds = state["idle_seconds"] + elapsed
-        pinned = pinned or state["pinned"] is True
+        if updated_at is None or updated_at < boot_time:
+            # state.json from a previous boot (before the first watcher tick):
+            # idle never predates this boot, mirroring the watcher baseline.
+            idle_seconds = max(0, host_now - boot_time)
+            updated_at = None
+        else:
+            if state["idle_seconds"] is not None:
+                idle_seconds = state["idle_seconds"] + max(0, host_now - updated_at)
+            pinned = pinned or state["pinned"] is True
+            reason = state["reason"]
+            decision = state["decision"]
     hold_until = parsed["hold_until"]
     remaining = None
     if not pinned and idle_seconds is not None:
@@ -333,7 +342,7 @@ def _host_body(parsed, pinned):
             0,
             limit_seconds - idle_seconds,
             parsed["boot_time"] + limits["boot_grace_min"] * 60 - host_now,
-            hold_until - host_now,
+            hold_until - host_now + limit_seconds if hold_until > host_now else 0,
         )
     max_uptime = None
     if limits["max_uptime_hours"] > 0 and not pinned:
@@ -345,8 +354,8 @@ def _host_body(parsed, pinned):
             "seconds": idle_seconds,
             "limit_seconds": limit_seconds,
             "remaining_seconds": remaining,
-            "reason": state["reason"] if state else None,
-            "decision": state["decision"] if state else None,
+            "reason": reason,
+            "decision": decision,
             "updated_at": updated_at,
         },
         "hold_until": hold_until,
