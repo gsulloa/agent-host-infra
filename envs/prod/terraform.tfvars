@@ -9,4 +9,4 @@ enable_control_app         = true
 enable_tailscale           = false
 enable_cloudwatch_logs     = false
 max_uptime_hours           = 12
-monthly_budget_usd         = 10
+monthly_budget_usd         = 20
