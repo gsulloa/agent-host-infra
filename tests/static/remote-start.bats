@@ -32,3 +32,14 @@ setup() {
 	grep -q 'authorization_type *= *"NONE"' modules/remote_start/main.tf
 	grep -q '_authorized(event)' lambda/start.py
 }
+
+@test "start handler fails closed on placeholder or short tokens" {
+	grep -q 'PLACEHOLDER = "REPLACE_ME"' lambda/start.py
+	grep -q 'MIN_TOKEN_LENGTH = 32' lambda/start.py
+	grep -q 'TOKEN_TTL_SECONDS = 300' lambda/start.py
+	grep -q '_token_usable(' lambda/start.py
+	# The old unbounded cache must be gone.
+	run ! grep -qE '^_token_cache = None$' lambda/start.py
+	# Nothing request- or secret-derived is logged.
+	run ! grep -nE '(print|write)\(.*(presented|expected|header|event\))' lambda/start.py
+}
