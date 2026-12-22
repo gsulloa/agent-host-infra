@@ -51,6 +51,7 @@ El rol de instancia permite solo:
 - `s3:GetObject` sobre `<artifacts>/host-bundle/*`.
 - `cloudwatch:PutMetricData` en el namespace `AgentHost`.
 - `sns:Publish` al topic de alertas.
+- `kms:GenerateDataKey*`/`kms:Decrypt` de la CMK solo vía SNS (topic cifrado).
 - Escritura de logs bajo `/agent-host/*` solo si `enable_cloudwatch_logs`.
 
 No hay `ec2:*`, `iam:*`, escritura S3, `ssm:PutParameter` ni `s3:DeleteObject`.
@@ -77,7 +78,10 @@ secretos reales y debe protegerse como tal. El humano carga los valores reales c
 
 ## Observabilidad
 
-- SNS `${name}-alerts` con suscripción email opcional.
+- SNS `${name}-alerts` cifrado con la CMK, con suscripción email opcional.
+  Publican el host, la regla EventBridge (acotada por su ARN) y las alarmas
+  `${name}-*` de la cuenta. La alarma compuesta y la red B además notifican al
+  topic; `heartbeat-missing` y `cpu-presence` (componentes) no notifican.
 - Red A: heartbeat `AgentHost/Heartbeat` faltante 15 min + presencia de CPU;
   la alarma compuesta invoca la Lambda `${name}-heartbeat-stop`
   (`lambda/stop.py`), cuyo rol solo permite `ec2:StopInstances` sobre esta

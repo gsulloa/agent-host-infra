@@ -333,6 +333,10 @@ host only, 14-day CMK-encrypted logs), not through the EC2 automate action. The
 host installs AWS CLI v2 from the official installer at first boot because
 Ubuntu 24.04 has no `awscli` apt package.
 
+The alarms `<name>-heartbeat`, `<name>-cpu-idle` and `<name>-control-auth-failed`
+and the EC2 state changes notify the SNS topic `<name>-alerts`, which is
+encrypted with the CMK.
+
 ## Deploy (plan and apply)
 
 Deploying requires an explicit user request (see the next section). Pass
