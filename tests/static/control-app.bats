@@ -219,6 +219,26 @@ PY
 	grep -q 'Plan: 14 to add, 0 to change, 0 to destroy' "$f"
 }
 
+@test "PWA sends the pin and hold values the user chose and polling never overrides the switch" {
+	if ! command -v node >/dev/null 2>&1; then
+		skip "node not installed (make check-strict requires it)"
+	fi
+	run node tests/static/control_app_dom_test.mjs
+	echo "$output"
+	[ "$status" -eq 0 ]
+}
+
+@test "PWA listeners read the DOM before act()" {
+	f=lambda/control/static/app.js
+	run grep -nE 'act\([^;]*event\.' "$f"
+	[ "$status" -eq 1 ]
+	run grep -nE 'act\(\(\) => [a-zA-Z]+\([^)]*(\.checked|\.value|dataset)' "$f"
+	[ "$status" -eq 1 ]
+	grep -qF 'const want = event.target.checked;' "$f"
+	grep -qE 'if \(!app\.busy\) \{' "$f"
+	grep -qF 'pinToggle.disabled = app.busy;' "$f"
+}
+
 @test "status screen renders the issue's detail fields with textContent only" {
 	for id in instance-id hourly ebs-monthly idle-seconds idle-limit idle-remaining max-uptime-remaining idle-reason idle-updated; do
 		grep -q "id=\"$id\"" lambda/control/static/index.html

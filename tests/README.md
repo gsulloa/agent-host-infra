@@ -54,6 +54,10 @@ make runtime-check                 # contract tests only
   control Lambda with a stubbed SDK (auth, CSRF, routes, operations, logs,
   caches, headers), PWA invariants (no inline script, no injection sinks,
   manifest, icons reproducible, service worker version) and Terraform guard rails.
+  `tests/static/control_app_dom_test.mjs` runs `app.js` with a minimal DOM in node
+  (pin and hold send the values the user chose; polling and stale status never
+  override the switch). The secret helper in `docs/control-app.md` is executed in
+  bash and zsh with a fake `aws`.
 - `host/runtimes/paseo/tests`: fixture-driven activity and health/connect tests.
 
 ## Fixtures
