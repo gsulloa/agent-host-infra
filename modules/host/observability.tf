@@ -121,7 +121,7 @@ resource "aws_cloudwatch_composite_alarm" "heartbeat" {
     "ALARM(${aws_cloudwatch_metric_alarm.cpu_present.alarm_name})",
   ])
 
-  alarm_actions = [aws_lambda_function.heartbeat_stop.arn]
+  alarm_actions = [aws_lambda_function.heartbeat_stop.arn, aws_sns_topic.alerts.arn]
   tags          = var.tags
 
   depends_on = [aws_lambda_permission.heartbeat_stop]
@@ -144,7 +144,7 @@ resource "aws_cloudwatch_metric_alarm" "cpu_idle" {
   threshold           = 3
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "notBreaching"
-  alarm_actions       = ["arn:aws:automate:${var.region}:ec2:stop"]
+  alarm_actions       = ["arn:aws:automate:${var.region}:ec2:stop", aws_sns_topic.alerts.arn]
   tags                = var.tags
 }
 

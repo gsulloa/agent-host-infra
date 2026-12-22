@@ -10,9 +10,6 @@ resource "aws_cloudwatch_log_metric_filter" "auth_failed" {
   }
 }
 
-# No alarm_actions on purpose: the alerts topic is not encrypted with the CMK
-# and does not allow cloudwatch.amazonaws.com to publish. The alarm is visible
-# in the console until a follow-up links it to a notification channel.
 resource "aws_cloudwatch_metric_alarm" "auth_failed" {
   alarm_name          = "${var.name}-control-auth-failed"
   alarm_description   = "Ten or more failed control app logins in 5 minutes."
@@ -24,5 +21,6 @@ resource "aws_cloudwatch_metric_alarm" "auth_failed" {
   threshold           = 10
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
+  alarm_actions       = [var.alerts_topic_arn]
   tags                = var.tags
 }
