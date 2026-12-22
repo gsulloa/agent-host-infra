@@ -30,6 +30,7 @@ environment looks up the KMS alias `alias/<name>` and the bucket
 | `bootstrap/terraform.tfvars` | `region`, `name`, `tags` | Bucket names include the account ID, so they do not collide across accounts. |
 | `bootstrap/terraform.tfvars` | `github_repo` | Defaults to the upstream repository. Set your fork's `owner/repo`, or `enable_github_oidc = false`: the roles have no permissions and are only prepared for a future CI. |
 | `bootstrap/terraform.tfvars` | `create_github_oidc_provider` | Set `false` and import the provider if the account already has the GitHub OIDC provider ([bootstrap/README.md](../bootstrap/README.md)). |
+| `bootstrap/terraform.tfvars` | `state_noncurrent_version_days` | Default 30 (whole number, 7–90): days a replaced Terraform state version is kept before S3 deletes it ([bootstrap/README.md](../bootstrap/README.md#recursos-y-costo)). |
 | `envs/prod/terraform.tfvars` | `region`, `name`, `arch`, `instance_type` | Committed, non-secret defaults. |
 | `envs/prod/terraform.tfvars` | `instance_hourly_usd` | Reference price for cost output; update it when you change region or instance type. |
 | `envs/prod/terraform.tfvars` | `root_volume_gb`, `data_volume_gb` | Storage is the main cost while stopped. |
