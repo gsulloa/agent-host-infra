@@ -145,8 +145,8 @@ generic_layers_clean() {
  grep -q 'trap _pipeline_abort INT TERM HUP' "$root/host/core/lib/pipeline.sh"
 }
 
-@test "README requirements list every tool the strict gate requires" {
-	section=$(awk '/^## Requisitos/ {f=1; next} /^## / {f=0} f' README.md)
+@test "development guide lists every tool the strict gate requires" {
+	section=$(awk '/^## Requirements/ {f=1; next} /^## / {f=0} f' docs/development.md)
 	[ -n "$section" ]
 	tools=$(grep -oE 'available [a-z0-9]+' scripts/check.sh | awk '{print $2}' | sort -u)
 	[[ "$tools" == *node* ]]
