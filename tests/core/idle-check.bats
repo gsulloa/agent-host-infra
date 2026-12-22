@@ -276,6 +276,56 @@ EOF
 
 INACTIVE='{"runtime":"fake","status":"ok","active":false,"signals":{},"reasons":[]}'
 
+@test "leading-zero or oversized numbers in state are discarded instead of aborting the tick" {
+	export FAKE_ACTIVITY_JSON="$INACTIVE"
+	export AGENT_HOST_NOW=$((1699990000 + 960))
+	printf '{"last_activity":"0999","failures":"08","last_restart":"09"}' >"$AGENT_HOST_STATE_DIR/state.json"
+	printf '0999\n' >"$AGENT_HOST_STATE_DIR/hold-until"
+
+	run "$CHECK"
+
+	[ "$status" -eq 0 ]
+	[ "$(state '.last_activity')" = "1699990000" ]
+	[ "$(state '.idle_seconds')" = "960" ]
+	[ "$(state '.hold_until')" = "0" ]
+	[ "$(state '.failures')" = "0" ]
+	[ "$(state '.last_restart')" = "0" ]
+
+	printf '{"last_activity":1234567890123}' >"$AGENT_HOST_STATE_DIR/state.json"
+	run "$CHECK"
+	[ "$status" -eq 0 ]
+	[ "$(state '.last_activity')" = "1699990000" ]
+}
+
+@test "a hold written before this boot is discarded and removed" {
+	export FAKE_ACTIVITY_JSON="$INACTIVE"
+	export AGENT_HOST_NOW=$((1699990000 + 3000))
+	printf '%s\n' "$((AGENT_HOST_NOW + 3600))" >"$AGENT_HOST_STATE_DIR/hold-until"
+	touch -t 202301010000 "$AGENT_HOST_STATE_DIR/hold-until"
+
+	run "$CHECK"
+
+	[ "$status" -eq 0 ]
+	[ "$(state '.decision')" = "shutdown" ]
+	[ "$(state '.reason')" = "idle" ]
+	[ "$(state '.hold_until')" = "0" ]
+	[ ! -e "$AGENT_HOST_STATE_DIR/hold-until" ]
+}
+
+@test "a hold written after boot survives a boot id change before the first tick" {
+	export FAKE_ACTIVITY_JSON="$INACTIVE"
+	export AGENT_HOST_BOOT_ID=boot-new
+	printf '{"boot_id":"boot-old","last_activity":1699990100}' >"$AGENT_HOST_STATE_DIR/state.json"
+	export AGENT_HOST_NOW=$((1699990000 + 3000))
+	printf '%s\n' "$((AGENT_HOST_NOW + 3600))" >"$AGENT_HOST_STATE_DIR/hold-until"
+
+	run "$CHECK"
+
+	[ "$status" -eq 0 ]
+	[ "$(state '.reason')" = "hold" ]
+	[ -e "$AGENT_HOST_STATE_DIR/hold-until" ]
+}
+
 prev_boot_state() {
 	printf '{"last_activity":%s,"failures":0,"last_restart":0}' "$((1699990000 - 28800))" \
 		>"$AGENT_HOST_STATE_DIR/state.json"

@@ -29,8 +29,11 @@ añadir uno está en [docs/runtimes.md](docs/runtimes.md).
 
 - Terraform 1.11.x, AWS CLI v2 con el plugin de Session Manager y `jq`.
 - Credenciales AWS con permiso para `apply` en la cuenta objetivo.
-- `bats`, `shellcheck`, `tflint`, `trivy`, `checkov`, `shfmt` y `gitleaks` para
-  el gate completo; `make check` avisa cuáles faltan.
+- `bats`, `shellcheck`, `tflint`, `trivy`, `checkov`, `shfmt`, `gitleaks`, `node`
+  (test DOM de la PWA), `python3` (tests y validación de Codex) y el CLI `codex`
+  (valida `.codex/`) para el gate completo; `make check` avisa cuáles faltan y
+  `make check-strict` falla si falta alguno. `zsh` es opcional: si está
+  instalado, los tests ejecutan también ahí los helpers de secretos documentados.
 
 ## Puesta en marcha
 
@@ -55,9 +58,12 @@ añadir uno está en [docs/runtimes.md](docs/runtimes.md).
 
 3. **Secretos** (fuera del repo; Terraform crea placeholders `REPLACE_ME`):
 
+   Define una vez en tu shell el helper `put_agent_secret` de
+   [docs/operations.md](docs/operations.md#secrets) (archivo temporal privado;
+   el valor no pasa por argv, el historial ni la terminal) y ejecuta:
+
    ```sh
-   aws ssm put-parameter --overwrite --type SecureString --key-id alias/agent-host \
-     --name /agent-host/common/gh_token --value '<pat>'
+   put_agent_secret /agent-host/common/gh_token
    ```
 
    Completa también la contraseña del runtime, la autenticación de los agentes

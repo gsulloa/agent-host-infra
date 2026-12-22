@@ -11,12 +11,12 @@ idle; this only covers start.
 
 1. Terraform creates the `agent-host-start` Lambda, its Function URL and the
    SecureString `/agent-host/remote-start/token` (placeholder `REPLACE_ME`).
-2. A human sets the real token:
+2. A human sets the real token with the `put_agent_secret` helper from
+   [operations.md](operations.md#secrets) (the value never reaches argv, history
+   or the terminal):
 
    ```sh
-   aws ssm put-parameter --name /agent-host/remote-start/token \
-     --type SecureString --key-id alias/agent-host \
-     --value "$(openssl rand -hex 32)" --overwrite
+   put_agent_secret /agent-host/remote-start/token --generate
    ```
 
 3. Read the URL (it is a sensitive Terraform output):
@@ -30,6 +30,15 @@ idle; this only covers start.
    - Method: `POST`.
    - Headers: `Authorization: Bearer <token>`.
    - No body.
+
+   Copy the token to the clipboard without printing it:
+
+   ```sh
+   AWS_PAGER="" aws ssm get-parameter --with-decryption --name /agent-host/remote-start/token \
+     --query Parameter.Value --output text | tr -d '\n' | pbcopy
+   ```
+
+   Paste it in the Shortcut header, then clear the clipboard with `pbcopy </dev/null`.
 5. Run the shortcut. `POST` starts the instance and returns
    `{"status":"ok","instance_id":"i-...","state":"pending"}`. A second call is
    idempotent.
@@ -46,7 +55,7 @@ idle; this only covers start.
 
 ## Rotation
 
-Write a new value with `put-parameter --overwrite`. The next Lambda container
+Run `put_agent_secret /agent-host/remote-start/token --generate` again. The next Lambda container
 reads the new token; existing containers may cache the old one until they are
 recycled. Callers using the old token get `401` immediately after the cache
 expires. Update the Shortcut at the same time.

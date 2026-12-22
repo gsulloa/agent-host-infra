@@ -38,6 +38,30 @@ full_state() {
 EOF2
 }
 
+@test "status ignores a hold from a previous boot and never emits leading-zero numbers" {
+	printf '1700003600\n' >"$AGENT_HOST_STATE_DIR/hold-until"
+	run "$REMOTE" status
+	[ "$status" -eq 0 ]
+	[ "$(echo "$output" | jq -r .hold_until)" = 1700003600 ]
+
+	touch -t 202301010000 "$AGENT_HOST_STATE_DIR/hold-until"
+	run "$REMOTE" status
+	[ "$status" -eq 0 ]
+	[ "$(echo "$output" | jq -r .hold_until)" = 0 ]
+	[ -e "$AGENT_HOST_STATE_DIR/hold-until" ]
+
+	printf '0999\n' >"$AGENT_HOST_STATE_DIR/hold-until"
+	run "$REMOTE" status
+	[ "$status" -eq 0 ]
+	echo "$output" | jq -e . >/dev/null
+	[ "$(echo "$output" | jq -r .hold_until)" = 0 ]
+
+	printf 'IDLE_LIMIT_MIN=045\n' >"$AGENT_HOST_ETC/idle.conf"
+	run "$REMOTE" status
+	[ "$status" -eq 0 ]
+	echo "$output" | jq -e '.limits.idle_limit_min == 30' >/dev/null
+}
+
 @test "status emits an allowlisted compact JSON line" {
 	full_state
 	run "$REMOTE" status

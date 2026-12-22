@@ -364,6 +364,19 @@ git_install_run() { run bash -c 'source "$SETUP_GIT_INSTALLER"; git_install_pack
  [ "$status" -eq 1 ]
 }
 
+@test "Git installer requires the Ubuntu archive at the start of the origin URL" {
+ git_installer_fakes
+ SETUP_GIT_ORIGIN='evil.test/https://ports.ubuntu.com' git_install_run
+ [ "$status" -eq 1 ]
+ run ! grep -q '^install ' "$SETUP_APT_CALLS"
+ SETUP_GIT_ORIGIN='evil.test/?x=https://archive.ubuntu.com' git_install_run
+ [ "$status" -eq 1 ]
+ run ! grep -q '^install ' "$SETUP_APT_CALLS"
+ SETUP_GIT_ORIGIN=us.archive.ubuntu.com git_install_run
+ [ "$status" -eq 0 ]
+ grep -Fxq 'install -y --no-install-recommends git=1:2.43.0-1ubuntu7.4 git-man=1:2.43.0-1ubuntu7.4' "$SETUP_APT_CALLS"
+}
+
 @test "setup_tool_pinned accepts a newer Ubuntu revision only for git" {
  git_installer_fakes
  pinned() { bash -c 'source "$SETUP_LIB"; setup_tool_pinned "$@"' _ "$@"; }

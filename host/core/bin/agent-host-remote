@@ -29,7 +29,7 @@ limit() {
 	if [[ -f "${AGENT_HOST_ETC}/idle.conf" ]]; then
 		value=$(read_kv "${AGENT_HOST_ETC}/idle.conf" "$key" | tr -d '"' || true)
 	fi
-	if [[ "$value" =~ ^[0-9]+$ ]]; then
+	if [[ "$value" =~ ^(0|[1-9][0-9]{0,5})$ ]]; then
 		printf '%s' "$value"
 	else
 		printf '%s' "$default"
@@ -62,11 +62,16 @@ cmd_status() {
 	boot=$(boot_time "$now")
 	[[ "$boot" =~ ^[0-9]+$ ]] || boot=$now
 
-	local hold_file="${AGENT_HOST_STATE_DIR}/hold-until"
+	local hold_file="${AGENT_HOST_STATE_DIR}/hold-until" real_boot hold_mtime
 	if [[ -f "$hold_file" ]]; then
 		hold_until=$(head -c 32 "$hold_file" 2>/dev/null | tr -d '[:space:]' || true)
+		# Same rule as the idle watcher; status never deletes it.
+		if real_boot=$(agent_host_boot_time) && hold_mtime=$(agent_host_mtime "$hold_file") &&
+			((hold_mtime < real_boot)); then
+			hold_until=0
+		fi
 	fi
-	[[ "$hold_until" =~ ^[0-9]+$ ]] || hold_until=0
+	[[ "$hold_until" =~ ^(0|[1-9][0-9]{0,11})$ ]] || hold_until=0
 
 	local idle_limit boot_grace warn max_uptime
 	idle_limit=$(limit IDLE_LIMIT_MIN 30)

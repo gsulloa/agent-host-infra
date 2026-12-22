@@ -65,6 +65,22 @@ mode_provision() {
 	esac
 }
 
+# runuser starts a new session and forwards SIGTERM only to this shell, and bash
+# defers traps while a foreground child runs. The refresh therefore runs as a
+# background job in its own process group (set -m) and INT/TERM/HUP are passed
+# on to that group: the running step stops through its own timeout
+# (_pipeline_abort), the refresh lock closes and nothing is left behind.
+_user_job=''
+# shellcheck disable=SC2329
+_user_abort() {
+	trap '' INT TERM HUP
+	if [[ -n "$_user_job" ]]; then
+		kill -TERM -- "-$_user_job" 2>/dev/null || true
+		wait "$_user_job" 2>/dev/null || true
+	fi
+	exit 130
+}
+
 mode_user() {
 	local rc=0 current_home
 	if [[ "$(id -u)" == 0 ]]; then
@@ -82,7 +98,14 @@ mode_user() {
 	source "$script_dir/../lib/pipeline.sh"
 	pipeline_git_env
 	pipeline_prereqs || return $?
-	pipeline_install "$HOME" || rc=$?
+	trap _user_abort INT TERM HUP
+	set -m
+	pipeline_install "$HOME" <&0 &
+	_user_job=$!
+	set +m
+	wait "$_user_job" || rc=$?
+	_user_job=''
+	trap - INT TERM HUP
 	return "$rc"
 }
 

@@ -49,3 +49,13 @@ teardown() { rm -rf "$TEST_TMP"; }
  run ! debpin_satisfied 1:2.43.0~rc1-1 "$PIN"
  run ! debpin_satisfied 1:2.43.0-1ubuntu7.4~24.04 "$PIN"
 }
+
+@test "debpin_upstream normalises the epoch and requires a numeric upstream after stripping" {
+ [ "$(debpin_upstream 1:2.43.0-1ubuntu7.4)" = 1:2.43.0 ]
+ [ "$(debpin_upstream 2.43.0-1)" = 0:2.43.0 ]
+ [ "$(debpin_upstream 01:2.43.0)" = 1:2.43.0 ]
+ [ "$(debpin_upstream 1:2:3-1)" = 1:2:3 ]
+ for v in 1:abc-1 1:-1 1:x2.43.0-1 1:.5-1; do
+  run ! debpin_upstream "$v"
+ done
+}

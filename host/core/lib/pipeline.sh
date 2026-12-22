@@ -20,10 +20,9 @@ PIPELINE_T_BOOTSTRAP=240 PIPELINE_T_VERIFY=20
 # SIGHUP delivered to this shell reaches it at once (bash defers traps while a
 # foreground child runs); timeout forwards it to the command and its group.
 # This covers Ctrl-C in `make setup`, where SIGINT reaches the whole foreground
-# group. It does not cover the outer timeout of `agent-host-pipeline --provision`:
-# runuser starts a new session and signals only the top-level `--user` bash, so
-# the running step survives until its own limit and the next run reports a
-# refresh in progress (rc 3). The inner budget keeps that outer limit from firing.
+# group. The outer timeout of `agent-host-pipeline --provision` is covered by
+# `mode_user`, which runs the refresh in its own process group and forwards the
+# signal that runuser passes to it.
 # The refresh lock fd is closed for the child so a process that detaches
 # (e.g. `git gc --auto`) cannot keep the lock after we exit.
 _pipeline_child=''

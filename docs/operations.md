@@ -76,8 +76,9 @@ make hold ARGS=2h30m   # 30m, 1h, 2h30m, 90s
 
 Writes an epoch to `/var/lib/agent-host/hold-until`. Holds do not override max
 uptime. While a hold is live it also refreshes the idle counter, so when it
-expires or is cleared `idle_minutes` more remain, with the T-5 warning. The host
-must be running with SSM Online (see "Logs and provisioning").
+expires or is cleared `idle_minutes` more remain, with the T-5 warning. A hold
+does not survive a stop: the watcher discards a hold file written before the
+current boot. The host must be running with SSM Online (see "Logs and provisioning").
 
 ### Pin
 
@@ -121,12 +122,77 @@ provisioning runs.
 Terraform creates SecureString placeholders under `/agent-host/common/*`,
 `/agent-host/runtime/<runtime>/*` and `/agent-host/remote-start/token`. With `enable_control_app` (enabled in prod) it also creates
 `/agent-host/control/*` placeholders; set them as described in
-`docs/control-app.md`, which avoids printing the values. Set real
-values outside the repo:
+`docs/control-app.md` (`put_control_secret`, restricted to its two names).
+Every other secret is set with the `put_agent_secret` helper below. The value is
+written to a private temporary file (`umask 077`, `mktemp`), the CLI reads it
+with `--cli-input-json file://`, and `rm -f` deletes it as soon as the CLI
+returns (also if you interrupt it), with `AWS_PAGER=""` and printing only the
+version number. The value never reaches argv, shell history or the terminal
+(the prompt reads it without echo). It works in zsh (macOS) and bash (Linux),
+also with `noclobber`. Do not use `set -x`.
+
+Typed or pasted values may only contain letters, digits and `._+/=-`, 8 to 4096
+characters (GitHub, Anthropic, OpenAI and Claude tokens qualify), so the JSON
+needs no escaping. For any other password use `--generate`.
 
 ```sh
-aws ssm put-parameter --overwrite --name /agent-host/common/gh_token \
-  --type SecureString --key-id alias/agent-host --value '<pat>'
+put_agent_secret() (
+  umask 077
+  name=$1
+  case $name in
+  /agent-host/common/gh_token | /agent-host/common/claude_code_oauth_token) ;;
+  /agent-host/common/anthropic_api_key | /agent-host/common/openai_api_key) ;;
+  /agent-host/remote-start/token) ;;
+  /agent-host/runtime/*/*)
+    [[ "$name" =~ ^/agent-host/runtime/[a-z0-9-]+/[a-z0-9_]+$ ]] || { echo 'unknown parameter' >&2; exit 2; }
+    ;;
+  *) echo 'unknown parameter' >&2; exit 2 ;;
+  esac
+  case ${2-} in
+  --generate)
+    value=$(openssl rand -hex 32) || exit 1
+    [[ "$value" =~ ^[0-9a-f]{64}$ ]] || { echo 'openssl failed' >&2; exit 1; }
+    ;;
+  --placeholder) value=REPLACE_ME ;;
+  '')
+    printf 'Value for %s (input hidden): ' "$name" >&2
+    IFS= read -rs value || { printf '\n' >&2; echo 'no value read' >&2; exit 1; }
+    printf '\n' >&2
+    [[ "$value" =~ ^[A-Za-z0-9._+/=-]+$ ]] || { echo 'empty value or unsupported characters' >&2; exit 1; }
+    [ "${#value}" -ge 8 ] && [ "${#value}" -le 4096 ] || { echo 'value length must be 8 to 4096' >&2; exit 1; }
+    [ "$value" != REPLACE_ME ] || { echo 'use --placeholder' >&2; exit 1; }
+    ;;
+  *) echo 'usage: put_agent_secret NAME [--generate | --placeholder]' >&2; exit 2 ;;
+  esac
+  tmp=$(mktemp) || exit 1
+  trap 'rm -f -- "$tmp"' EXIT
+  trap 'exit 130' INT TERM HUP
+  printf '{"Name":"%s","Type":"SecureString","KeyId":"alias/agent-host","Overwrite":true,"Value":"%s"}' \
+    "$name" "$value" >|"$tmp"
+  rc=0
+  AWS_PAGER="" aws ssm put-parameter --cli-input-json "file://$tmp" --query Version --output text || rc=$?
+  rm -f -- "$tmp"
+  exit "$rc"
+)
+```
+
+Use it like this:
+
+```sh
+put_agent_secret /agent-host/common/gh_token
+put_agent_secret /agent-host/remote-start/token --generate
+unset -f put_agent_secret
+```
+
+The first command asks for the PAT without echo; paste it and press Enter.
+Runtime secrets use `/agent-host/runtime/<runtime>/<secret>`; for a password
+nobody types (e.g. the runtime daemon password) prefer `--generate`.
+`--placeholder` puts `REPLACE_ME` back (revocation). Verify without revealing:
+
+```sh
+AWS_PAGER="" aws ssm get-parameter --with-decryption --name /agent-host/common/gh_token \
+  --query "[Parameter.Name, Parameter.Version, length(Parameter.Value), Parameter.Value == 'REPLACE_ME']" \
+  --output text
 ```
 
 Always pass `--key-id alias/agent-host`. Terraform ignores `value` and `key_id`
@@ -386,10 +452,10 @@ bootstrap 240 s, verification 20 s) add up to less than the 600 s outer limit.
 Long commands run through `timeout`, and their refresh lock fd is closed for
 their children. Ctrl-C in `make setup` reaches them and nothing is left holding
 the lock. The outer 600 s limit of provision is not expected to fire, because
-the inner budget stays below it. If it fires, `runuser` signals only the
-top-level shell: the running step keeps going until its own limit (at most about
-245 s) and the next refresh is skipped with "refresh in progress" (exit code 3),
-without corrupting anything. Short Git commands (`config`, `remote set-url`,
+the inner budget stays below it. If it fires, `runuser` passes SIGTERM to
+the top-level `--user` shell, which runs the refresh in its own process group and
+forwards the signal there: the running step stops, the lock is released and the
+next refresh runs normally. Short Git commands (`config`, `remote set-url`,
 `status`) still inherit the fd for milliseconds.
 Exit code 3 means skipped; the reason (disabled, home not mounted, node/git/gh
 missing, gh not authenticated, refresh in progress) is logged just before it.

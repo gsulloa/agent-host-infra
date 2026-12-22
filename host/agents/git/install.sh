@@ -6,11 +6,13 @@ set -euo pipefail
 # shellcheck source=../../core/lib/debpin.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../core/lib" && pwd)/debpin.sh"
 
-# Versions offered for a package with an Ubuntu-only flag per line.
+# Versions offered for a package with an Ubuntu-only flag per line; the URL
+# field must start with the Ubuntu archive.
 git_offers() {
 	apt-cache madison "$1" | awk -F'|' '
  {gsub(/^[ \t]+|[ \t]+$/, "", $2)
-  ok = ($3 ~ /https?:\/\/([a-z0-9.-]+\.)?(archive|security|ports)\.ubuntu\.com\/(ubuntu|ubuntu-ports)([ \t]|\/)/)
+  sub(/^[ \t]+/, "", $3)
+  ok = ($3 ~ /^https?:\/\/([a-z0-9.-]+\.)?(archive|security|ports)\.ubuntu\.com\/(ubuntu|ubuntu-ports)([ \t]|\/)/)
   print $2 "\t" ok}'
 }
 
