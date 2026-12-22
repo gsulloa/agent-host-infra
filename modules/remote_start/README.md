@@ -23,8 +23,8 @@ Lambda Function URL that starts the agent host from a phone shortcut.
 
 ## Token
 
-The host module creates `/agent-host/remote-start/token` as a SecureString
-placeholder when `enable_remote_start` is true. Set the real value with the
+The token lives in the SecureString `/agent-host/remote-start/token`, which
+Terraform does not create or manage (#18). Create or rotate it with the
 `put_agent_secret` helper from
 [docs/operations.md](../../docs/operations.md#secrets):
 

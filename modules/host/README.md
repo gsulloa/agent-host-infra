@@ -30,7 +30,7 @@ SSM en cada arranque y la key cambia sin recrear `user_data`.
 - El volumen de datos se adjunta en `/dev/sdf` y usa tag `Snapshot=daily`.
 - DLM toma snapshots diarios (03:00) con retención de 7 y los cifra con la
   misma CMK.
-- `prevent_destroy` en instancia, volumen de datos y parámetros secretos.
+- `prevent_destroy` en instancia y volumen de datos; los parámetros secretos están fuera de Terraform.
 - `disable_api_termination = true`; el humano lo desactiva antes de destruir.
 - `instance_initiated_shutdown_behavior = "stop"`: el apagado desde el SO se
   convierte en `stopped`, no en `terminated`.
@@ -78,16 +78,19 @@ usa `create_before_destroy`; su clave cambia con el hash del bundle.
 
 ## Secretos
 
-Se crean parámetros SecureString con `REPLACE_ME` e `ignore_changes = [value, key_id]`:
+Terraform **no** gestiona los SecureString secretos: un refresh guardaría el
+valor descifrado en el state aunque hubiera `ignore_changes` (#18). El humano
+los crea y rota con `put_agent_secret` (docs/operations.md#secrets), cifrados
+con `alias/agent-host`:
 
 - `/agent-host/common/{gh_token,claude_code_oauth_token,anthropic_api_key,openai_api_key}`
 - `/agent-host/runtime/<runtime>/<secret>` según el manifest
 - `/agent-host/remote-start/token` si `enable_remote_start`
 
-Terraform no reescribe valores ni clave tras la creación, pero el provider guarda
-en el state el valor descifrado al refrescar: el state remoto contiene los
-secretos reales y debe protegerse como tal. El humano carga los valores reales con
-`aws ssm put-parameter --overwrite --key-id alias/agent-host`.
+El output `secret_parameter_names` lista los nombres esperados. Los bloques
+`removed { lifecycle { destroy = false } }` de `ssm.tf` hacen que Terraform
+olvide los recursos antiguos sin borrar los parámetros. Un parámetro ausente
+equivale a `REPLACE_ME`: el host lo omite y las Lambdas responden 401.
 
 ## Observabilidad
 

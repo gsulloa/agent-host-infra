@@ -232,7 +232,7 @@ PY
 	grep -qF -- '--placeholder' "$f"
 	grep -qF 'rm -f envs/prod/prod.tfplan' "$f"
 	grep -q 'DenyControlAppSecrets' "$f"
-	grep -q 'Plan: 14 to add, 0 to change, 0 to destroy' "$f"
+	grep -q 'Plan: 12 to add, 0 to change, 0 to destroy' "$f"
 }
 
 @test "PWA sends the pin and hold values the user chose and polling never overrides the switch" {

@@ -119,11 +119,14 @@ provisioning runs.
 
 ## Secrets
 
-Terraform creates SecureString placeholders under `/agent-host/common/*`,
-`/agent-host/runtime/<runtime>/*` and `/agent-host/remote-start/token`. With `enable_control_app` (enabled in prod) it also creates
-`/agent-host/control/*` placeholders; set them as described in
-`docs/control-app.md` (`put_control_secret`, restricted to its two names).
-Every other secret is set with the `put_agent_secret` helper below. The value is
+Terraform does not create or manage secret SecureStrings (a refresh would store
+their decrypted values in the state, #18). Create them with the helpers:
+`/agent-host/common/*`, `/agent-host/runtime/<runtime>/*` and
+`/agent-host/remote-start/token` with `put_agent_secret` below;
+`/agent-host/control/*` (when `enable_control_app`) with `put_control_secret` in
+`docs/control-app.md`. `terraform output -json secret_parameter_names` lists the
+expected names. A missing parameter behaves like `REPLACE_ME`.
+The `put_agent_secret` helper below sets every non-control secret. The value is
 written to a private temporary file (`umask 077`, `mktemp`), the CLI reads it
 with `--cli-input-json file://`, and `rm -f` deletes it as soon as the CLI
 returns (also if you interrupt it), with `AWS_PAGER=""` and printing only the
@@ -195,9 +198,9 @@ AWS_PAGER="" aws ssm get-parameter --with-decryption --name /agent-host/common/g
   --output text
 ```
 
-Always pass `--key-id alias/agent-host`. Terraform ignores `value` and `key_id`
-after creation, so it will not detect a parameter re-encrypted with another key;
-the pre-apply checklist verifies it.
+The helpers always use `alias/agent-host`. Terraform does not manage these
+parameters, so it will not detect one re-encrypted with another key; the
+pre-apply checklist verifies it.
 
 Then restart the materializer and the runtime:
 
@@ -208,6 +211,20 @@ make provision
 The watched paths are `/run/agent-host/secrets.env` (common + runtime) and
 `/run/agent-host/runtime.env` (runtime only), both `0600 agent:agent` on tmpfs.
 `REPLACE_ME` values are skipped. Rotate the GitHub PAT within 90 days.
+
+### Secrets and the Terraform state
+
+Read-only check (prints no values; needs an authorized deployment and a
+verified profile). Expected result: `0`.
+
+```sh
+terraform -chdir=envs/prod state pull |
+  jq '[.resources[] | select(.mode == "managed" and .type == "aws_ssm_parameter") | .instances[] | select(.attributes.type == "SecureString")] | length'
+```
+
+Previous versions of the state object in S3 (the bucket is versioned) can still
+hold secrets from before the migration. See
+[Migrate secrets out of the Terraform state](#migrate-secrets-out-of-the-terraform-state-18-human).
 
 ## Snapshots and data
 
@@ -278,9 +295,9 @@ validate AWS/SSM timing, relay, pairing, actual metrics, snapshots or EC2 shutdo
    `envs/prod/backend.hcl`. Initialize prod with that backend, review its plan
    and apply under that authorization. Never commit
    local tfvars, backend configuration, state or secrets.
-2. Once Terraform has created SSM placeholders, replace the runtime password,
-   chosen agents' authentication and optional remote-start token outside the
-   repository. Run `./bin/agent-host refresh-config`, confirm region/ports and
+2. After the apply, create the secrets listed in `secret_parameter_names` with
+   the helpers (runtime password, chosen agents' authentication and the
+   optional remote-start token) outside the repository. Run `./bin/agent-host refresh-config`, confirm region/ports and
    that the initial instance is still online in SSM, then `make provision`.
    Verify secret materialization without printing values. Order: authorized
    apply (bundle with `setup-v2`), `make up` (or start the host manually and wait
@@ -404,8 +421,8 @@ Apply soon after planning, do not rotate secrets in between, and delete
 
 The plan does not replace a stopped instance because `associate_public_ip_address`
 is in `ignore_changes` (AWS releases the public IP while stopped, so the provider
-reads `false` on a ForceNew attribute). Secret SecureStrings ignore `value` and
-`key_id` so Terraform never re-puts a secret after creation.
+reads `false` on a ForceNew attribute). Secret SecureStrings are not
+managed by Terraform, so a plan never shows or re-puts them.
 
 ### Pre-apply checklist
 
@@ -415,9 +432,10 @@ All items must hold; otherwise do not apply.
    the account ID in PRs or issues.
 2. Instance: note whether it is `running` or `stopped`; the plan shows no change
    to `module.host.aws_instance.host` in either state.
-3. Secrets: no SecureString (`common_secret`, `runtime_secret`,
-   `remote_start_token`, control app token/session key) shows update, replace or
-   destroy. Read-only key check:
+3. Secrets: the plan contains no `aws_ssm_parameter` of type SecureString and no
+   `removed` block with `destroy = true`. Only the one-time #18 migration shows
+   the 8 former secret resources as `will no longer be managed by Terraform`;
+   that is a forget, not a destroy. Read-only key check:
 
    ```sh
    aws ssm describe-parameters \
@@ -435,6 +453,99 @@ All items must hold; otherwise do not apply.
    approval; any other destroy or replace blocks the apply.
 6. Redaction: never share plan output without redacting account IDs, ARNs and
    emails.
+
+## Migrate secrets out of the Terraform state (#18, human)
+
+One-time migration for an environment whose state still holds the former
+secret resources. It needs an explicit user authorization with a verified
+profile and account and `export AWS_PAGER=""`; the agents pipeline never runs
+it. Terraform only forgets the 8 former resources: no parameter is written,
+re-encrypted or deleted.
+
+0. Before (read-only). Note each SecureString name and version to compare
+   afterwards; no value is printed:
+
+   ```sh
+   aws ssm describe-parameters --parameter-filters Key=Name,Option=BeginsWith,Values=/agent-host/ \
+     --query "Parameters[?Type=='SecureString'].[Name,Version,KeyId]" --output text | sort >before.txt
+   ```
+
+   To know which secrets hold a real value, run the length/placeholder query
+   from [Secrets](#secrets) on each one. Only those need rotation in step 5.
+1. `terraform -chdir=envs/prod init -backend-config=backend.hcl`, with
+   `TF_VAR_alert_email` set as usual.
+2. Plan with `terraform -chdir=envs/prod plan -out=prod.tfplan`. Expected in
+   prod: `0 to add, 0 to change, 0 to destroy` (recent Terraform versions add
+   `8 to forget`) and exactly these instances marked as "will no longer be
+   managed by Terraform", never destroyed:
+   `module.host.aws_ssm_parameter.common_secret["anthropic_api_key"]`,
+   `["claude_code_oauth_token"]`, `["gh_token"]`, `["openai_api_key"]`,
+   `module.host.aws_ssm_parameter.runtime_secret["daemon_password"]`,
+   `module.host.aws_ssm_parameter.remote_start_token[0]`,
+   `module.control_app[0].aws_ssm_parameter.token` and
+   `module.control_app[0].aws_ssm_parameter.session_key`. No change in IAM
+   policies, the Lambdas (`TOKEN_PARAM_NAME`), `aws_instance.host` or the
+   bundle beyond what merged PRs explain. Any destroy, replace or update of a
+   secret: do not apply.
+3. Apply and always delete the plan, even if you abort: it embeds the previous
+   state with secrets.
+
+   ```sh
+   terraform -chdir=envs/prod apply prod.tfplan; rm -f envs/prod/prod.tfplan
+   ```
+
+4. Verify. The state check from
+   [Secrets and the Terraform state](#secrets-and-the-terraform-state) must
+   print `0`. `terraform -chdir=envs/prod state list` must list none of
+   `common_secret`, `runtime_secret`, `remote_start_token` or the control app
+   `token`/`session_key`. Repeat step 0 into `after.txt` and run
+   `diff before.txt after.txt`: no difference means no write or deletion.
+   Delete both files. `terraform -chdir=envs/prod plan` must show `No changes`.
+5. Rotate only the secrets that held a real value (a parameter that never had
+   one has nothing to revoke). Do it after step 4 so the new values never reach
+   a state. Create each new credential at its provider, store it with
+   `put_agent_secret` (or `put_control_secret` for `/agent-host/control/*`) and
+   revoke the old one: the GitHub PAT `gh_token`, the `anthropic_api_key` and
+   `openai_api_key`, the `claude_code_oauth_token` (new token from
+   `claude setup-token` on your workstation), the remote-start token
+   (`put_agent_secret /agent-host/remote-start/token --generate`, then update the
+   Shortcut; the old one stops working within 5 minutes), the runtime
+   `daemon_password` (`--generate`, then `make up` and `make provision`, and pair
+   the clients again if the runtime asks) and the control app `token` and
+   `session_key` (sessions drop within 5 minutes). Finish with
+   `make provision` while the host is on and verify each one with the
+   length/placeholder query, never printing values.
+6. Optional cleanup of old state versions (destructive, human only; lifecycle
+   of the state bucket is tracked in #48). After steps 4 and 5 the old versions
+   only hold revoked secrets, so deleting them is defense in depth. List them;
+   the current version (`IsLatest`) does not appear and must be the one checked
+   in step 4:
+
+   ```sh
+   bucket=$(sed -n 's/^bucket *= *"\(.*\)"$/\1/p' envs/prod/backend.hcl)
+   key=envs/prod/terraform.tfstate
+   aws s3api list-object-versions --bucket "$bucket" --prefix "$key" \
+     --query "Versions[?Key=='$key' && !IsLatest].[VersionId,LastModified]" --output text
+   ```
+
+   Then, as an explicit human action:
+
+   ```sh
+   aws s3api list-object-versions --bucket "$bucket" --prefix "$key" \
+     --query "Versions[?Key=='$key' && !IsLatest].VersionId" --output text | tr '\t' '\n' |
+     while IFS= read -r v; do
+       [ -n "$v" ] && [ "$v" != None ] && aws s3api delete-object --bucket "$bucket" --key "$key" --version-id "$v" --query VersionId --output text
+     done
+   ```
+
+   Also delete local copies that may hold secrets: `*.tfplan`,
+   `errored.tfstate` and saved `state pull` or `show -json` output. Do not touch
+   the `.tflock` lock or the current version.
+7. Rollback. Before step 3, do not apply and delete the plan. If the apply
+   fails midway, the state stays on the old or the new version and the SSM
+   parameters are never touched: repeat step 2. Managing the secrets with
+   Terraform again would need `import` blocks and would put the values back in
+   the state, so it is ruled out without an explicit human decision.
 
 ## Deployment authorization and destructive actions
 

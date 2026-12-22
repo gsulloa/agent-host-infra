@@ -22,8 +22,9 @@ son secretos y viven en `terraform.tfvars`.
    terraform init -backend-config=backend.hcl
    ```
 
-3. Carga los secretos fuera del repo. Terraform crea parámetros SecureString con
-   el placeholder `REPLACE_ME`; el humano los reemplaza. Define una vez en tu shell el helper
+3. Carga los secretos fuera del repo. Terraform no crea ni gestiona los SecureString (el refresh guardaría el valor
+   descifrado en el state, #18); el humano los crea y la lista sale de
+   `terraform output -json secret_parameter_names`. Define una vez en tu shell el helper
    `put_agent_secret` de [docs/operations.md](../../docs/operations.md#secrets)
    (archivo temporal privado; el valor no pasa por argv, el historial ni la
    terminal) y ejecuta:
@@ -56,7 +57,7 @@ son secretos y viven en `terraform.tfvars`.
    después (`*.tfplan` está ignorado; el archivo contiene valores del state).
 
    El plan no reemplaza la instancia detenida porque `associate_public_ip_address`
-   está en `ignore_changes`, y los SecureString ignoran `value` y `key_id`.
+   está en `ignore_changes`, y los SecureString secretos no los gestiona Terraform.
 
    **Checklist previa al apply** (todas deben cumplirse; si no, no aplicar):
 
@@ -64,10 +65,10 @@ son secretos y viven en `terraform.tfvars`.
       en PR/issues.
    2. Instancia: anota si está `running` o `stopped`; el plan no debe mostrar
       cambios en `module.host.aws_instance.host` en ninguno de los dos estados.
-   3. Secretos: ningún SecureString (`common_secret`, `runtime_secret`,
-      `remote_start_token`, token/session_key de `control_app`) aparece con
-      update/replace/destroy; solo se admite su creación como placeholder al
-      habilitar un módulo. Comprobación read-only de la clave:
+   3. Secretos: ningún `aws_ssm_parameter` SecureString en el plan ni bloque
+      `removed` con `destroy = true`. Solo la migración única de #18 muestra
+      las 8 instancias antiguas como "will no longer be managed by Terraform"
+      (olvido, no destrucción). Comprobación read-only de la clave:
 
       ```sh
       aws ssm describe-parameters \
