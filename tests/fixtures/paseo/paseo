@@ -7,7 +7,7 @@ set -euo pipefail
 
 case "$*" in
 *--version*)
-	echo "${FAKE_PASEO_VERSION:-0.15.4}"
+	echo "${FAKE_PASEO_VERSION:-0.22.3}"
 	;;
 *"status"*)
 	printf '{"connectedDaemon":"%s"}\n' "${FAKE_PASEO_CONNECTED:-reachable}"

@@ -139,3 +139,12 @@ fetch() {
 	grep -q 'lib/fetch-package.sh' "$RUNTIME_DIR/install.sh"
 	run ! grep -Eq 'npm install -g +"?@getpaseo' "$RUNTIME_DIR/install.sh"
 }
+
+@test "default version is pinned and consistent" {
+	v=$(sed -n 's/^RUNTIME_DEFAULT_VERSION=//p' "$RUNTIME_DIR/manifest.env")
+
+	[ "$v" = 0.22.3 ]
+	grep -Eq "^${v//./\\.} sha512-[A-Za-z0-9+/]{86}== sha512-[A-Za-z0-9+/]{86}==$" "$RUNTIME_DIR/checksums.txt"
+	grep -qx "PASEO_DEFAULT_VERSION=$v" "$REPO_ROOT/host/versions.env"
+	grep -q "RUNTIME_VERSION=\${RUNTIME_VERSION:-$v}" "$RUNTIME_DIR/install.sh"
+}

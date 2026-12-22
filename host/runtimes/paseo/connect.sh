@@ -12,10 +12,11 @@ PASEO_HOME_DIR=${PASEO_HOME:-/home/agent/.paseo}
 if [[ ${1:-} == "--info" ]]; then
 	cat <<'EOF'
 Paseo host: ssh://agent-host
-Client:     paseo --host ssh://agent-host connect
+Client:     paseo --host ssh://agent-host status
 SSM tunnel: aws ssm start-session --target <instance-id> \
               --document-name AWS-StartPortForwardingSession \
               --parameters '{"portNumber":["6767"],"localPortNumber":["6767"]}'
+            The tunnelled endpoint requires daemon authentication (Paseo 0.22+).
 Pairing:    run without --info to print the relay pairing QR.
 The pairing link and QR are sensitive. Share them only through a trusted channel.
 EOF
