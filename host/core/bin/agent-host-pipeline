@@ -37,7 +37,7 @@ mode_provision() {
 	}
 	load_versions
 	if [[ -z "${AGENTS_PIPELINE_REPO:-}" ]]; then
-		log info 'agents pipeline disabled in the bundle'
+		log info 'agents pipeline not configured (agents_pipeline_repo); skipped'
 		return 3
 	fi
 	agent_home=$(getent passwd agent | cut -d: -f6 || true)

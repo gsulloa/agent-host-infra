@@ -324,3 +324,37 @@ fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)' "$PHOME/.agent-host-refresh.lock"
  [ "$status" -eq 0 ]
  [[ "$output" == *deshabilitado* ]]
 }
+
+write_versions() {
+ run bash -c 'set -euo pipefail
+  log() { printf "%s %s\n" "$1" "$2" >&2; }
+  run() { "$@"; }
+  dry_run=0
+  eval "$(sed -n "/^write_versions_env() {\$/,/^}\$/p" "$1")"
+  write_versions_env "$2"
+  source "$AGENT_HOST_ETC/versions.env"
+  printf "repo=%s\n" "${AGENTS_PIPELINE_REPO-unset}"' _ "$REPO_ROOT/host/core/provision" "$1"
+}
+
+@test "provision appends only a valid SSM pipeline repository to versions.env" {
+ mkdir -p "$TEST_TMP/bundle" "$TEST_TMP/pwn"
+ printf 'NODE_MAJOR=22\nAGENTS_PIPELINE_REPO=\n' > "$TEST_TMP/bundle/versions.env"
+ export AGENT_HOST_RUNTIME_DIR="$TEST_TMP/bundle" AGENT_HOST_ETC="$TEST_TMP/etc2"
+ write_versions ''
+ [ "$status" -eq 0 ]
+ [[ "$output" == *'repo='* && "$output" != *'repo=example'* ]]
+ cmp "$TEST_TMP/bundle/versions.env" "$AGENT_HOST_ETC/versions.env"
+ write_versions example/agents-pipeline
+ [ "$status" -eq 0 ]
+ [[ "$output" == *'repo=example/agents-pipeline'* ]]
+ [ "$(ls -l "$AGENT_HOST_ETC/versions.env" | cut -c1-10)" = '-rw-r--r--' ]
+ [ -z "$(ls -A "$AGENT_HOST_ETC" | grep '^\.versions\.env\.')" ]
+ for bad in 'a/b;touch $TEST_TMP/pwn/x' 'a/$(touch $TEST_TMP/pwn/y)' '../x' 'a/..' 'a/b c' 'https://github.com/a/b' 'a/b
+AGENTS_PIPELINE_REPO=c/d'; do
+  write_versions "$bad"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'not OWNER/REPO'* ]]
+  run ! grep -q '^AGENTS_PIPELINE_REPO=.' "$AGENT_HOST_ETC/versions.env"
+  [ -z "$(ls -A "$TEST_TMP/pwn")" ]
+ done
+}
