@@ -63,6 +63,11 @@ make runtime-check                 # contract tests only
   blocks, and the documented helper runs in bash and zsh with
   `tests/fixtures/secrets/aws` (real argv and temporary path, `noclobber`,
   failures, rejected names and values).
+- `tests/static/pipeline-contract.bats`: no pipeline plan is tracked and
+  `.claude/plans/` is ignored (also by `git grep --untracked`), role instructions are
+  identical across Claude, Codex and OpenCode, planners end with a PR summary, coders
+  never stage plans, reviewers check the summary, and the OpenCode planner may only
+  edit local plans.
 - `tests/static/personal-data.bats` with `tests/static/personal_data_scan.py`:
   tracked (and staged) files contain no `/Users/<name>` or non-host
   `/home/<name>` paths, non-placeholder AWS profiles, real emails (only

@@ -25,11 +25,13 @@ cliente o administrada puede imponer controles superiores.
    como base y un árbol limpio; si hay cambios ajenos, no los sobrescribas.
    Crea una rama de issue desde main actualizado. No crees una PR duplicada.
 2. Delega en el agente nativo **planner** con el handoff completo del contrato.
-   Espera su resultado, revisa el plan y aplica G1. Cierra el hijo terminado.
-3. Delega en **coder** con ese plan aprobado. Espera commits y pruebas; cierra el
-   hijo. Aplica G2 y crea la PR draft desde el orquestador.
-4. Delega en **reviewer** con la URL, HEAD, diff, issue, plan y modelo efectivo
-   del coder. Espera la revisión y su comentario. Cierra el hijo al terminar.
+   Espera su resultado, revisa el plan local y aplica G1. Cierra el hijo terminado.
+3. Delega en **coder** con ese plan aprobado; el plan no se commitea. Espera
+   commits y pruebas; cierra el hijo. Aplica G2 y crea la PR draft desde el
+   orquestador con el resumen del plan en el cuerpo.
+4. Delega en **reviewer** con la URL, HEAD, diff, issue, ruta del plan local y
+   modelo efectivo del coder. Espera la revisión y su comentario. Cierra el hijo
+   al terminar.
    Usa solo resultados con HEAD explícito; no inventes un comentario o veredicto.
 5. Con NEEDS_FIX, delega una sola ronda a coder y una re-verificación a reviewer,
    siempre secuencialmente y con los mismos handoffs. El orquestador publica los

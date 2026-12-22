@@ -7,7 +7,7 @@ Una rama por issue: `feat/<issue>-<slug>`, `fix/` o `chore/`.
 
 ## Handoff obligatorio
 
-Cada prompt incluye: rol, URL y texto de issue, ruta del plan, rama de trabajo,
+Cada prompt incluye: rol, URL y texto de issue, ruta del plan local, rama de trabajo,
 base `main`, URL de PR (o `pendiente`), modelo, etapa, número de ronda y
 resultados previos. Los subagentes leen CLAUDE.md, este contrato y MODELS.md.
 No delegar etapas concurrentemente ni asumir contexto heredado.
@@ -23,15 +23,18 @@ No delegar etapas concurrentemente ni asumir contexto heredado.
 
 ## Gates automáticos
 
-- **G1 — plan:** issue y alcance claros, plan en `.claude/plans/<issue>-<slug>.md`,
-  riesgos IAM/SG/secretos, costo, archivos, comprobaciones y criterios de aceptación.
+- **G1 — plan:** issue y alcance claros, plan local en `.claude/plans/<issue>-<slug>.md`
+  (ignorado por git, nunca se commitea), riesgos IAM/SG/secretos, costo, archivos,
+  comprobaciones, criterios de aceptación y sección `## Resumen para la PR`.
   Planner devuelve `PLAN: READY` y ruta; el orquestador comprueba el contenido.
 - **G2 — PR:** coder implementa el plan, corre `make check`, informa omisiones y
-  crea commits en su rama. No push ni PR. El orquestador revisa diff, confirma
-  ausencia de secretos/state, pushea y crea PR draft con issue, plan, pruebas,
-  herramientas omitidas, riesgos y modelos/fallback usados.
-- **G3 — hallazgos:** reviewer inspecciona el diff completo y la issue, ejecuta
-  `make check-strict` local y comenta evidencias en la PR con severidad y archivo/línea.
+  crea commits en su rama sin incluir el plan. No push ni PR. El orquestador revisa
+  diff, confirma ausencia de secretos/state y de `.claude/plans/`, pushea y crea
+  PR draft con issue, resumen del plan, pruebas, herramientas omitidas, riesgos y
+  modelos/fallback usados.
+- **G3 — hallazgos:** reviewer inspecciona el diff completo, la issue, el plan local
+  y el resumen del plan en la PR, ejecuta `make check-strict` local y comenta
+  evidencias en la PR con severidad y archivo/línea.
   Termina con `VERDICT: WORKS` o `VERDICT: NEEDS_FIX`. Con NEEDS_FIX se permite
   exactamente una ronda de coder y una re-verificación del reviewer. El veredicto
   anterior caduca con cualquier nuevo commit; revisar el HEAD nuevo.
@@ -51,6 +54,17 @@ local estricto. No hay workflows de GitHub Actions ni se requiere CI remota.
 Cuando exista una sub-issue gestionada por orchestration-issues, el orquestador
 publica allí checkpoints de plan, rama/PR, review/fix y cierre; enlaza artefactos,
 HEAD y pruebas. No inventar sub-issues ni marcar resuelta antes del merge.
+
+## Registro del plan
+
+El plan es un archivo de trabajo local: `.claude/plans/` está en `.gitignore` y
+planner, coder y reviewer lo leen desde el worktree compartido de la issue.
+Nadie lo agrega al índice (tampoco con `git add -f`); `make check-strict` falla
+si hay planes versionados. El registro durable es el cuerpo de la PR: el
+orquestador copia la sección `## Resumen para la PR` del plan bajo
+`## Resumen del plan` y la actualiza si la ronda de fix cambia alcance o
+decisiones. El resumen no incluye rutas locales, IDs de cuenta, perfiles AWS,
+emails ni secretos.
 
 ## Invariantes
 
