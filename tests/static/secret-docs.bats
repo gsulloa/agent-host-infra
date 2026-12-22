@@ -48,7 +48,7 @@ no_leftovers() {
 }
 
 @test "secret guides use the documented helpers instead of inline put-parameter" {
-	for f in README.md envs/prod/README.md docs/remote-start.md modules/remote_start/README.md; do
+	for f in README.md docs/deployment.md envs/prod/README.md docs/remote-start.md modules/remote_start/README.md; do
 		grep -qF 'put_agent_secret' "$f"
 		run grep -c 'aws ssm put-parameter' "$f"
 		[ "$output" = 0 ]
@@ -62,7 +62,7 @@ no_leftovers() {
 	printf '```sh\nfoo   # bar\n```\n' >"$BATS_TEST_TMPDIR/s.md"
 	run comment_lines "$BATS_TEST_TMPDIR/s.md"
 	[ -n "$output" ]
-	run comment_lines docs/control-app.md docs/remote-start.md README.md envs/prod/README.md
+	run comment_lines docs/control-app.md docs/remote-start.md docs/deployment.md docs/development.md README.md envs/prod/README.md
 	[ "$status" -eq 0 ]
 	[ -z "$output" ]
 	helper="$BATS_TEST_TMPDIR/helper.sh"
