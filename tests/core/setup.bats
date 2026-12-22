@@ -136,6 +136,7 @@ teardown() { rm -rf "$TEST_TMP"; }
  [ "$status" -eq 0 ]
  [ -x "$HOME/.nvm/versions/node/v$PROJECT_NODE_VERSION/bin/node" ]
  [ "$(jq -s '[.[] | select(.tool=="git" and (.args | index("clone")) != null)] | length' "$SETUP_TOOL_CALLS")" -eq 1 ]
+ jq -es --arg nvm "$HOME/.nvm" 'map(select(.tool=="git" and .args[0]=="-C" and .args[1]==$nvm and (.args | index("rev-parse")) != null)) | length > 0 and all(.args[-1] == "HEAD^{commit}")' "$SETUP_TOOL_CALLS"
 }
 
 @test "official login argv and temporary diagnostics retain only persistent OAuth caches" {

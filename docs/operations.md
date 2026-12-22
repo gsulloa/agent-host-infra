@@ -531,7 +531,8 @@ clean environment, without API keys, AWS variables, BASH_ENV or login profiles:
    Symlinks or overrides outside HOME leave the step pending without following
    them. An existing regular XDG configuration stays in place and retains
    unrelated keys; setup does not force migration to `~/.gitconfig`.
-2. Install pinned nvm and project Node under `~/.nvm`. Foreign/modified nvm,
+2. Install pinned nvm (the commit that `v0.42.0` peels to, verified with
+   `HEAD^{commit}`) and project Node under `~/.nvm`. Foreign/modified nvm,
    profile symlinks, and an npmrc `prefix`/`globalconfig` are left for inspection.
    Managed Bash blocks use `--no-use`; existing content/default aliases remain.
    Use `nvm use 22.16.0`, or a project's `.nvmrc`, in your project shell. The
