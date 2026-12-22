@@ -178,7 +178,7 @@ setup_pipeline() {
 	) || rc=$?
 	case "$rc" in
 	0) return 0 ;;
-	3) printf 'Requiere GitHub autenticado; complete el paso GitHub y reintente.\n' ;;
+	3) printf 'Pipeline omitido; revise el motivo indicado arriba (deshabilitado, gh sin autenticar, falta node/git, refresco en curso) y reintente.\n' ;;
 	*) printf 'Pipeline pendiente; puede reintentar.\n' ;;
 	esac
 	return 1

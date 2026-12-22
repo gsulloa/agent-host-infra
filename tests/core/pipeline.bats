@@ -49,7 +49,9 @@ origin_of() { "$PIPELINE_REAL_GIT" -C "$HOME/.meki-pipeline/repo" config --get r
  [ -z "$(ls -A "$HOME/.meki-pipeline" | grep '^\.repo-clone')" ]
  [ "$(call_count bootstrap)" -eq 1 ]
  jq -es --arg remote "$CANONICAL" --arg home "$HOME" '[.[] | select(.tool == "bootstrap")][0] | .remote == $remote and .origin == $remote and .protocol == "https" and .ssh == "/bin/false" and .gh_token == false and .cwd == $home' "$PIPELINE_CALLS"
- jq -es '[.[] | select(.tool == "node" and (.args | index("brief")) != null)] | length == 1' "$PIPELINE_CALLS"
+ jq -es '[.[] | select(.tool == "node" and (.args | index("brief")) != null)] | length == 0' "$PIPELINE_CALLS"
+ jq -es '[.[] | select(.tool == "node" and .args[-1] == "version")] | length == 1' "$PIPELINE_CALLS"
+ jq -es '[.[] | select(.tool == "lockcheck")] | length == 1 and all(.[]; .leaked == [])' "$PIPELINE_CALLS"
  [ ! -e "$HOME/.gitconfig" ]
 }
 
@@ -140,11 +142,41 @@ origin_of() { "$PIPELINE_REAL_GIT" -C "$HOME/.meki-pipeline/repo" config --get r
  for verb in reset stash checkout clean; do [ "$(git_count $verb)" -eq 0 ]; done
 }
 
-@test "a failing brief pipeline verification fails the install" {
- export PIPELINE_BRIEF_RC=1
+@test "a failing or mismatching version verification fails the install" {
+ export PIPELINE_VERSION_RC=1
  run_pipeline
  [ "$status" -eq 1 ]
- [[ "$output" == *'brief pipeline'* ]]
+ [[ "$output" == *'agents-pipeline version'* ]]
+ unset PIPELINE_VERSION_RC
+ export PIPELINE_VERSION_OUT=9.9.9
+ run_pipeline
+ [ "$status" -eq 1 ]
+}
+
+@test "brief pipeline outside a consumer repo is BLOCKED, so the install must not rely on it" {
+ cd "$HOME"
+ run node "$HOME/x/bin/agents-pipeline.mjs" brief pipeline
+ [ "$status" -eq 2 ]
+ [[ "$output" == *'BLOCKED'*'not inside a git repository'* ]]
+}
+
+@test "inner timeouts add up to less than the outer limit" {
+ run bash -c 'source "$PIPELINE_LIB"
+  total=$((PIPELINE_T_AUTH + PIPELINE_T_CLONE + PIPELINE_T_BOOTSTRAP + PIPELINE_T_VERIFY))
+  echo "$total"; ((total < 600))'
+ [ "$status" -eq 0 ]
+}
+
+@test "a termination signal stops the running child instead of leaving it behind" {
+ bash -c 'source "$PIPELINE_LIB"; _pipeline_run 60 sleep 47.5' &
+ runner=$!
+ for _ in $(seq 50); do pgrep -f "sleep 47.5" >/dev/null && break; sleep 0.1; done
+ pgrep -f "sleep 47.5" >/dev/null
+ kill -TERM "$runner"
+ rc=0; wait "$runner" || rc=$?
+ [ "$rc" -eq 130 ]
+ sleep 0.3
+ ! pgrep -f "sleep 47.5" >/dev/null
 }
 
 @test "symlinked pipeline paths are refused before anything is written outside HOME" {
@@ -251,7 +283,7 @@ time.sleep(60)' "$HOME/.meki-pipeline/.agent-host-refresh.lock" > "$TEST_TMP/hel
  [ "$output" = pendiente ]
  PIPELINE_GH_AUTH=absent run bash -c 'source "$SETUP_USER_SCRIPT"; setup_pipeline'
  [ "$status" -eq 1 ]
- [[ "$output" == *'GitHub autenticado'* ]]
+ [[ "$output" == *'Pipeline omitido'* ]]
  [ "$(clone_count)" -eq 0 ]
  run bash -c 'source "$SETUP_USER_SCRIPT"; setup_pipeline'
  [ "$status" -eq 0 ]

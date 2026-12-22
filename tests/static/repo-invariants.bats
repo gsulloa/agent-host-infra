@@ -108,10 +108,10 @@ generic_layers_clean() {
 	! git grep -qE 'AKIA[0-9A-Z]{16}' -- . ':(exclude)*.md'
 }
 
-@test "provision refreshes the agents pipeline after the agent CLIs and never aborts on it" {
+@test "provision refreshes the agents pipeline after the runtime restart and never aborts on it" {
 	grep -q 'agent-host-pipeline" --provision || rc=\$?' host/core/provision
 	local cli_line pipeline_line
-	cli_line=$(grep -n '^install_agent_clis "\$agent_clis"$' host/core/provision | cut -d: -f1)
+	cli_line=$(grep -n '^run systemctl restart agent-host-runtime.service$' host/core/provision | cut -d: -f1)
 	pipeline_line=$(grep -n '^refresh_agents_pipeline$' host/core/provision | cut -d: -f1)
 	[ -n "$cli_line" ] && [ -n "$pipeline_line" ] && [ "$pipeline_line" -gt "$cli_line" ]
 }

@@ -10,6 +10,40 @@ source "$_pipeline_lib_dir/setup.sh"
 
 pipeline_say() { printf 'agents-pipeline: %s\n' "$*" >&2; }
 
+# Internal time budget in seconds. The worst path (auth check, clone, bootstrap,
+# verification) must stay below the 600 s outer limit of agent-host-pipeline,
+# so the outer timeout never fires while an inner command still holds the lock.
+PIPELINE_T_AUTH=20 PIPELINE_T_CLONE=240 PIPELINE_T_PULL=60
+PIPELINE_T_BOOTSTRAP=240 PIPELINE_T_VERIFY=20
+
+# Run a long command under `timeout`, in the background, so that SIGINT/SIGTERM/
+# SIGHUP reach it at once (bash defers traps while a foreground child runs).
+# timeout forwards the signal to the command and its group, so Ctrl-C in
+# `make setup` and the outer provision timeout leave nothing behind holding the
+# lock. The refresh lock fd is closed for the child so a process that detaches
+# (e.g. `git gc --auto`) cannot keep the lock after we exit.
+_pipeline_child=''
+_pipeline_abort() {
+	[[ -z "$_pipeline_child" ]] || kill -TERM "$_pipeline_child" 2>/dev/null || true
+	[[ -z "$_pipeline_child" ]] || wait "$_pipeline_child" 2>/dev/null || true
+	exit 130
+}
+_pipeline_run() {
+	local secs=$1 rc=0
+	shift
+	trap _pipeline_abort INT TERM HUP
+	if [[ -n "${_pipeline_lock_fd:-}" ]]; then
+		timeout -k 5s "${secs}s" "$@" {_pipeline_lock_fd}>&- <&0 &
+	else
+		timeout -k 5s "${secs}s" "$@" <&0 &
+	fi
+	_pipeline_child=$!
+	wait "$_pipeline_child" || rc=$?
+	_pipeline_child=''
+	trap - INT TERM HUP
+	return "$rc"
+}
+
 # Bounded Git environment for this process tree only (gh, git, bootstrap.sh and
 # node self-update inherit it). The user's ~/.gitconfig is never modified: the
 # insteadOf rewrites and credential helper below live in GIT_CONFIG_* variables.
@@ -64,7 +98,7 @@ pipeline_prereqs() {
 		return 3
 	fi
 	# Never print gh's output: it names the account and token source.
-	timeout -k 5s 30s gh auth status --hostname github.com >/dev/null 2>&1 || {
+	_pipeline_run "$PIPELINE_T_AUTH" gh auth status --hostname github.com >/dev/null 2>&1 || {
 		pipeline_say 'gh no autenticado; ejecute make setup.'; return 3
 	}
 }
@@ -83,7 +117,7 @@ _pipeline_refresh() {
 		pipeline_say 'aviso: pull omitido; HEAD desacoplado.'
 		return 0
 	fi
-	timeout -k 5s 120s git -C "$repo" pull --ff-only --quiet ||
+	_pipeline_run "$PIPELINE_T_PULL" git -C "$repo" pull --ff-only --quiet ||
 		pipeline_say 'aviso: pull omitido; no fast-forward o sin red.'
 	return 0
 }
@@ -97,7 +131,7 @@ _pipeline_clone() {
 	tmp=$(mktemp -d "$base/.repo-clone.XXXXXXXX") || return 1
 	# Clone beside the target and rename: a partial clone never leaves repo/
 	# behind, which would make bootstrap skip its own clone.
-	if ! timeout -k 5s 300s gh repo clone "$slug" "$tmp/repo" -- --quiet; then
+	if ! _pipeline_run "$PIPELINE_T_CLONE" gh repo clone "$slug" "$tmp/repo" -- --quiet; then
 		rm -rf -- "$tmp"
 		pipeline_say 'clone fallido.'
 		return 1
@@ -111,7 +145,7 @@ _pipeline_clone() {
 }
 
 _pipeline_install_locked() {
-	local home=$1 slug=$2 base=$3 repo=$4 canonical origin target version
+	local home=$1 slug=$2 base=$3 repo=$4 canonical origin target version expected reported
 	canonical=$(pipeline_repo_url "$slug")
 	if [[ ! -e "$repo" ]]; then
 		_pipeline_clone "$base" "$repo" "$slug" || return 1
@@ -137,7 +171,7 @@ _pipeline_install_locked() {
 	(
 		cd "$home" &&
 			MEKI_PIPELINE_HOME=$base MEKI_PIPELINE_REMOTE=$canonical \
-				timeout -k 5s 300s bash "$repo/bin/bootstrap.sh"
+				_pipeline_run "$PIPELINE_T_BOOTSTRAP" bash "$repo/bin/bootstrap.sh"
 	) || {
 		pipeline_say 'bootstrap falló.'; return 1
 	}
@@ -151,8 +185,13 @@ _pipeline_install_locked() {
 	[[ -L "$base/current" && "$target" =~ ^versions/v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
 		pipeline_say 'current no apunta a versions/<versión>; revisión manual.'; return 1
 	}
-	(cd "$home" && timeout -k 5s 60s node "$base/current/bin/agents-pipeline.mjs" brief pipeline >/dev/null 2>&1) || {
-		pipeline_say 'verificación brief pipeline falló.'; return 1
+	# `brief pipeline` needs a consumer repo (exit 2 outside one) and writes into
+	# it, so it is not a valid check here. `version` prints the release's own
+	# VERSION file and needs no repo.
+	expected=$(cat "$base/current/VERSION" 2>/dev/null || true)
+	reported=$(cd "$home" && _pipeline_run "$PIPELINE_T_VERIFY" node "$base/current/bin/agents-pipeline.mjs" version 2>/dev/null) || reported=''
+	[[ -n "$expected" && "${reported//[$'\r\n ']/}" == "${expected//[$'\r\n ']/}" ]] || {
+		pipeline_say 'verificación (agents-pipeline version) falló.'; return 1
 	}
 	version=$(cat "$base/current/VERSION" 2>/dev/null || true)
 	if [[ "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -180,6 +219,7 @@ pipeline_install() (
 	fi
 	mkdir -p "$base" || return 1
 	exec {fd}>"$lock" || return 1
+	_pipeline_lock_fd=$fd
 	flock -n "$fd" || {
 		pipeline_say 'refresco en curso; omitido.'; return 3
 	}

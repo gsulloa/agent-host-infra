@@ -179,7 +179,7 @@ refresh_agents_pipeline() {
 	"${AGENT_HOST_RUNTIME_DIR}/core/bin/agent-host-pipeline" --provision || rc=$?
 	case "$rc" in
 	0) log info 'agents pipeline ready' ;;
-	3) log info 'agents pipeline pending: authenticate gh with make setup' ;;
+	3) log info 'agents pipeline skipped (rc 3): see the reason logged above (disabled, home not mounted, tools missing, gh not authenticated or refresh in progress)' ;;
 	*) log warn "agents pipeline refresh failed (rc ${rc}); provisioning continues" ;;
 	esac
 }
@@ -311,7 +311,6 @@ render_idle_conf "$idle_minutes" "$boot_grace" "$warn_minutes" "$max_uptime" \
 run "${AGENT_HOST_RUNTIME_DIR}/core/bin/agent-host-secrets"
 
 install_agent_clis "$agent_clis"
-refresh_agents_pipeline
 install_runtime "$runtime" "$runtime_version"
 install_units "$runtime"
 apply_sshd_hardening
@@ -321,5 +320,9 @@ clear_stale_hold
 run systemctl restart agent-host-secrets.service
 run systemctl start agent-host-idle.timer
 run systemctl restart agent-host-runtime.service
+
+# Last on purpose: it is optional and can take minutes, so it must never delay
+# the runtime or the idle timer.
+refresh_agents_pipeline
 
 log info 'provisioning complete'

@@ -348,9 +348,24 @@ Verify (human, on the host after an authorized deployment):
 
 ```sh
 runuser -u agent -- bash -lc 'command -v openspec && openspec --version'
-runuser -u agent -- bash -lc 'cd ~ && node ~/.meki-pipeline/current/bin/agents-pipeline.mjs brief pipeline; echo rc=$?'
+runuser -u agent -- bash -lc 'v=$(node ~/.meki-pipeline/current/bin/agents-pipeline.mjs version); [ "$v" = "$(cat ~/.meki-pipeline/current/VERSION)" ] && echo "ok $v"'
 git -C /home/agent/.meki-pipeline/repo remote get-url origin
 ```
+
+`agents-pipeline brief pipeline` only works inside a consumer repository
+(outside one it exits 2 with `BLOCKED — not inside a git repository`, and
+inside one it needs `.claude/pipeline/config.json` and writes `.claude/pipeline/.brief/`),
+so the install verifies with `agents-pipeline version` against `current/VERSION`.
+Run `brief pipeline` from a consumer repo clone when you want that check.
+
+Timeouts: the internal steps (auth check 20 s, clone 240 s or pull 60 s,
+bootstrap 240 s, verification 20 s) add up to less than the 600 s outer limit.
+Long commands run through `timeout`; a SIGTERM/SIGINT (outer timeout or Ctrl-C
+in `make setup`) is forwarded to them and the refresh lock fd is closed for
+their children, so nothing is left holding the lock. Short Git commands
+(`config`, `remote set-url`, `status`) still inherit the fd for milliseconds.
+Exit code 3 means skipped; the reason (disabled, home not mounted, node/git/gh
+missing, gh not authenticated, refresh in progress) is logged just before it.
 
 Freeze or disable: set `pin_version` in `~/.meki-pipeline/config.json` (this
 repo never writes it) to freeze the release; set `AGENTS_PIPELINE_REPO=` in
