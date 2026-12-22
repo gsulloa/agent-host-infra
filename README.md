@@ -133,7 +133,8 @@ formatea Terraform y Bash. `make runtime-check` corre el contrato de runtimes.
 Lee [CLAUDE.md](CLAUDE.md), el [contrato del pipeline](.claude/pipeline/PIPELINE.md)
 y la [política de modelos](.claude/pipeline/MODELS.md). Los agentes implementan
 solo el plan aprobado en su rama, ejecutan `make check`, commitean y entregan
-handoff. Planner/coder/reviewer no publican ni operan AWS, salvo los comentarios
+handoff. El plan se escribe en `.claude/plans/` del worktree (ignorado por git) y
+la PR resume su alcance, decisiones, costos y blast radius. Planner/coder/reviewer no publican ni operan AWS, salvo los comentarios
 de revisión autorizados. Solo el orquestador publica/mergea bajo los gates.
 Desplegar requiere una solicitud explícita independiente del pipeline.
 
