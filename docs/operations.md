@@ -76,8 +76,9 @@ make hold ARGS=2h30m   # 30m, 1h, 2h30m, 90s
 
 Writes an epoch to `/var/lib/agent-host/hold-until`. Holds do not override max
 uptime. While a hold is live it also refreshes the idle counter, so when it
-expires or is cleared `idle_minutes` more remain, with the T-5 warning. The host
-must be running with SSM Online (see "Logs and provisioning").
+expires or is cleared `idle_minutes` more remain, with the T-5 warning. A hold
+does not survive a stop: the watcher discards a hold file written before the
+current boot. The host must be running with SSM Online (see "Logs and provisioning").
 
 ### Pin
 

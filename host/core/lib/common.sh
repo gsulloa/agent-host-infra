@@ -44,8 +44,10 @@ agent_host_now() {
 	fi
 }
 
-# Boot epoch. /proc/stat btime is a fixed kernel value; `uptime -s` is derived
-# from now - /proc/uptime and may jitter by a second between calls.
+# Boot epoch. /proc/stat btime is the kernel's wall-clock boot time: stable between
+# calls, but recomputed if the clock is stepped (e.g. chrony correcting the time
+# early in boot). `uptime -s` is derived from now - /proc/uptime and may jitter by
+# a second between calls.
 agent_host_boot_time() {
 	local value
 	if [[ -n "$AGENT_HOST_BOOT_TIME" ]]; then
@@ -60,6 +62,14 @@ agent_host_boot_time() {
 		value=$(stat -c %Y /proc/1 2>/dev/null || true)
 	fi
 	[[ "$value" =~ ^[1-9][0-9]*$ ]] || return 1
+	printf '%s\n' "$value"
+}
+
+# Modification epoch of a file: GNU stat on the host, BSD stat in local tests.
+agent_host_mtime() {
+	local value
+	value=$(stat -c %Y -- "$1" 2>/dev/null || stat -f %m -- "$1" 2>/dev/null || true)
+	[[ "$value" =~ ^[1-9][0-9]{0,11}$ ]] || return 1
 	printf '%s\n' "$value"
 }
 

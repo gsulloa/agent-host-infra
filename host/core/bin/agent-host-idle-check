@@ -11,7 +11,8 @@
 #   - max uptime (applies even with activity, unless pinned)
 #
 # Idle never starts before the current boot: state.json survives stop/start on
-# the root volume, so last_activity is clamped to the boot time.
+# the root volume, so last_activity is clamped to the boot time. A hold written
+# before the current boot is discarded.
 #
 # The runtime adapter is untrusted input: time out after 15s, require valid
 # JSON and treat every failure as "unknown" (inactive). Never keep the host
@@ -93,9 +94,12 @@ if [[ -f "$state_file" ]] && command -v jq >/dev/null 2>&1; then
 	last_restart=$(jq -r '.last_restart // 0' "$state_file" 2>/dev/null || true)
 	state_boot_id=$(jq -r '.boot_id // empty' "$state_file" 2>/dev/null || true)
 fi
-[[ "$last_activity" =~ ^[0-9]+$ ]] || last_activity=$boot_time
-[[ "$failures" =~ ^[0-9]+$ ]] || failures=0
-[[ "$last_restart" =~ ^[0-9]+$ ]] || last_restart=0
+# Decimal without leading zeros: bash arithmetic reads "0999" as octal and the
+# tick would abort under set -e before writing state or the heartbeat.
+uint_re='^(0|[1-9][0-9]{0,11})$'
+[[ "$last_activity" =~ $uint_re ]] || last_activity=$boot_time
+[[ "$failures" =~ $uint_re ]] || failures=0
+[[ "$last_restart" =~ $uint_re ]] || last_restart=0
 # state.json survives stop/start on the root volume; idle never predates this boot.
 if [[ -n "$boot_id" && -n "$state_boot_id" && "$boot_id" != "$state_boot_id" ]]; then
 	last_activity=$boot_time
@@ -157,8 +161,17 @@ hold_until=0
 hold_file="${AGENT_HOST_STATE_DIR}/hold-until"
 if [[ -f "$hold_file" ]]; then
 	hold_until=$(cat "$hold_file" 2>/dev/null || printf '0')
+	# provision clears the hold only on the first boot. A hold written before
+	# this boot must not keep a restarted host alive; one written after the
+	# boot but before the first tick is kept (mtime, not the state boot_id).
+	if [[ "$boot_time_known" == 1 ]] && hold_mtime=$(agent_host_mtime "$hold_file") &&
+		((hold_mtime < boot_time)); then
+		log info 'discarding a hold from a previous boot'
+		rm -f "$hold_file"
+		hold_until=0
+	fi
 fi
-[[ "$hold_until" =~ ^[0-9]+$ ]] || hold_until=0
+[[ "$hold_until" =~ $uint_re ]] || hold_until=0
 hold_active=0
 if [[ "$hold_until" -gt "$now" ]]; then
 	hold_active=1
