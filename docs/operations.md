@@ -571,8 +571,10 @@ the old volume is retired by hand. Terraform never destroys or detaches the old
 volume: it only forgets it through `removed { lifecycle { destroy = false } }`.
 
 A human runs this with the authorized account and profile (`export
-AWS_PROFILE=<profile>`). Host commands run as root in an SSM session (`make
-ssh` or `aws ssm start-session`), standing in `/`. Placeholders: `<old-volume-id>`,
+AWS_PROFILE=<profile>`). Host commands run as root with bash: open the
+SSM session (`make ssh` or `aws ssm start-session`), which starts `sh` as
+`ssm-user`, and run `sudo -i` first (the `${VAR/-/}` expansions below are bash
+only). Stand in `/`. Placeholders: `<old-volume-id>`,
 `<new-volume-id>`, `<instance-id>`, `<profile>`. Never paste real IDs, profiles
 or account IDs in PRs or issues. A fresh deployment has no old volume: the
 `removed` blocks do nothing and `make provision` formats the blank 30 GiB disk
@@ -618,9 +620,13 @@ one is attached and blank.
 
 ### Copy on the host
 
-6. Start fresh (`make up` if stopped) and run `make hold ARGS=3h`. A hold does
-   not outlast `max_uptime_hours` (12 h) and is lost if the host reboots, so
-   start soon after boot.
+6. Start from a fresh boot: `make down`, wait until the instance is `stopped`
+   (`make status`), then `make up`. A host that has been on for hours would
+   leave less than the 3 h hold before `max_uptime_hours` (12 h) cuts the copy;
+   if you skip the restart, check `uptime` and proceed only with at least 4 h
+   of margin. Then run `make hold ARGS=3h`. A hold does not outlast
+   `max_uptime_hours` and is lost if the host reboots, so start soon after
+   boot.
 7. On the host, with the IDs replaced:
 
    ```sh
@@ -648,9 +654,12 @@ one is attached and blank.
    Used must be below 80 % of available.
 9. Hot copy with the runtime up:
    `rsync -aHAX --numeric-ids --delete /home/agent/ /mnt/agent-host-data-new/`.
-10. Quiesce: `systemctl stop agent-host-runtime.service`, close sessions of the
-    `agent` user, and check that `pgrep -u agent` and `fuser -vm /home/agent`
-    print nothing. Do not kill processes with `fuser`.
+10. Quiesce: `systemctl mask --runtime --now agent-host-runtime.service`
+    (stops it and keeps `agent-host-idle-check`, which restarts the runtime
+    after repeated probe failures, from starting it again until step 12 or a
+    rollback unmasks it). Close sessions of the `agent` user, and check that
+    `pgrep -u agent` and `fuser -vm /home/agent` print nothing. Do not kill
+    processes with `fuser`.
 11. Final copy and verification:
 
     ```sh
@@ -660,7 +669,8 @@ one is attached and blank.
     stat -c '%u:%g %a' /home/agent /mnt/agent-host-data-new                       # equal
     ```
 
-    On any difference repeat step 11 or go to Rollback A.
+    On any difference repeat steps 10 and 11 (confirm the runtime is still
+    masked and stopped) or go to Rollback A.
 
 ### Cutover
 
@@ -677,8 +687,10 @@ one is attached and blank.
     sed -i "\|^UUID=${OLD_UUID}[[:space:]]\{1,\}/home/agent[[:space:]]|d" /etc/fstab
     grep -n '/home/agent' /etc/fstab   # must print nothing
     systemctl daemon-reload
+    systemctl unmask --runtime agent-host-runtime.service
     ```
 
+    `make provision` starts the runtime again once the new volume is mounted.
     If the relabel is left half done (no `agent-host-data` label), the mount
     helper sees a data-sized disk with an ext4 signature and aborts; it never
     formats.
@@ -700,30 +712,41 @@ one is attached and blank.
 ### Rollback
 
 - **A. Before the cutover** (failure in steps 7-11): `umount
-  /mnt/agent-host-data-new`, then `systemctl start agent-host-runtime.service`.
+  /mnt/agent-host-data-new`, then `systemctl unmask --runtime agent-host-runtime.service` and
+  `systemctl start agent-host-runtime.service`.
   The old volume was not touched. Retry from step 8; reformat the new volume
   only after `findmnt` confirms it is unmounted and is `$NEW_DEV`.
-- **B. After the cutover, old volume still attached:**
+- **B. After the cutover, old volume still attached.** If anything was written
+  to the new volume after the cutover and must be kept, copy it back first:
+  `systemctl mask --runtime --now agent-host-runtime.service`, mount the old
+  volume aside (`install -d /mnt/agent-host-data-old && mount "$OLD_DEV"
+  /mnt/agent-host-data-old`), run `rsync -aHAX --numeric-ids --delete
+  /home/agent/ /mnt/agent-host-data-old/` and `umount
+  /mnt/agent-host-data-old`. Otherwise those writes are lost. Then swap the
+  labels back:
 
   ```sh
   cd /
-  systemctl stop agent-host-runtime.service
+  systemctl mask --runtime --now agent-host-runtime.service
   umount /home/agent
   e2label "$NEW_DEV" agent-host-data-new
   e2label "$OLD_DEV" agent-host-data
   cp -p /etc/fstab.pre-53 /etc/fstab
   systemctl daemon-reload
+  systemctl unmask --runtime agent-host-runtime.service
   ```
 
-  then `make provision`. Whatever was written to the new volume after the cutover
-  is lost unless copied back (`rsync -aHAX`, new to old, both mounted aside)
-  before relabeling.
+  and run `make provision`.
 - **C. Old volume detached but not deleted:** `aws ec2 attach-volume
   --volume-id "$OLD_VOL" --instance-id <instance-id> --device /dev/sdf`, then B.
 - **D. Old volume deleted:** create a volume from the manual or a DLM snapshot in
   the host AZ (`aws ec2 create-volume --snapshot-id <snapshot-id>
   --availability-zone <az> --volume-type gp3 --encrypted --kms-key-id
-  alias/agent-host`), attach it at `/dev/sdf`, then B.
+  alias/agent-host --tag-specifications
+  'ResourceType=volume,Tags=[{Key=Name,Value=agent-host-data},{Key=Project,Value=agent-host},{Key=Snapshot,Value=daily}]'`),
+  using the project CMK alias (`alias/<name>`, the one `envs/prod` reads,
+  `agent-host` by default) and the same tags Terraform sets, so DLM and the
+  budget filter see it. Attach it at `/dev/sdf`, then B.
 - Terraform: rollback does not touch the state. `data_v2` stays managed
   (attached, unmounted, about 2.40 USD/month). Abandoning the shrink for good
   (re-adopting the old volume with `import`) needs a new issue and human review;

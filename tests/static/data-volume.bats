@@ -205,7 +205,7 @@ old_refs() {
 	local s t
 	s=$(awk '/^## Shrink the data volume \(#53, human\)$/ { f = 1; next } f && /^## / { exit } f' docs/operations.md)
 	[ -n "$s" ]
-	for t in 'create-snapshot' 'make hold' 'rsync -aHAX' '--checksum' 'e2label' 'agent-host-data-old' 'make provision' '### Rollback' '### Retire the old volume' 'delete-volume'; do
+	for t in 'create-snapshot' 'make hold' 'rsync -aHAX' '--checksum' 'e2label' 'agent-host-data-old' 'make provision' '### Rollback' '### Retire the old volume' 'delete-volume' 'sudo -i' 'mask --runtime' 'unmask --runtime' 'Key=Snapshot,Value=daily' 'kms-key-id'; do
 		grep -qF -- "$t" <<<"$s"
 	done
 	run ! grep -Eq 'state rm|taint|force-unlock|-target|fuser -k' <<<"$s"
