@@ -192,10 +192,12 @@ PY
 	[ "$total" -eq "$covered" ]
 }
 
-@test "control app is off by default" {
+@test "control app is opt-in by default and enabled in prod" {
 	run awk '/variable "enable_control_app"/,/^}/' envs/prod/variables.tf
 	[[ "$output" == *"default     = false"* ]]
-	grep -qE '^enable_control_app *= *false' envs/prod/terraform.tfvars
+	grep -qE '^enable_control_app *= *true' envs/prod/terraform.tfvars
+	run grep -qE '^control_app_paused *= *true' envs/prod/terraform.tfvars
+	[ "$status" -eq 1 ]
 }
 
 @test "status screen renders the issue's detail fields with textContent only" {
