@@ -424,9 +424,44 @@ What is installed:
   the other agent CLIs: it is in `agent_clis` and `make setup` offers to repair
   it. It is installed with `--ignore-scripts`. Its telemetry is not disabled by
   this repo (follow-up: set `OPENSPEC_TELEMETRY=0` in the runtime unit).
-- The agents pipeline (`AGENTS_PIPELINE_REPO` in `host/versions.env`) in
-  `/home/agent/.meki-pipeline`, owned by `agent` on the encrypted persistent
-  volume. The active release follows the pipeline's own `v*` tags.
+- Optionally, an agents pipeline: a GitHub repository with `bin/bootstrap.sh`
+  that installs its releases under a directory of `agent`'s home on the
+  encrypted persistent volume. Disabled by default; this repository names no
+  pipeline. The directory name and the two variables passed to bootstrap
+  (`PIPELINE_HOME_DIRNAME`, `PIPELINE_ENV_HOME`, `PIPELINE_ENV_REMOTE` in
+  `host/core/lib/pipeline.sh`) are that pipeline's interface (its runtime and
+  consumer stubs resolve the same directory), so they are not configurable
+  here: moving the directory would orphan an existing install. The active
+  release follows the pipeline's own `v*` tags.
+
+Configure (outside the repository): set the Terraform variable
+`agents_pipeline_repo` to `OWNER/REPO` without committing it:
+
+- `envs/prod/local.auto.tfvars` with `agents_pipeline_repo = "<OWNER>/<REPO>"`
+  (gitignored through `*.tfvars`; check with
+  `git check-ignore -v envs/prod/local.auto.tfvars`), or
+- `export TF_VAR_agents_pipeline_repo='<OWNER>/<REPO>'` before
+  `terraform plan` / `make plan`.
+
+Terraform then manages the non-secret String parameter
+`/agent-host/config/agents_pipeline_repo`; it does not exist while the variable
+is empty (SSM rejects empty values). `make provision` validates it and appends
+`AGENTS_PIPELINE_REPO=<OWNER>/<REPO>` to `/etc/agent-host/versions.env`; the
+committed `host/versions.env` keeps it empty. Without the parameter, provision
+and `make setup` report the pipeline as not configured (exit 3, summary
+`deshabilitado`) and never fail. An invalid value is logged and treated as not
+configured.
+
+Existing install (upgrading from a bundle that named the repository): set
+`agents_pipeline_repo` to the same `OWNER/REPO` as the current origin before the
+next plan. The plan adds that parameter and publishes the new bundle (the bundle
+object is replaced create-before-destroy, as on every bundle change; the
+instance and user_data do not change). After `make provision` the refresh works
+as before on the same directory. Left empty, the installed copy stays untouched
+and keeps updating itself on session start; only the provision/`make setup`
+refresh stops. An origin with a former owner name is no longer accepted: it is
+kept and reported for manual review; set it to
+`https://github.com/<OWNER>/<REPO>.git` by hand.
 
 When: `make provision` refreshes it as `agent` when `gh` is already
 authenticated (a recreated instance on an existing volume needs no manual
@@ -439,9 +474,9 @@ session of `agent`; the SSM `gh_token` secret is not used). While the refresh
 runs, Git has `GIT_ALLOW_PROTOCOL=https`, `GIT_SSH_COMMAND=/bin/false`,
 `insteadOf` rewrites from `git@github.com:`/`ssh://` to HTTPS and no hooks, all
 through process environment variables; `~/.gitconfig` is not touched. An
-`origin` that is SSH or the legacy `gsulloa/agents-pipeline` is normalised to
-`https://github.com/MekiLabs/agents-pipeline.git`; any other origin is kept and
-reported for manual review. The refresh runs only as `agent`, with a clean
+`origin` that is the SSH form of the configured repository is normalised to
+`https://github.com/<OWNER>/<REPO>.git`; any other origin (other owner, fork,
+mirror, credentials or query in the URL) is kept and reported for manual review. The refresh runs only as `agent`, with a clean
 environment and timeouts, uses `git pull --ff-only` (never reset, stash or
 clean) and skips when the home volume is not mounted.
 
@@ -449,8 +484,9 @@ Verify (human, on the host after an authorized deployment):
 
 ```sh
 runuser -u agent -- bash -lc 'command -v openspec && openspec --version'
-runuser -u agent -- bash -lc 'v=$(node ~/.meki-pipeline/current/bin/agents-pipeline.mjs version); [ "$v" = "$(cat ~/.meki-pipeline/current/VERSION)" ] && echo "ok $v"'
-git -C /home/agent/.meki-pipeline/repo remote get-url origin
+grep '^AGENTS_PIPELINE_REPO=' /etc/agent-host/versions.env
+runuser -u agent -- bash -c '. /opt/agent-host/core/lib/pipeline.sh; d=$HOME/$PIPELINE_HOME_DIRNAME; v=$(node "$d/current/bin/agents-pipeline.mjs" version); [ "$v" = "$(cat "$d/current/VERSION")" ] && echo "ok $v"'
+runuser -u agent -- bash -c '. /opt/agent-host/core/lib/pipeline.sh; git -C "$HOME/$PIPELINE_HOME_DIRNAME/repo" remote get-url origin'
 ```
 
 `agents-pipeline brief pipeline` only works inside a consumer repository
@@ -466,17 +502,21 @@ their children. Ctrl-C in `make setup` reaches them and nothing is left holding
 the lock. The outer 600 s limit of provision is not expected to fire, because
 the inner budget stays below it. If it fires, `runuser` passes SIGTERM to
 the top-level `--user` shell, which runs the refresh in its own process group and
-forwards the signal there: the running step stops, the lock is released and the
+forwards the signal there. The running step stops through its own `timeout -k 5s`;
+the `--user` shell waits (at most 8 s, below the 10 s kill delay of provision)
+until the whole group is gone, so the lock is released before it exits and the
 next refresh runs normally. Short Git commands (`config`, `remote set-url`,
 `status`) still inherit the fd for milliseconds.
-Exit code 3 means skipped; the reason (disabled, home not mounted, node/git/gh
+Exit code 3 means skipped; the reason (not configured, home not mounted, node/git/gh
 missing, gh not authenticated, refresh in progress) is logged just before it.
 
-Freeze or disable: set `pin_version` in `~/.meki-pipeline/config.json` (this
-repo never writes it) to freeze the release; set `AGENTS_PIPELINE_REPO=` in
-`host/versions.env` and publish a new bundle to disable the preinstall.
+Freeze or disable: set `pin_version` in `config.json` of the pipeline directory
+(`~/$PIPELINE_HOME_DIRNAME/config.json`; this repo never writes it) to freeze the
+release. To disable the preinstall, empty or remove `agents_pipeline_repo` and
+apply: the plan deletes the SSM parameter, which needs human approval per
+CLAUDE.md; then run `make provision`. The installed copy is not deleted.
 
-Trade-off: `bootstrap.sh` runs from the tip of the private pipeline repo as
+Trade-off: `bootstrap.sh` runs from the tip of the configured pipeline repository as
 `agent`, so whoever can write to it can run code as `agent` on the host. That
 code already runs in every Claude session, so preinstalling it does not widen
 the trust boundary. Not applied: a global `url.https://github.com/.insteadOf`
@@ -561,8 +601,10 @@ clean environment, without API keys, AWS variables, BASH_ENV or login profiles:
    headless host, open its URL locally and complete the manual code flow in the
    terminal. No Console billing, `setup-token` or inference is used.
 6. Agents pipeline and openspec: installs or refreshes
-   `~/.meki-pipeline` with the same gh session (see
-   [Agents pipeline and openspec](#agents-pipeline-and-openspec)). It stays
+   the pipeline directory (`~/$PIPELINE_HOME_DIRNAME`) with the same gh session
+   when `agents_pipeline_repo` is configured (see
+   [Agents pipeline and openspec](#agents-pipeline-and-openspec)); otherwise it
+   reports not configured. It stays
    pending until step 3 succeeds and can be retried.
 7. Optionally clone `OWNER/REPO` or `https://github.com/OWNER/REPO[.git]` into
    `~/worktrees/<owner>/<repo>`. Existing destinations and failed partial clones

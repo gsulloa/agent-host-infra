@@ -119,14 +119,38 @@ write_host_env() {
 	} >"${AGENT_HOST_ETC}/host.env"
 }
 
+# Copy the bundle's version pins. The optional agents pipeline repository is not
+# in the repo: Terraform publishes config/agents_pipeline_repo to SSM only when
+# set, and it is appended here as the last assignment. The file is sourced by
+# root and agent scripts, so only OWNER/REPO characters pass.
 write_versions_env() {
-	local source="${AGENT_HOST_RUNTIME_DIR}/versions.env"
+	local pipeline_repo=$1 source="${AGENT_HOST_RUNTIME_DIR}/versions.env" tmp
 	if [[ ! -f "$source" ]]; then
 		log warn 'bundle has no versions.env; leaving the installed copy untouched'
 		return 0
 	fi
+	if [[ -n "$pipeline_repo" ]] && {
+		[[ ! "$pipeline_repo" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$ ]] ||
+			[[ "$pipeline_repo" == *..* ]]
+	}; then
+		log warn 'agents_pipeline_repo in SSM is not OWNER/REPO; the agents pipeline stays disabled'
+		pipeline_repo=''
+	fi
 	run install -d "$AGENT_HOST_ETC"
-	run install -m 0644 "$source" "${AGENT_HOST_ETC}/versions.env"
+	if [[ "$dry_run" == 1 ]]; then
+		log info 'dry-run: would write versions.env'
+		return 0
+	fi
+	tmp=$(mktemp "${AGENT_HOST_ETC}/.versions.env.XXXXXXXX")
+	{
+		cat "$source"
+		if [[ -n "$pipeline_repo" ]]; then
+			printf '\n# Set by provision from SSM config/agents_pipeline_repo.\n'
+			printf 'AGENTS_PIPELINE_REPO=%s\n' "$pipeline_repo"
+		fi
+	} >"$tmp"
+	chmod 0644 "$tmp"
+	mv -f "$tmp" "${AGENT_HOST_ETC}/versions.env"
 }
 
 render_idle_conf() {
@@ -179,7 +203,7 @@ refresh_agents_pipeline() {
 	"${AGENT_HOST_RUNTIME_DIR}/core/bin/agent-host-pipeline" --provision || rc=$?
 	case "$rc" in
 	0) log info 'agents pipeline ready' ;;
-	3) log info 'agents pipeline skipped (rc 3): see the reason logged above (disabled, home not mounted, tools missing, gh not authenticated or refresh in progress)' ;;
+	3) log info 'agents pipeline skipped (rc 3): see the reason logged above (not configured, home not mounted, tools missing, gh not authenticated or refresh in progress)' ;;
 	*) log warn "agents pipeline refresh failed (rc ${rc}); provisioning continues" ;;
 	esac
 }
@@ -283,6 +307,7 @@ artifact_bucket=$(config artifact_bucket)
 artifact_region=$(config artifact_region)
 data_volume_gb=$(config data_volume_gb 2>/dev/null || true)
 metrics_enabled=$(config metrics_enabled 2>/dev/null || true)
+agents_pipeline_repo=$(config agents_pipeline_repo 2>/dev/null || true)
 
 data_volume_gb=${data_volume_gb:-100}
 metrics_enabled=${metrics_enabled:-1}
@@ -302,7 +327,7 @@ export AGENT_HOST_DATA_VOLUME_GB=$data_volume_gb
 # The mount helper needs host.env for the volume size on later boots.
 write_host_env "$runtime" "$runtime_version" "$node_version" "$agent_clis" \
 	"$local_ports" "$artifact_bucket" "$artifact_region" "$data_volume_gb" "$alerts_topic"
-write_versions_env
+write_versions_env "$agents_pipeline_repo"
 render_idle_conf "$idle_minutes" "$boot_grace" "$warn_minutes" "$max_uptime" \
 	"$alerts_topic" "$metrics_enabled"
 

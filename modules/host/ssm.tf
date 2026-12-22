@@ -19,6 +19,13 @@ locals {
     artifact_region     = var.region
   }
 
+  # Optional and kept out of the repo. SSM rejects empty values, so the
+  # parameter only exists when the variable is set; provision treats a missing
+  # one as "not configured".
+  optional_config_parameters = {
+    for key, value in { agents_pipeline_repo = var.agents_pipeline_repo } : key => value if value != ""
+  }
+
   common_secrets  = toset(["gh_token", "claude_code_oauth_token", "anthropic_api_key", "openai_api_key"])
   runtime_secrets = toset(local.runtime_required_secrets)
 }
@@ -31,7 +38,7 @@ check "runtime_manifest_matches_variable" {
 }
 
 resource "aws_ssm_parameter" "config" {
-  for_each = local.config_parameters
+  for_each = merge(local.config_parameters, local.optional_config_parameters)
 
   name  = "/agent-host/config/${each.key}"
   type  = "String"

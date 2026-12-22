@@ -169,7 +169,7 @@ setup_repos() {
 setup_pipeline() {
 	local rc=0
 	[[ -n "${AGENTS_PIPELINE_REPO:-}" ]] || {
-		printf 'Pipeline deshabilitado en el bundle.\n'; return 0
+		printf 'Pipeline no configurado (agents_pipeline_repo); omitido.\n'; return 0
 	}
 	# Subshell: the bounded Git environment must not leak into later steps.
 	(

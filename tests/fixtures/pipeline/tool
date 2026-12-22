@@ -19,7 +19,7 @@ with open(env['PIPELINE_CALLS'], 'a') as calls:
         'gh_token': bool(env.get('GH_TOKEN') or env.get('GITHUB_TOKEN')),
         'protocol': env.get('GIT_ALLOW_PROTOCOL'),
         'ssh': env.get('GIT_SSH_COMMAND'),
-        'remote': env.get('MEKI_PIPELINE_REMOTE'),
+        'remote': env.get(env.get('PIPELINE_ENV_REMOTE') or ''),
         'config': config}) + '\n')
 real_git = env['PIPELINE_REAL_GIT']
 state = Path(env['PIPELINE_STATE'])

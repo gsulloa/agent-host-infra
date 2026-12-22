@@ -51,7 +51,7 @@ cases = [
     (['terraform', 'untaint', 'resource'], None),
     (['terraform', 'taint', 'resource'], 'forbidden'),
     (['terraform', 'force-unlock', 'id'], 'forbidden'),
-    (['aws', 'sts', 'get-caller-identity', '--profile', 'MekiGulloa'], None),
+    (['aws', 'sts', 'get-caller-identity', '--profile', 'example-profile'], None),
     (['aws', 'ec2', 'describe-instances'], None),
     (['aws', 'ec2', 'start-instances', '--instance-ids', 'i-example'], None),
     (['aws', 'ec2', 'stop-instances', '--instance-ids', 'i-example'], None),

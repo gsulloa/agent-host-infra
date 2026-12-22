@@ -58,11 +58,11 @@ no_leftovers() {
 	grep -qF 'put_agent_secret /agent-host/remote-start/token --generate' docs/remote-start.md
 }
 
-@test "pasteable shell blocks in the secret guides have no comments" {
+@test "pasteable shell blocks in the secret guides and READMEs have no comments" {
 	printf '```sh\nfoo   # bar\n```\n' >"$BATS_TEST_TMPDIR/s.md"
 	run comment_lines "$BATS_TEST_TMPDIR/s.md"
 	[ -n "$output" ]
-	run comment_lines docs/control-app.md docs/remote-start.md
+	run comment_lines docs/control-app.md docs/remote-start.md README.md envs/prod/README.md
 	[ "$status" -eq 0 ]
 	[ -z "$output" ]
 	helper="$BATS_TEST_TMPDIR/helper.sh"
