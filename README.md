@@ -94,10 +94,11 @@ añadir uno está en [docs/runtimes.md](docs/runtimes.md).
 5. **Encendido remoto** (opcional): Function URL + token; ver
    [docs/remote-start.md](docs/remote-start.md).
 
-Para preparar su entorno personal después de desplegar el bundle actualizado:
+Para preparar su entorno personal después de desplegar el bundle actualizado
+(sustituya `<perfil>` por su perfil de AWS CLI):
 
 ```sh
-AWS_PROFILE=GulloaAdmin make setup
+AWS_PROFILE=<perfil> make setup
 ```
 
 El asistente enciende y espera el host, verifica que la sesión no tenga logging
