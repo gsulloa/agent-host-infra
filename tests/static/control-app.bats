@@ -106,6 +106,15 @@ PY
 	grep -q "const CACHE = \"ah-v${version}\";" lambda/control/static/sw.js
 }
 
+@test "login trims the pasted token in the PWA and versions stay in sync" {
+	f=lambda/control/static/app.js
+	grep -qE 'const token = input\.value\.trim\(\);' "$f"
+	run grep -nE 'trim\(' lambda/control/auth.py lambda/control/app.py
+	[ "$status" -eq 1 ]
+	version=$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' lambda/control/app.py)
+	grep -q "const VERSION = \"${version}\";" "$f"
+}
+
 @test "control module has no arbitrary command, destructive or CORS surface" {
 	run grep -rniE 'AWS-RunShellScript|TerminateInstances|DeleteTags|delete_tags' modules/control_app --include='*.tf' --exclude-dir=.terraform
 	[ "$status" -eq 1 ]
@@ -164,10 +173,50 @@ PY
 	[[ "$parent" == *'ssm:GetParametersByPath'* ]]
 }
 
-@test "control app is off by default" {
+@test "control log group uses the CMK covered by the bootstrap key policy" {
+	block=$(awk '/resource "aws_cloudwatch_log_group" "control"/,/^}/' modules/control_app/main.tf)
+	echo "$block" | grep -qE 'kms_key_id *= *var\.kms_key_arn'
+	echo "$block" | grep -qE 'name *= *"/aws/lambda/\$\{var\.name\}-control"'
+	grep -qF 'log-group:/aws/lambda/${var.name}-*' bootstrap/main.tf
+	grep -qE '^name *= *"agent-host"' envs/prod/terraform.tfvars
+	boot=$(awk '/variable "name"/,/^}/' bootstrap/variables.tf)
+	echo "$boot" | grep -qE 'default *= *"agent-host"'
+}
+
+@test "no CloudWatch log group uses the AWS-managed logs alias" {
+	run grep -rn 'alias/aws/logs' modules envs --include='*.tf' --exclude-dir=.terraform
+	[ "$status" -eq 1 ]
+	total=0
+	covered=0
+	for f in modules/*/*.tf; do
+		counts=$(awk '
+			/^resource "aws_cloudwatch_log_group"/ { inblock = 1; total++; next }
+			inblock && /^}/ { inblock = 0 }
+			inblock && /kms_key_id *= *var\.kms_key_arn/ { covered++ }
+			END { print total + 0, covered + 0 }' "$f")
+		total=$((total + ${counts% *}))
+		covered=$((covered + ${counts#* }))
+	done
+	[ "$total" -ge 4 ]
+	[ "$total" -eq "$covered" ]
+}
+
+@test "control app is opt-in by default and enabled in prod" {
 	run awk '/variable "enable_control_app"/,/^}/' envs/prod/variables.tf
 	[[ "$output" == *"default     = false"* ]]
-	grep -qE '^enable_control_app *= *false' envs/prod/terraform.tfvars
+	grep -qE '^enable_control_app *= *true' envs/prod/terraform.tfvars
+	run grep -qE '^control_app_paused *= *true' envs/prod/terraform.tfvars
+	[ "$status" -eq 1 ]
+}
+
+@test "activation docs never print or inline secrets" {
+	f=docs/control-app.md
+	run grep -nE -- '--value "\$\(openssl' "$f"
+	[ "$status" -eq 1 ]
+	grep -q 'length(Parameter.Value)' "$f"
+	grep -q 'file:///dev/stdin' "$f"
+	grep -q 'DenyControlAppSecrets' "$f"
+	grep -q 'Plan: 14 to add, 0 to change, 0 to destroy' "$f"
 }
 
 @test "status screen renders the issue's detail fields with textContent only" {

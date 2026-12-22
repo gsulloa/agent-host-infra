@@ -19,7 +19,7 @@ variable "instance_arn" {
 }
 
 variable "kms_key_arn" {
-  description = "KMS key that encrypts the secrets and the Lambda environment."
+  description = "KMS key that encrypts the secrets, the Lambda environment and the log group."
   type        = string
 }
 

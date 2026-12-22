@@ -93,8 +93,9 @@ provisioning runs.
 ## Secrets
 
 Terraform creates SecureString placeholders under `/agent-host/common/*`,
-`/agent-host/runtime/<runtime>/*` and `/agent-host/remote-start/token`. With `enable_control_app` it also creates
-`/agent-host/control/*` placeholders (see `docs/control-app.md`). Set real
+`/agent-host/runtime/<runtime>/*` and `/agent-host/remote-start/token`. With `enable_control_app` (enabled in prod) it also creates
+`/agent-host/control/*` placeholders; set them as described in
+`docs/control-app.md`, which avoids printing the values. Set real
 values outside the repo:
 
 ```sh

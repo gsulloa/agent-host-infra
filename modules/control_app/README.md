@@ -14,7 +14,7 @@ command documents, two SecureString secrets and an auth-failure alarm. See
 - `aws_ssm_document.remote_{status,hold,stop}`: private, fixed command lines.
 - `aws_ssm_parameter.{token,session_key}`: `REPLACE_ME`, `ignore_changes`,
   `prevent_destroy`.
-- `aws_iam_role.control` with an inline policy, log group (14 days), metric
+- `aws_iam_role.control` with an inline policy, log group (14 days, encrypted with the CMK), metric
   filter and alarm without actions.
 
 ## Inputs and outputs

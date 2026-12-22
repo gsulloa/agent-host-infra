@@ -19,9 +19,10 @@ data "archive_file" "control" {
 
 resource "aws_cloudwatch_log_group" "control" {
   #checkov:skip=CKV_AWS_338:14-day retention is an intentional cost control
+  # The bootstrap CMK policy allows CloudWatch Logs for /aws/lambda/<name>-*.
   name              = "/aws/lambda/${var.name}-control"
   retention_in_days = 14
-  kms_key_id        = "alias/aws/logs"
+  kms_key_id        = var.kms_key_arn
   tags              = var.tags
 }
 
