@@ -36,3 +36,14 @@ variable "tags" {
     ManagedBy = "terraform"
   }
 }
+
+variable "state_noncurrent_version_days" {
+  description = "Days S3 keeps a replaced (noncurrent) version of the Terraform state before deleting it. Trade-off: recovery window after a bad apply versus how long old states, which may hold revoked secrets written before #18, survive."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.state_noncurrent_version_days >= 7 && var.state_noncurrent_version_days <= 90 && floor(var.state_noncurrent_version_days) == var.state_noncurrent_version_days
+    error_message = "state_noncurrent_version_days must be a whole number between 7 and 90."
+  }
+}
