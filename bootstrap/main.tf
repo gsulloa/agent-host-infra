@@ -173,6 +173,44 @@ resource "aws_s3_bucket_policy" "state" {
   policy = data.aws_iam_policy_document.state_tls_only.json
 }
 
+# Noncurrent state versions expire after var.state_noncurrent_version_days:
+# they keep a recovery window after a bad apply without retaining old states
+# (which may hold secrets written before #18) forever. The current version is
+# never expired or transitioned; versioning and prevent_destroy stay as above.
+resource "aws_s3_bucket_lifecycle_configuration" "state" {
+  bucket = aws_s3_bucket.state.id
+
+  rule {
+    id     = "expire-noncurrent-versions"
+    status = "Enabled"
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = var.state_noncurrent_version_days
+    }
+  }
+
+  rule {
+    id     = "remove-expired-delete-markers"
+    status = "Enabled"
+    filter {}
+
+    expiration {
+      expired_object_delete_marker = true
+    }
+  }
+
+  rule {
+    id     = "abort-incomplete-multipart-uploads"
+    status = "Enabled"
+    filter {}
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+}
+
 # ---------------------------------------------------------------------------
 # Artifacts bucket (host bundles).
 # ---------------------------------------------------------------------------

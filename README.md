@@ -343,7 +343,8 @@ Contract and model policy (written in Spanish):
   state, but state versions written by older releases may still hold them until
   the secrets are rotated and those versions are cleaned (see the migration
   runbook in [docs/operations.md](docs/operations.md#migrate-secrets-out-of-the-terraform-state-18-human)). The state bucket
-  is private, versioned and encrypted with the project key.
+  is private, versioned and encrypted with the project key, and
+  expires replaced state versions after 30 days by default (#48).
 - **Optional features not implemented:** Tailscale is documented but disabled.
 - **Cost figures are estimates** based on list prices and the assumptions above.
 
