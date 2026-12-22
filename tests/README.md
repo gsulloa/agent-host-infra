@@ -45,6 +45,7 @@ make runtime-check                 # contract tests only
   development guide lists every strict-gate tool, and the README has Mermaid
   diagrams, links the docs and the MIT `LICENSE`.
 - `tests/static/plan-drift.bats`: secret SecureStrings ignore `value`/`key_id` and keep `prevent_destroy` (with a parser self-test), the instance ignores `associate_public_ip_address` so a stopped host is not replaced, the bundle object is create-before-destroy, and `alert_email` is checked in prod but never committed.
+- `tests/static/secrets-state.bats`: no aws_ssm_parameter resource is a SecureString (or non-literal type), no SSM data source decrypts project secrets, the former secret resources are forgotten with removed blocks with destroy = false, and nothing references them (#18).
 - `tests/static/alerts.bats`: the alerts SNS topic uses the CMK (no `alias/aws/sns`), the key and topic policies scope CloudWatch and EventBridge by account and ARN, the host reaches the key only via SNS, and the heartbeat, cpu-idle and auth-failure alarms notify the topic while keeping their stop actions.
 - `tests/static/remote-start.bats`: the start handler returns `401` before any
   EC2 call and the token/URL configuration stays start-only.

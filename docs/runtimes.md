@@ -92,8 +92,8 @@ A runtime is eligible only if it:
 3. Survives SIGTERM within 60 s and does not require a NAT/EIP/ingress.
 4. Exposes a local health signal and a way to report activity, even if coarse.
 5. Does not need `ec2:*`, IAM changes, or write access to S3/SSM.
-6. Declares every required secret in the manifest so Terraform can create a
-   placeholder and the core can materialize it.
+6. Declares every required secret in the manifest so the operator creates it (it
+   appears in `secret_parameter_names`) and the core can materialize it.
 
 ## Adding a runtime
 

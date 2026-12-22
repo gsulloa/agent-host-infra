@@ -149,17 +149,17 @@ control: [docs/control-app.md](docs/control-app.md) and
   the state and artifacts buckets, SecureString parameters, Lambda environments,
   log groups and the alerts topic. Buckets are versioned, TLS-only and block
   public access.
-- **Secrets stay out of the repository and tfvars.** Terraform only creates
-  `REPLACE_ME` placeholders and ignores later value changes; real values are set
-  out of band with a helper that keeps them out of argv, shell history and the
-  terminal. The Function URLs authenticate in the handler with constant-time
-  comparisons and fail closed while a token is a placeholder or too short.
+- **Secrets stay out of the repository and tfvars.** Terraform does not
+  create or manage the secret SecureStrings, so their values never enter the
+  state; they are set out of band with helpers that keep them out of argv, shell
+  history and the terminal. The Function URLs authenticate in the handler with constant-time
+  comparisons and fail closed while a token is missing, a placeholder or too short.
 - **Supply chain.** Tool and runtime versions are pinned in
   [`host/versions.env`](host/versions.env) and runtime packages are verified
   against recorded checksums. The host bundle is addressed by its SHA-256, so a
   new bundle never rewrites the instance user data.
-- **Destructive changes need a human.** The instance, data volume, key, buckets
-  and secret parameters carry `prevent_destroy`; plans that delete or replace
+- **Destructive changes need a human.** The instance, data volume, key and buckets
+  carry `prevent_destroy`; plans that delete or replace
   them are never applied by automation.
 
 ### Cost
@@ -257,8 +257,9 @@ this repository never run it. In short:
 3. Review `envs/prod/terraform.tfvars`, pass `alert_email` through
    `TF_VAR_alert_email` or a gitignored `local.auto.tfvars`, then plan, check the
    pre-apply checklist and apply `envs/prod/`.
-4. Replace the secret placeholders with the `put_agent_secret` helper from
-   [docs/operations.md](docs/operations.md#secrets).
+4. Create the secrets with the `put_agent_secret` helper from
+   [docs/operations.md](docs/operations.md#secrets) (Terraform does not create
+   them; `terraform output -json secret_parameter_names` lists the names).
 5. Run `./bin/agent-host refresh-config`, `./bin/agent-host provision`,
    `make up` and `make setup`.
 
@@ -338,9 +339,11 @@ Contract and model policy (written in Spanish):
   activation; the quality gate is local.
 - **AWS behavior is validated by hand.** The local gate does not exercise AWS,
   pairing or real shutdown timing.
-- **Open hardening work.** Secret parameter values are not yet kept out of the
-  Terraform state (today the state bucket is private, versioned and encrypted
-  with the project key).
+- **Residual state exposure.** Secret values are no longer in the Terraform
+  state, but state versions written by older releases may still hold them until
+  the secrets are rotated and those versions are cleaned (see the migration
+  runbook in [docs/operations.md](docs/operations.md#migrate-secrets-out-of-the-terraform-state-18-human)). The state bucket
+  is private, versioned and encrypted with the project key.
 - **Optional features not implemented:** Tailscale is documented but disabled.
 - **Cost figures are estimates** based on list prices and the assumptions above.
 

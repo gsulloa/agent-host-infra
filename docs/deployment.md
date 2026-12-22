@@ -78,10 +78,12 @@ Environment details: [envs/prod/README.md](../envs/prod/README.md) (in Spanish).
 
 ## 4. Secrets
 
-Terraform creates SecureString placeholders (`REPLACE_ME`). Define the
+Secrets live outside the repository and the Terraform state: Terraform does not
+create or manage the SecureStrings. The expected names come from
+`terraform output -json secret_parameter_names`. Define the
 `put_agent_secret` helper from [operations.md](operations.md#secrets) once in
 your shell; it keeps values out of argv, shell history and the terminal. Then
-set what you use:
+create what you use:
 
 ```sh
 put_agent_secret /agent-host/common/gh_token
@@ -91,7 +93,8 @@ put_agent_secret /agent-host/remote-start/token --generate
 
 Agent authentication paths are listed in [operations.md](operations.md#secrets).
 The control app has its own helper and two secrets; see
-[control-app.md](control-app.md).
+[control-app.md](control-app.md). After creating them, refresh the CLI and
+re-provision as described next.
 
 ## 5. First boot and the local CLI
 
@@ -141,7 +144,7 @@ across stop/start, automatic idle stop, mount ordering and alert delivery.
 
 A stopped host still pays for EBS, snapshots, the KMS key and alarms (about 13
 USD/month with defaults; see the [README](../README.md#estimated-cost)). The
-instance, data volume, KMS key, buckets and secret parameters are protected by
+instance, data volume, KMS key and buckets are protected by
 `prevent_destroy` and the instance by termination protection. Removing them is a
 deliberate, reviewed human operation that this repository does not automate.
 `control_app_paused = true` disables the phone web app without removing it.

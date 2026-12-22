@@ -1,7 +1,8 @@
 # control_app
 
 Phone control app: Lambda (`<name>-control`), Function URL, three fixed SSM
-command documents, two SecureString secrets and an auth-failure alarm. See
+command documents, two out-of-band SecureString secrets
+(not managed by Terraform) and an auth-failure alarm. See
 [docs/control-app.md](../../docs/control-app.md) and
 [lambda/control/README.md](../../lambda/control/README.md).
 
@@ -12,8 +13,9 @@ command documents, two SecureString secrets and an auth-failure alarm. See
 - `aws_lambda_function_url.control` (auth type `NONE`, no CORS) and the two
   `aws_lambda_permission` resources for URL invocation.
 - `aws_ssm_document.remote_{status,hold,stop}`: private, fixed command lines.
-- `aws_ssm_parameter.{token,session_key}`: `REPLACE_ME`, `ignore_changes`,
-  `prevent_destroy`.
+- `removed` blocks forget the former `aws_ssm_parameter.{token,session_key}`
+  without deleting them; the secrets are created with `put_control_secret`
+  (docs/control-app.md) and never stored in the state (#18).
 - `aws_iam_role.control` with an inline policy, log group (14 days, encrypted with the CMK), metric
   filter and alarm notifying the alerts topic.
 

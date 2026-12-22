@@ -101,5 +101,5 @@ list_items() {
 
 @test "host scripts never reference the remote start token" {
 	run ! grep -rnE 'remote-start|remote_start' host
-	grep -q 'name   = "/agent-host/remote-start/token"' modules/host/ssm.tf
+	grep -qE 'remote_start_token_param_name *= *"/agent-host/remote-start/token"' modules/host/ssm.tf
 }
