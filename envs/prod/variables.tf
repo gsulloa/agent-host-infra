@@ -86,6 +86,20 @@ variable "agent_clis" {
   default     = ["claude-code", "codex", "gh", "openspec"]
 }
 
+variable "agents_pipeline_repo" {
+  description = "Optional GitHub OWNER/REPO of the agents pipeline preinstalled for the agent user. Empty disables it. Keep it out of the repo (gitignored local.auto.tfvars or TF_VAR_agents_pipeline_repo)."
+  type        = string
+  default     = ""
+
+  validation {
+    condition = var.agents_pipeline_repo == "" || (
+      can(regex("^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$", var.agents_pipeline_repo)) &&
+      !strcontains(var.agents_pipeline_repo, "..")
+    )
+    error_message = "agents_pipeline_repo must be empty or a GitHub OWNER/REPO."
+  }
+}
+
 variable "ssh_public_key" {
   description = "Optional SSH public key. Empty means SSM Session Manager only."
   type        = string

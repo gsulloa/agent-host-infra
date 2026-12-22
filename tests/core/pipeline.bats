@@ -19,9 +19,12 @@ setup() {
  "$PIPELINE_REAL_GIT" -C "$PIPELINE_UPSTREAM" init -q -b master
  "$PIPELINE_REAL_GIT" -C "$PIPELINE_UPSTREAM" add -A
  "$PIPELINE_REAL_GIT" -C "$PIPELINE_UPSTREAM" -c user.name=t -c user.email=t@example.invalid commit -qm init
- export AGENTS_PIPELINE_REPO=MekiLabs/agents-pipeline
- CANONICAL=https://github.com/MekiLabs/agents-pipeline.git
- unset PIPELINE_GH_AUTH PIPELINE_CLONE_RC PIPELINE_PULL_RC PIPELINE_BRIEF_RC PIPELINE_BOOTSTRAP_SSH PIPELINE_BOOTSTRAP_RC
+ read -r PIPELINE_HOME_DIRNAME PIPELINE_ENV_HOME PIPELINE_ENV_REMOTE < <(bash -c 'source "$1"; printf "%s %s %s\n" "$PIPELINE_HOME_DIRNAME" "$PIPELINE_ENV_HOME" "$PIPELINE_ENV_REMOTE"' _ "$PIPELINE_LIB")
+ export PIPELINE_HOME_DIRNAME PIPELINE_ENV_HOME PIPELINE_ENV_REMOTE
+ PHOME="$HOME/$PIPELINE_HOME_DIRNAME"
+ export AGENTS_PIPELINE_REPO=example/agents-pipeline
+ CANONICAL=https://github.com/example/agents-pipeline.git
+ unset PIPELINE_GH_AUTH PIPELINE_CLONE_RC PIPELINE_PULL_RC PIPELINE_BRIEF_RC PIPELINE_BOOTSTRAP_SSH PIPELINE_BOOTSTRAP_RC PIPELINE_BOOTSTRAP_BLOCK
  unset PIPELINE_NODE_VERSION PIPELINE_FAKE_UID PIPELINE_MOUNTED PIPELINE_TIMEOUT_RC PIPELINE_RUNUSER_RC PIPELINE_NPM_INSTALL_AS
  unset GH_TOKEN GITHUB_TOKEN OPENSPEC_VERSION
 }
@@ -36,7 +39,7 @@ run_pipeline() {
 call_count() { jq -s --arg tool "$1" '[.[] | select(.tool == $tool)] | length' "$PIPELINE_CALLS"; }
 git_count() { jq -s --arg verb "$1" '[.[] | select(.tool == "git" and (.args | index($verb)) != null)] | length' "$PIPELINE_CALLS"; }
 clone_count() { jq -s '[.[] | select(.tool == "gh" and .args[0] == "repo")] | length' "$PIPELINE_CALLS"; }
-origin_of() { "$PIPELINE_REAL_GIT" -C "$HOME/.meki-pipeline/repo" config --get remote.origin.url; }
+origin_of() { "$PIPELINE_REAL_GIT" -C "$PHOME/repo" config --get remote.origin.url; }
 
 @test "clean install clones with gh over HTTPS and runs bootstrap as the user with a bounded Git environment" {
  export GH_TOKEN=FAKE_ENV_TOKEN GITHUB_TOKEN=FAKE_ENV_TOKEN
@@ -45,11 +48,11 @@ origin_of() { "$PIPELINE_REAL_GIT" -C "$HOME/.meki-pipeline/repo" config --get r
  [[ "$output" == *'1.0.0 activo'* ]]
  [[ "$output" != *FAKE_TOKEN_MARKER* ]]
  [ "$(clone_count)" -eq 1 ]
- jq -es '[.[] | select(.tool == "gh" and .args[0] == "repo")][0] | .args[2] == "MekiLabs/agents-pipeline" and (.args[3] | test("/\\.meki-pipeline/\\.repo-clone\\.[A-Za-z0-9]+/repo$")) and .gh_token == false and .protocol == "https" and .ssh == "/bin/false" and .config.GIT_CONFIG_VALUE_0 == "git@github.com:" and .config.GIT_CONFIG_VALUE_1 == "ssh://git@github.com/" and .config.GIT_CONFIG_KEY_0 == "url.https://github.com/.insteadOf"' "$PIPELINE_CALLS"
- [ -d "$HOME/.meki-pipeline/repo/.git" ]
- [ -z "$(ls -A "$HOME/.meki-pipeline" | grep '^\.repo-clone')" ]
+ jq -es --arg phome "$PHOME" '[.[] | select(.tool == "gh" and .args[0] == "repo")][0] | .args[2] == "example/agents-pipeline" and (.args[3] | (startswith($phome + "/.repo-clone.") and endswith("/repo"))) and .gh_token == false and .protocol == "https" and .ssh == "/bin/false" and .config.GIT_CONFIG_VALUE_0 == "git@github.com:" and .config.GIT_CONFIG_VALUE_1 == "ssh://git@github.com/" and .config.GIT_CONFIG_KEY_0 == "url.https://github.com/.insteadOf"' "$PIPELINE_CALLS"
+ [ -d "$PHOME/repo/.git" ]
+ [ -z "$(ls -A "$PHOME" | grep '^\.repo-clone')" ]
  [ "$(call_count bootstrap)" -eq 1 ]
- jq -es --arg remote "$CANONICAL" --arg home "$HOME" '[.[] | select(.tool == "bootstrap")][0] | .remote == $remote and .origin == $remote and .protocol == "https" and .ssh == "/bin/false" and .gh_token == false and .cwd == $home' "$PIPELINE_CALLS"
+ jq -es --arg remote "$CANONICAL" --arg home "$HOME" --arg phome "$PHOME" '[.[] | select(.tool == "bootstrap")][0] | .remote == $remote and .pipeline_home == $phome and .origin == $remote and .protocol == "https" and .ssh == "/bin/false" and .gh_token == false and .cwd == $home' "$PIPELINE_CALLS"
  jq -es '[.[] | select(.tool == "node" and (.args | index("brief")) != null)] | length == 0' "$PIPELINE_CALLS"
  jq -es '[.[] | select(.tool == "node" and .args[-1] == "version")] | length == 1' "$PIPELINE_CALLS"
  jq -es '[.[] | select(.tool == "lockcheck")] | length == 1 and all(.[]; .leaked == [])' "$PIPELINE_CALLS"
@@ -70,8 +73,8 @@ origin_of() { "$PIPELINE_REAL_GIT" -C "$HOME/.meki-pipeline/repo" config --get r
 @test "SSH is never used and SSH or legacy origins are normalised to HTTPS before bootstrap" {
  run_pipeline
  [ "$status" -eq 0 ]
- for origin in git@github.com:MekiLabs/agents-pipeline.git https://github.com/gsulloa/agents-pipeline.git ssh://git@github.com/MekiLabs/agents-pipeline; do
-  "$PIPELINE_REAL_GIT" -C "$HOME/.meki-pipeline/repo" remote set-url origin "$origin"
+ for origin in git@github.com:example/agents-pipeline.git https://github.com/example/agents-pipeline ssh://git@github.com/example/agents-pipeline; do
+  "$PIPELINE_REAL_GIT" -C "$PHOME/repo" remote set-url origin "$origin"
   run_pipeline
   [ "$status" -eq 0 ]
   [ "$(origin_of)" = "$CANONICAL" ]
@@ -89,8 +92,8 @@ origin_of() { "$PIPELINE_REAL_GIT" -C "$HOME/.meki-pipeline/repo" config --get r
 @test "foreign origins and origins with credentials are kept and never bootstrapped" {
  run_pipeline
  [ "$status" -eq 0 ]
- for origin in https://github.com/other/agents-pipeline.git https://user:tok-SECRET@github.com/MekiLabs/agents-pipeline.git https://github.com/MekiLabs/agents-pipeline.git?x=1; do
-  "$PIPELINE_REAL_GIT" -C "$HOME/.meki-pipeline/repo" remote set-url origin "$origin"
+ for origin in https://github.com/other/agents-pipeline.git https://github.com/former-owner/agents-pipeline.git https://user:tok-SECRET@github.com/example/agents-pipeline.git https://github.com/example/agents-pipeline.git?x=1; do
+  "$PIPELINE_REAL_GIT" -C "$PHOME/repo" remote set-url origin "$origin"
   run_pipeline
   [ "$status" -eq 1 ]
   [[ "$output" == *'origin ajeno'* ]]
@@ -100,7 +103,7 @@ origin_of() { "$PIPELINE_REAL_GIT" -C "$HOME/.meki-pipeline/repo" config --get r
  done
 }
 
-@test "missing gh session, old Node or a disabled bundle skip without side effects or leaking gh output" {
+@test "missing gh session, old Node or an unconfigured pipeline skip without side effects or leaking gh output" {
  export PIPELINE_GH_AUTH=absent
  run_pipeline
  [ "$status" -eq 3 ]
@@ -111,30 +114,31 @@ origin_of() { "$PIPELINE_REAL_GIT" -C "$HOME/.meki-pipeline/repo" config --get r
  [ "$status" -eq 3 ]
  AGENTS_PIPELINE_REPO= run_pipeline
  [ "$status" -eq 3 ]
+ [[ "$output" == *'no configurado'* ]]
  [ "$(clone_count)" -eq 0 ]
  [ "$(call_count bootstrap)" -eq 0 ]
- [ ! -e "$HOME/.meki-pipeline" ]
+ [ ! -e "$PHOME" ]
 }
 
 @test "a failed clone leaves no repo or temporary directory" {
  export PIPELINE_CLONE_RC=1
  run_pipeline
  [ "$status" -eq 1 ]
- [ ! -e "$HOME/.meki-pipeline/repo" ]
- [ -z "$(ls -A "$HOME/.meki-pipeline" | grep -v "^.agent-host-refresh.lock$")" ]
+ [ ! -e "$PHOME/repo" ]
+ [ -z "$(ls -A "$PHOME" | grep -v "^.agent-host-refresh.lock$")" ]
  [ "$(call_count bootstrap)" -eq 0 ]
 }
 
 @test "dirty trees and non fast-forward pulls warn and continue without destructive Git" {
  run_pipeline
  [ "$status" -eq 0 ]
- printf 'local edit\n' >> "$HOME/.meki-pipeline/repo/bin/bootstrap.sh"
+ printf 'local edit\n' >> "$PHOME/repo/bin/bootstrap.sh"
  run_pipeline
  [ "$status" -eq 0 ]
  [[ "$output" == *'cambios locales'* ]]
  [ "$(git_count pull)" -eq 0 ]
  [ "$(call_count bootstrap)" -eq 2 ]
- "$PIPELINE_REAL_GIT" -C "$HOME/.meki-pipeline/repo" checkout -q -- bin/bootstrap.sh
+ "$PIPELINE_REAL_GIT" -C "$PHOME/repo" checkout -q -- bin/bootstrap.sh
  export PIPELINE_PULL_RC=1
  run_pipeline
  [ "$status" -eq 0 ]
@@ -182,13 +186,13 @@ origin_of() { "$PIPELINE_REAL_GIT" -C "$HOME/.meki-pipeline/repo" config --get r
 
 @test "symlinked pipeline paths are refused before anything is written outside HOME" {
  mkdir "$TEST_TMP/outside"
- ln -s "$TEST_TMP/outside" "$HOME/.meki-pipeline"
+ ln -s "$TEST_TMP/outside" "$PHOME"
  run_pipeline
  [ "$status" -eq 1 ]
  [ -z "$(ls -A "$TEST_TMP/outside")" ]
- rm "$HOME/.meki-pipeline"
- mkdir "$HOME/.meki-pipeline"
- ln -s "$TEST_TMP/outside" "$HOME/.meki-pipeline/repo"
+ rm "$PHOME"
+ mkdir "$PHOME"
+ ln -s "$TEST_TMP/outside" "$PHOME/repo"
  run_pipeline
  [ "$status" -eq 1 ]
  [ -z "$(ls -A "$TEST_TMP/outside")" ]
@@ -196,12 +200,12 @@ origin_of() { "$PIPELINE_REAL_GIT" -C "$HOME/.meki-pipeline/repo" config --get r
 }
 
 @test "a refresh already holding the lock is skipped without effects" {
- mkdir -p "$HOME/.meki-pipeline"
+ mkdir -p "$PHOME"
  python3 -c 'import fcntl, sys, time
 f = open(sys.argv[1], "w")
 fcntl.flock(f, fcntl.LOCK_EX)
 print("held", flush=True)
-time.sleep(60)' "$HOME/.meki-pipeline/.agent-host-refresh.lock" > "$TEST_TMP/held" 2>&1 3>&- &
+time.sleep(60)' "$PHOME/.agent-host-refresh.lock" > "$TEST_TMP/held" 2>&1 3>&- &
  HOLDER=$!
  for _ in $(seq 50); do grep -q held "$TEST_TMP/held" && break; sleep 0.1; done
  run_pipeline
@@ -212,7 +216,7 @@ time.sleep(60)' "$HOME/.meki-pipeline/.agent-host-refresh.lock" > "$TEST_TMP/hel
 }
 
 @test "provision entrypoint drops to agent with a clean environment and a bounded timeout" {
- printf 'AGENTS_PIPELINE_REPO=MekiLabs/agents-pipeline\n' > "$TEST_TMP/etc/versions.env"
+ printf 'AGENTS_PIPELINE_REPO=example/agents-pipeline\n' > "$TEST_TMP/etc/versions.env"
  export PATH="$TEST_TMP/rootbin:$PATH" PIPELINE_FAKE_UID=0 AGENT_HOST_ETC="$TEST_TMP/etc"
  export GH_TOKEN=FAKE_ENV_TOKEN AWS_PROFILE=FAKE_PROFILE BASH_ENV=/tmp/FAKE_BASH_ENV
  run "$ENTRY" --provision
@@ -228,7 +232,7 @@ time.sleep(60)' "$HOME/.meki-pipeline/.agent-host-refresh.lock" > "$TEST_TMP/hel
 }
 
 @test "provision entrypoint skips an unmounted home, maps timeouts to failure and rejects bad usage" {
- printf 'AGENTS_PIPELINE_REPO=MekiLabs/agents-pipeline\n' > "$TEST_TMP/etc/versions.env"
+ printf 'AGENTS_PIPELINE_REPO=example/agents-pipeline\n' > "$TEST_TMP/etc/versions.env"
  export PATH="$TEST_TMP/rootbin:$PATH" PIPELINE_FAKE_UID=0 AGENT_HOST_ETC="$TEST_TMP/etc"
  PIPELINE_MOUNTED=0 run "$ENTRY" --provision
  [ "$status" -eq 3 ]
@@ -246,7 +250,7 @@ time.sleep(60)' "$HOME/.meki-pipeline/.agent-host-refresh.lock" > "$TEST_TMP/hel
 }
 
 @test "user mode refuses root and otherwise installs through the same flow" {
- printf 'AGENTS_PIPELINE_REPO=MekiLabs/agents-pipeline\n' > "$TEST_TMP/etc/versions.env"
+ printf 'AGENTS_PIPELINE_REPO=example/agents-pipeline\n' > "$TEST_TMP/etc/versions.env"
  export PATH="$TEST_TMP/rootbin:$PATH" AGENT_HOST_ETC="$TEST_TMP/etc" PIPELINE_GETENT_HOME="$HOME"
  PIPELINE_FAKE_UID=0 run "$ENTRY" --user
  [ "$status" -ne 0 ]
@@ -257,7 +261,7 @@ time.sleep(60)' "$HOME/.meki-pipeline/.agent-host-refresh.lock" > "$TEST_TMP/hel
 }
 
 @test "user mode forwards a termination signal to the running step and releases the lock" {
- printf 'AGENTS_PIPELINE_REPO=MekiLabs/agents-pipeline\n' > "$TEST_TMP/etc/versions.env"
+ printf 'AGENTS_PIPELINE_REPO=example/agents-pipeline\n' > "$TEST_TMP/etc/versions.env"
  export PATH="$TEST_TMP/rootbin:$PATH" AGENT_HOST_ETC="$TEST_TMP/etc" PIPELINE_GETENT_HOME="$HOME"
  export PIPELINE_BOOTSTRAP_BLOCK=1
  "$ENTRY" --user >"$TEST_TMP/user.log" 2>&1 3>&- &
@@ -274,7 +278,31 @@ time.sleep(60)' "$HOME/.meki-pipeline/.agent-host-refresh.lock" > "$TEST_TMP/hel
  run ! kill -0 "$step"
  run python3 -I -c 'import fcntl, sys
 f = open(sys.argv[1], "w")
-fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)' "$HOME/.meki-pipeline/.agent-host-refresh.lock"
+fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)' "$PHOME/.agent-host-refresh.lock"
+ [ "$status" -eq 0 ]
+}
+
+@test "user mode exits only after the whole refresh group, including a step that ignores TERM" {
+ command -v timeout >/dev/null 2>&1 && timeout --version 2>/dev/null | grep -q coreutils || skip 'GNU timeout required'
+ printf 'AGENTS_PIPELINE_REPO=example/agents-pipeline\n' > "$TEST_TMP/etc/versions.env"
+ mkdir "$TEST_TMP/userbin"
+ for tool in id getent; do cp "$FIXTURE/tool" "$TEST_TMP/userbin/$tool"; done
+ export PATH="$TEST_TMP/userbin:$PATH" AGENT_HOST_ETC="$TEST_TMP/etc" PIPELINE_GETENT_HOME="$HOME"
+ export PIPELINE_BOOTSTRAP_BLOCK=ignore-term
+ "$ENTRY" --user >"$TEST_TMP/user.log" 2>&1 3>&- &
+ entry=$!
+ for _ in $(seq 100); do [ -s "$PIPELINE_STATE/bootstrap.pid" ] && break; sleep 0.1; done
+ step=$(cat "$PIPELINE_STATE/bootstrap.pid")
+ [[ "$step" =~ ^[1-9][0-9]*$ ]]
+ HOLDER=$step
+ kill -TERM "$entry"
+ rc=0; wait "$entry" || rc=$?
+ [ "$rc" -eq 130 ]
+ # No polling: when the entry returns, the step and the lock holder are gone.
+ run ! kill -0 "$step"
+ run python3 -I -c 'import fcntl, sys
+f = open(sys.argv[1], "w")
+fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)' "$PHOME/.agent-host-refresh.lock"
  [ "$status" -eq 0 ]
 }
 
@@ -319,4 +347,38 @@ fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)' "$HOME/.meki-pipeline/.agent-host
  AGENTS_PIPELINE_REPO= run bash -c 'source "$SETUP_USER_SCRIPT"; setup_pipeline; pipeline_status "$HOME"'
  [ "$status" -eq 0 ]
  [[ "$output" == *deshabilitado* ]]
+}
+
+write_versions() {
+ run bash -c 'set -euo pipefail
+  log() { printf "%s %s\n" "$1" "$2" >&2; }
+  run() { "$@"; }
+  dry_run=0
+  eval "$(sed -n "/^write_versions_env() {\$/,/^}\$/p" "$1")"
+  write_versions_env "$2"
+  source "$AGENT_HOST_ETC/versions.env"
+  printf "repo=%s\n" "${AGENTS_PIPELINE_REPO-unset}"' _ "$REPO_ROOT/host/core/provision" "$1"
+}
+
+@test "provision appends only a valid SSM pipeline repository to versions.env" {
+ mkdir -p "$TEST_TMP/bundle" "$TEST_TMP/pwn"
+ printf 'NODE_MAJOR=22\nAGENTS_PIPELINE_REPO=\n' > "$TEST_TMP/bundle/versions.env"
+ export AGENT_HOST_RUNTIME_DIR="$TEST_TMP/bundle" AGENT_HOST_ETC="$TEST_TMP/etc2"
+ write_versions ''
+ [ "$status" -eq 0 ]
+ [[ "$output" == *'repo='* && "$output" != *'repo=example'* ]]
+ cmp "$TEST_TMP/bundle/versions.env" "$AGENT_HOST_ETC/versions.env"
+ write_versions example/agents-pipeline
+ [ "$status" -eq 0 ]
+ [[ "$output" == *'repo=example/agents-pipeline'* ]]
+ [ "$(ls -l "$AGENT_HOST_ETC/versions.env" | cut -c1-10)" = '-rw-r--r--' ]
+ [ -z "$(ls -A "$AGENT_HOST_ETC" | grep '^\.versions\.env\.')" ]
+ for bad in 'a/b;touch $TEST_TMP/pwn/x' 'a/$(touch $TEST_TMP/pwn/y)' '../x' 'a/..' 'a/b c' 'https://github.com/a/b' 'a/b
+AGENTS_PIPELINE_REPO=c/d'; do
+  write_versions "$bad"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'not OWNER/REPO'* ]]
+  run ! grep -q '^AGENTS_PIPELINE_REPO=.' "$AGENT_HOST_ETC/versions.env"
+  [ -z "$(ls -A "$TEST_TMP/pwn")" ]
+ done
 }

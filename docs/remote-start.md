@@ -49,6 +49,10 @@ idle; this only covers start.
 
 - The Function URL is `AuthType=NONE`; the bearer token is the authentication.
 - Invalid or missing tokens get `401` before any EC2 call.
+- The handler fails closed: while the token is `REPLACE_ME`, empty, whitespace or
+  shorter than 32 characters, every request gets `401` and the function logs
+  `{"event":"misconfigured"}` (no values). `--generate` produces 64 hex characters.
+- Tokens are compared as SHA-256 digests in constant time.
 - The role can only start/describe the one instance and read/decrypt the token.
 - `reserved_concurrent_executions = 1`.
 - There is no stop or terminate permission; use the CLI or the idle watcher.
@@ -56,9 +60,10 @@ idle; this only covers start.
 ## Rotation
 
 Run `put_agent_secret /agent-host/remote-start/token --generate` again. The next Lambda container
-reads the new token; existing containers may cache the old one until they are
-recycled. Callers using the old token get `401` immediately after the cache
-expires. Update the Shortcut at the same time.
+reads the new token. Each container caches the token for at most 5 minutes, so a
+rotation takes effect within 5 minutes; unusable values and SSM errors are never
+cached. Callers using the old token get `401` once the cache expires. Update the
+Shortcut at the same time.
 
 ## Option B (documented, not implemented): workflow_dispatch
 
@@ -72,6 +77,7 @@ workstation otherwise.
 | Symptom | Check |
 | --- | --- |
 | `401` | Header is exactly `Authorization: Bearer <token>`; token was rotated |
+| `401` with the right token | Token still `REPLACE_ME` or shorter than 32 characters; logs show `{"event":"misconfigured"}` |
 | `405` | Shortcut method is `POST` or `GET` |
 | `502` | Instance id, region and `ec2:StartInstances` permission |
 | `500` | `INSTANCE_ID` / `TOKEN_PARAM_NAME` environment variables |

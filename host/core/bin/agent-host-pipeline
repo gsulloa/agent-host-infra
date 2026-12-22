@@ -37,7 +37,7 @@ mode_provision() {
 	}
 	load_versions
 	if [[ -z "${AGENTS_PIPELINE_REPO:-}" ]]; then
-		log info 'agents pipeline disabled in the bundle'
+		log info 'agents pipeline not configured (agents_pipeline_repo); skipped'
 		return 3
 	fi
 	agent_home=$(getent passwd agent | cut -d: -f6 || true)
@@ -68,15 +68,22 @@ mode_provision() {
 # runuser starts a new session and forwards SIGTERM only to this shell, and bash
 # defers traps while a foreground child runs. The refresh therefore runs as a
 # background job in its own process group (set -m) and INT/TERM/HUP are passed
-# on to that group: the running step stops through its own timeout
-# (_pipeline_abort), the refresh lock closes and nothing is left behind.
+# on to that group. The job's outer shell dies at once, while the inner subshell
+# of pipeline_install (which holds the refresh lock) first stops the running
+# step through its own timeout (-k 5s). Wait, bounded below the 10 s kill delay
+# of --provision, until the whole group is gone so nothing outlives this shell.
 _user_job=''
 # shellcheck disable=SC2329
 _user_abort() {
+	local i
 	trap '' INT TERM HUP
 	if [[ -n "$_user_job" ]]; then
 		kill -TERM -- "-$_user_job" 2>/dev/null || true
 		wait "$_user_job" 2>/dev/null || true
+		for ((i = 0; i < 80; i++)); do
+			kill -0 -- "-$_user_job" 2>/dev/null || break
+			sleep 0.1
+		done
 	fi
 	exit 130
 }

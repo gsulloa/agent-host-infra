@@ -39,11 +39,11 @@ no_leftovers() {
 }
 
 @test "no guide or script passes a secret with --value or reads JSON from /dev/stdin" {
-	run git grep --untracked -nE -e '--value' -- . ':(exclude).claude/plans' ':(exclude)tests'
+	run git grep --untracked -nE -e '--value' -- . ':(exclude)tests'
 	offending=$(printf '%s\n' "$output" | grep -v 'systemctl show .*--value' | grep -v '^$' || true)
 	[ -z "$offending" ]
 	[[ "$output" == *'systemctl show'* ]]
-	run git grep --untracked -nF -e 'file:///dev/stdin' -- . ':(exclude).claude/plans' ':(exclude)tests'
+	run git grep --untracked -nF -e 'file:///dev/stdin' -- . ':(exclude)tests'
 	[ "$status" -eq 1 ]
 }
 
@@ -58,11 +58,11 @@ no_leftovers() {
 	grep -qF 'put_agent_secret /agent-host/remote-start/token --generate' docs/remote-start.md
 }
 
-@test "pasteable shell blocks in the secret guides have no comments" {
+@test "pasteable shell blocks in the secret guides and READMEs have no comments" {
 	printf '```sh\nfoo   # bar\n```\n' >"$BATS_TEST_TMPDIR/s.md"
 	run comment_lines "$BATS_TEST_TMPDIR/s.md"
 	[ -n "$output" ]
-	run comment_lines docs/control-app.md docs/remote-start.md
+	run comment_lines docs/control-app.md docs/remote-start.md README.md envs/prod/README.md
 	[ "$status" -eq 0 ]
 	[ -z "$output" ]
 	helper="$BATS_TEST_TMPDIR/helper.sh"

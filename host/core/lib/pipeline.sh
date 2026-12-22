@@ -16,6 +16,17 @@ pipeline_say() { printf 'agents-pipeline: %s\n' "$*" >&2; }
 PIPELINE_T_AUTH=20 PIPELINE_T_CLONE=240 PIPELINE_T_PULL=60
 PIPELINE_T_BOOTSTRAP=240 PIPELINE_T_VERIFY=20
 
+# Interface of the external pipeline, not ours to rename: its bin/bootstrap.sh,
+# its runtime and the stubs in consumer repos resolve this directory under $HOME
+# (or the first variable) and read the clone URL from the second. Moving the
+# directory would orphan an existing install. Static tests allow these three
+# lines and nothing else.
+PIPELINE_HOME_DIRNAME=.meki-pipeline
+PIPELINE_ENV_HOME=MEKI_PIPELINE_HOME
+PIPELINE_ENV_REMOTE=MEKI_PIPELINE_REMOTE
+
+pipeline_home() { printf '%s/%s\n' "$1" "$PIPELINE_HOME_DIRNAME"; }
+
 # Run a long command under `timeout`, in the background, so that a SIGINT/SIGTERM/
 # SIGHUP delivered to this shell reaches it at once (bash defers traps while a
 # foreground child runs); timeout forwards it to the command and its group.
@@ -69,17 +80,13 @@ pipeline_git_env() {
 
 pipeline_repo_url() { printf 'https://github.com/%s.git\n' "$1"; }
 
-# Only the exact repository (plus its legacy account name) is ours. URLs with
-# userinfo, query strings, forks or mirrors are foreign and left untouched.
+# Only the configured repository is ours. URLs with userinfo, query strings,
+# other owners, forks or mirrors are foreign and left untouched.
 pipeline_origin_ok() {
-	local url=$1 slug=$2 candidate prefix suffix
-	local -a slugs=("$slug")
-	if [[ "$slug" == MekiLabs/agents-pipeline ]]; then slugs+=(gsulloa/agents-pipeline); fi
-	for candidate in "${slugs[@]}"; do
-		for prefix in https://github.com/ git@github.com: ssh://git@github.com/; do
-			for suffix in '' .git; do
-				[[ "$url" == "${prefix}${candidate}${suffix}" ]] && return 0
-			done
+	local url=$1 slug=$2 prefix suffix
+	for prefix in https://github.com/ git@github.com: ssh://git@github.com/; do
+		for suffix in '' .git; do
+			[[ "$url" == "${prefix}${slug}${suffix}" ]] && return 0
 		done
 	done
 	return 1
@@ -88,7 +95,7 @@ pipeline_origin_ok() {
 pipeline_prereqs() {
 	local tool major
 	[[ -n "${AGENTS_PIPELINE_REPO:-}" ]] || {
-		pipeline_say 'deshabilitado en el bundle; omitido.'; return 3
+		pipeline_say 'no configurado (agents_pipeline_repo); omitido.'; return 3
 	}
 	for tool in node git gh timeout flock; do
 		command -v "$tool" >/dev/null 2>&1 || {
@@ -162,7 +169,7 @@ _pipeline_install_locked() {
 		pipeline_origin_ok "$origin" "$slug" || {
 			pipeline_say 'origin ajeno conservado; revisión manual.'; return 1
 		}
-		# Normalise ahead of bootstrap, which only rewrites legacy origins to SSH.
+		# Normalise to HTTPS before bootstrap.
 		if [[ "$origin" != "$canonical" ]]; then
 			git -C "$repo" remote set-url origin "$canonical" || return 1
 		fi
@@ -173,8 +180,8 @@ _pipeline_install_locked() {
 	}
 	(
 		cd "$home" &&
-			MEKI_PIPELINE_HOME=$base MEKI_PIPELINE_REMOTE=$canonical \
-				_pipeline_run "$PIPELINE_T_BOOTSTRAP" bash "$repo/bin/bootstrap.sh"
+			export "$PIPELINE_ENV_HOME=$base" "$PIPELINE_ENV_REMOTE=$canonical" &&
+			_pipeline_run "$PIPELINE_T_BOOTSTRAP" bash "$repo/bin/bootstrap.sh"
 	) || {
 		pipeline_say 'bootstrap falló.'; return 1
 	}
@@ -214,7 +221,7 @@ pipeline_install() (
 	slug=$(setup_repo "${AGENTS_PIPELINE_REPO:-}") || {
 		pipeline_say 'AGENTS_PIPELINE_REPO inválido.'; return 1
 	}
-	base=$home/.meki-pipeline repo=$base/repo lock=$base/.agent-host-refresh.lock
+	base=$(pipeline_home "$home") repo=$base/repo lock=$base/.agent-host-refresh.lock
 	if ! setup_home_path "$home" "$base" || ! setup_home_path "$home" "$repo" ||
 		! setup_home_path "$home" "$lock"; then
 		pipeline_say 'ruta con symlink o fuera del home; pendiente.'
@@ -232,12 +239,13 @@ pipeline_install() (
 
 # Offline state for the setup summary: version | pendiente | deshabilitado.
 pipeline_status() {
-	local home=$1 version target
+	local home=$1 version target base
 	[[ -n "${AGENTS_PIPELINE_REPO:-}" ]] || {
 		printf 'deshabilitado\n'; return 0
 	}
-	target=$(readlink "$home/.meki-pipeline/current" 2>/dev/null || true)
-	version=$(cat "$home/.meki-pipeline/current/VERSION" 2>/dev/null || true)
+	base=$(pipeline_home "$home")
+	target=$(readlink "$base/current" 2>/dev/null || true)
+	version=$(cat "$base/current/VERSION" 2>/dev/null || true)
 	if [[ "$target" =~ ^versions/v?[0-9]+\.[0-9]+\.[0-9]+$ && "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 		printf '%s\n' "$version"
 	else

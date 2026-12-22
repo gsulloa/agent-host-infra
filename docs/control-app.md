@@ -15,7 +15,7 @@ Phone (PWA, cookie __Host-ahs)
              -> host: /opt/agent-host/core/bin/agent-host-remote status|hold|stop
         -> SSM SecureStrings: /agent-host/control/token, /agent-host/control/session_key
   Log group /aws/lambda/<name>-control (14 days, CMK alias/agent-host)
-  CloudWatch: log metric filter -> ControlAuthFailures -> alarm (no notification action)
+  CloudWatch: log metric filter -> ControlAuthFailures -> alarm -> alerts SNS topic (email)
 ```
 
 - No domain, CloudFront, WAF, VPC, NAT, EIP or security group change. The URL is
@@ -319,9 +319,8 @@ while pinned.
 
 Logs are one JSON line per request with a fixed allowlist of keys (never tokens,
 cookies, bodies or SSM output). The alarm `<name>-control-auth-failed` fires with
-10 failed logins in 5 minutes; it has no notification action yet because the
-alerts SNS topic is not encrypted with the CMK and does not allow
-`cloudwatch.amazonaws.com`. Check it in the CloudWatch console.
+10 failed logins in 5 minutes and notifies the alerts SNS topic (email when
+`alert_email` is set).
 
 ## Cost
 

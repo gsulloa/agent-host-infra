@@ -52,10 +52,22 @@ amplio sin uso. Al activar workflows, adjunta políticas acotadas por rol.
 ## Recursos y costo
 
 - State y artifacts: versionado, SSE-KMS, public access block y TLS-only.
-- CMK con rotación anual y `prevent_destroy`.
+- CMK con rotación anual y `prevent_destroy`. Su key policy incluye
+  `EncryptProjectLogs` y, desde #16, `AllowCloudWatchAlarmsViaSns` y
+  `AllowEventBridgeRulesViaSns` (`Decrypt`/`GenerateDataKey*`), para que alarmas y reglas publiquen en el
+  topic de alertas cifrado. El de CloudWatch va acotado por cuenta y por ARN
+  `${name}-*`; el de EventBridge no lleva `Condition` porque AWS no soporta
+  `aws:Source*` en la key policy para EventBridge hacia topics cifrados (la
+  topic policy sí limita la publicación).
 - Buckets y llave con `prevent_destroy`: para recrearlos hay que quitar la
   protección de forma explícita y revisada.
 - Sin NAT, sin recursos siempre encendidos; el costo de S3/KMS es mínimo.
+
+### Orden de apply con envs/prod
+
+Bootstrap primero (solo update in-place de `aws_kms_key.agent_host`) y luego
+`envs/prod`. Con el orden inverso el host sigue publicando, pero las alarmas y la
+regla de EventBridge no entregan hasta aplicar bootstrap.
 
 ## Notas
 

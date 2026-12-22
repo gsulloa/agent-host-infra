@@ -37,23 +37,25 @@ añadir uno está en [docs/runtimes.md](docs/runtimes.md).
 
 ## Puesta en marcha
 
-1. **Bootstrap una vez** (state local, luego remoto):
+1. **Bootstrap una vez** (state local, luego remoto). Revisa `terraform.tfvars`
+   (sin secretos) y aplica solo un plan revisado durante un despliegue autorizado:
 
    ```sh
    cd bootstrap
-   cp terraform.tfvars.example terraform.tfvars   # revisa sin secretos
+   cp terraform.tfvars.example terraform.tfvars
    terraform init && terraform plan
-   terraform apply                                # plan revisado; despliegue autorizado
+   terraform apply
    terraform output -raw backend_hcl > ../envs/prod/backend.hcl
    ```
 
-2. **Entorno de producción**:
+2. **Entorno de producción**. Aplica solo un plan revisado durante un despliegue
+   autorizado:
 
    ```sh
    cd envs/prod
    terraform init -backend-config=backend.hcl
    terraform plan
-   terraform apply                                  # plan revisado; despliegue autorizado
+   terraform apply
    ```
 
 3. **Secretos** (fuera del repo; Terraform crea placeholders `REPLACE_ME`):
@@ -75,13 +77,16 @@ añadir uno está en [docs/runtimes.md](docs/runtimes.md).
 4. **CLI local**:
 
    ```sh
-   ./bin/agent-host refresh-config   # cachea outputs en .agent-host.env
-   ./bin/agent-host provision        # con la instancia inicial aún online en SSM
-   ./bin/agent-host up               # inicia, espera SSM y health
+   ./bin/agent-host refresh-config
+   ./bin/agent-host provision
+   ./bin/agent-host up
    ./bin/agent-host status
    ./bin/agent-host ssh
    ./bin/agent-host down
    ```
+
+   `refresh-config` cachea outputs en `.agent-host.env`; `provision` se ejecuta
+   con la instancia inicial aún online en SSM; `up` inicia, espera SSM y health.
 
    Atajos: `make up`, `make down`, `make status`, `make ssh`, `make tunnel`,
    `make logs`, `make hold`, `make pin`, `make provision`, `make connect`, `make setup`.
@@ -134,7 +139,8 @@ formatea Terraform y Bash. `make runtime-check` corre el contrato de runtimes.
 Lee [CLAUDE.md](CLAUDE.md), el [contrato del pipeline](.claude/pipeline/PIPELINE.md)
 y la [política de modelos](.claude/pipeline/MODELS.md). Los agentes implementan
 solo el plan aprobado en su rama, ejecutan `make check`, commitean y entregan
-handoff. Planner/coder/reviewer no publican ni operan AWS, salvo los comentarios
+handoff. El plan se escribe en `.claude/plans/` del worktree (ignorado por git) y
+la PR resume su alcance, decisiones, costos y blast radius. Planner/coder/reviewer no publican ni operan AWS, salvo los comentarios
 de revisión autorizados. Solo el orquestador publica/mergea bajo los gates.
 Desplegar requiere una solicitud explícita independiente del pipeline.
 
