@@ -16,11 +16,15 @@ pipeline_say() { printf 'agents-pipeline: %s\n' "$*" >&2; }
 PIPELINE_T_AUTH=20 PIPELINE_T_CLONE=240 PIPELINE_T_PULL=60
 PIPELINE_T_BOOTSTRAP=240 PIPELINE_T_VERIFY=20
 
-# Run a long command under `timeout`, in the background, so that SIGINT/SIGTERM/
-# SIGHUP reach it at once (bash defers traps while a foreground child runs).
-# timeout forwards the signal to the command and its group, so Ctrl-C in
-# `make setup` and the outer provision timeout leave nothing behind holding the
-# lock. The refresh lock fd is closed for the child so a process that detaches
+# Run a long command under `timeout`, in the background, so that a SIGINT/SIGTERM/
+# SIGHUP delivered to this shell reaches it at once (bash defers traps while a
+# foreground child runs); timeout forwards it to the command and its group.
+# This covers Ctrl-C in `make setup`, where SIGINT reaches the whole foreground
+# group. It does not cover the outer timeout of `agent-host-pipeline --provision`:
+# runuser starts a new session and signals only the top-level `--user` bash, so
+# the running step survives until its own limit and the next run reports a
+# refresh in progress (rc 3). The inner budget keeps that outer limit from firing.
+# The refresh lock fd is closed for the child so a process that detaches
 # (e.g. `git gc --auto`) cannot keep the lock after we exit.
 _pipeline_child=''
 _pipeline_abort() {

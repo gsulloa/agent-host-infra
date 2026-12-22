@@ -360,10 +360,14 @@ Run `brief pipeline` from a consumer repo clone when you want that check.
 
 Timeouts: the internal steps (auth check 20 s, clone 240 s or pull 60 s,
 bootstrap 240 s, verification 20 s) add up to less than the 600 s outer limit.
-Long commands run through `timeout`; a SIGTERM/SIGINT (outer timeout or Ctrl-C
-in `make setup`) is forwarded to them and the refresh lock fd is closed for
-their children, so nothing is left holding the lock. Short Git commands
-(`config`, `remote set-url`, `status`) still inherit the fd for milliseconds.
+Long commands run through `timeout`, and their refresh lock fd is closed for
+their children. Ctrl-C in `make setup` reaches them and nothing is left holding
+the lock. The outer 600 s limit of provision is not expected to fire, because
+the inner budget stays below it. If it fires, `runuser` signals only the
+top-level shell: the running step keeps going until its own limit (at most about
+245 s) and the next refresh is skipped with "refresh in progress" (exit code 3),
+without corrupting anything. Short Git commands (`config`, `remote set-url`,
+`status`) still inherit the fd for milliseconds.
 Exit code 3 means skipped; the reason (disabled, home not mounted, node/git/gh
 missing, gh not authenticated, refresh in progress) is logged just before it.
 
