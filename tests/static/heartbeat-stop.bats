@@ -32,7 +32,7 @@ PY
 
 @test "heartbeat stop is wired as a least-privilege alarm action" {
   cd "$BATS_TEST_DIRNAME/../.."
-  grep -q 'alarm_actions = \[aws_lambda_function.heartbeat_stop.arn\]' modules/host/observability.tf
+  grep -q 'alarm_actions = \[aws_lambda_function.heartbeat_stop.arn, aws_sns_topic.alerts.arn\]' modules/host/observability.tf
   grep -q 'principal      = "lambda.alarms.cloudwatch.amazonaws.com"' modules/host/observability.tf
   grep -q 'source_arn     = local.heartbeat_alarm_arn' modules/host/observability.tf
   grep -q 'Resource = aws_instance.host.arn' modules/host/observability.tf
