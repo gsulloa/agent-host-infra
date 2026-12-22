@@ -64,6 +64,15 @@ make runtime-check                 # contract tests only
   blocks, and the documented helper runs in bash and zsh with
   `tests/fixtures/secrets/aws` (real argv and temporary path, `noclobber`,
   failures, rejected names and values).
+- `tests/static/personal-data.bats` with `tests/static/personal_data_scan.py`:
+  tracked (and staged) files contain no `/Users/<name>` or non-host
+  `/home/<name>` paths, non-placeholder AWS profiles, real emails (only
+  example/`.invalid`/`.test`/noreply), 12-digit account IDs outside provider lock
+  files, real instance IDs or Function URLs. Findings print only path, line and
+  kind. Offending samples are built at runtime in temporary repos. Pending
+  sibling issues: `.claude/plans/` (#31) and the profile in
+  `scripts/check-codex.py` (#32) are excluded; prose mentions without an
+  assignment context are not detected.
 - `tests/static/control-app.bats` and `tests/static/control_handler_test.py`:
   control Lambda with a stubbed SDK (auth, CSRF, routes, operations, logs,
   caches, headers), PWA invariants (no inline script, no injection sinks,
