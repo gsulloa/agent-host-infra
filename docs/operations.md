@@ -253,7 +253,7 @@ watcher and its shutdown limits remain enabled. No boot unit formats data.
 | `run 'make up' first` or `InvalidInstanceId` | The host is stopped or not yet in SSM: `make up`, then retry |
 | Watcher never stops | Check `state.json`, the `IdleShutdown` tag, and hold file |
 | Secrets missing | Check SSM paths and `journalctl -u agent-host-secrets` |
-| Runtime adapter unknown | Check the CLI and `~/.paseo/daemon.log`; restart the unit |
+| Runtime adapter unknown | Check the CLI, `~/.paseo/daemon.log` and the owner socket under `/run/agent-host-runtime/paseo/`; restart the unit |
 
 ### Recover a failed data mount (human)
 
@@ -310,6 +310,41 @@ validate AWS/SSM timing, relay, pairing, actual metrics, snapshots or EC2 shutdo
 Only one runtime is active. Multi-runtime would need a templated unit and
 signal aggregation, which is out of scope.
 
+## Upgrade the runtime version
+
+For Paseo, the effective default is `RUNTIME_DEFAULT_VERSION` in
+`host/runtimes/paseo/manifest.env`; `agent_host_runtime_version` in tfvars only
+overrides it temporarily (for example for a rollback).
+
+1. Review the upstream changelog for log, CLI, systemd, data path and relay
+   changes; adapt the adapter and fixtures in the same PR.
+2. Add the version to `host/runtimes/paseo/checksums.txt`. Read the integrity of
+   both packages with `npm view @getpaseo/cli@<v> dist.integrity` and
+   `npm view @getpaseo/server@<v> dist.integrity`, and cross-check the CLI with
+   `curl -fsSL https://registry.npmjs.org/@getpaseo/cli/-/cli-<v>.tgz | openssl dgst -sha512 -binary | base64`.
+   Then set `RUNTIME_DEFAULT_VERSION` (or `agent_host_runtime_version` for a
+   temporary override). Keep the previous version pinned for rollback.
+3. Merge through the pipeline.
+4. Optional but recommended before crossing a data migration (Paseo 0.19 added
+   `paseo.db`): take a manual snapshot of the data volume; see "Snapshots and data".
+5. Authorized deployment: review the plan; expect only
+   `aws_s3_object.host_bundle` replaced (create-before-destroy, needs human
+   approval) and in-place updates of `aws_ssm_parameter.bundle_key` and
+   `aws_ssm_parameter.config["runtime_version"]`; then apply.
+6. With no running agents: `make hold ARGS=1h`, then `make provision`; expect
+   `installed paseo <v>`.
+7. Run the runtime's host verification (see "Upgrade verification on the host"
+   in `host/runtimes/paseo/README.md`).
+8. Rollback: set `agent_host_runtime_version` to the previous pinned version in
+   tfvars, merge, apply under authorization (only the SSM `runtime_version`
+   parameter changes), `make hold ARGS=1h` and `make provision`. For a full
+   rollback, revert the squash commit instead. A newer Paseo may have migrated
+   data (`paseo.db`) that the old version cannot read; restore the snapshot from
+   step 4 if the exact previous state is needed.
+
+Updating Paseo from inside the app fails with `EROFS` by design (`/usr` belongs to
+root and the unit uses `ProtectSystem=full`): this procedure is the supported path.
+
 ## Connection
 
 - `make ssh`: SSM shell. The CLI also prints the `~/.ssh/config` snippet.
@@ -317,6 +352,8 @@ signal aggregation, which is out of scope.
 - `make connect`: interactive pairing (QR). `./bin/agent-host connect --info`
   prints commands without the sensitive pairing link.
 - All of these require a running host with SSM Online; otherwise run `make up`.
+- Paseo 0.22+ requires the daemon password for clients that use the SSM tunnel
+  to `127.0.0.1:6767`; relay pairing is unchanged.
 
 ## Cost
 
