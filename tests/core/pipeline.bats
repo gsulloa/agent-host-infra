@@ -282,6 +282,30 @@ fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)' "$PHOME/.agent-host-refresh.lock"
  [ "$status" -eq 0 ]
 }
 
+@test "user mode exits only after the whole refresh group, including a step that ignores TERM" {
+ command -v timeout >/dev/null 2>&1 && timeout --version 2>/dev/null | grep -q coreutils || skip 'GNU timeout required'
+ printf 'AGENTS_PIPELINE_REPO=example/agents-pipeline\n' > "$TEST_TMP/etc/versions.env"
+ mkdir "$TEST_TMP/userbin"
+ for tool in id getent; do cp "$FIXTURE/tool" "$TEST_TMP/userbin/$tool"; done
+ export PATH="$TEST_TMP/userbin:$PATH" AGENT_HOST_ETC="$TEST_TMP/etc" PIPELINE_GETENT_HOME="$HOME"
+ export PIPELINE_BOOTSTRAP_BLOCK=ignore-term
+ "$ENTRY" --user >"$TEST_TMP/user.log" 2>&1 3>&- &
+ entry=$!
+ for _ in $(seq 100); do [ -s "$PIPELINE_STATE/bootstrap.pid" ] && break; sleep 0.1; done
+ step=$(cat "$PIPELINE_STATE/bootstrap.pid")
+ [[ "$step" =~ ^[1-9][0-9]*$ ]]
+ HOLDER=$step
+ kill -TERM "$entry"
+ rc=0; wait "$entry" || rc=$?
+ [ "$rc" -eq 130 ]
+ # No polling: when the entry returns, the step and the lock holder are gone.
+ run ! kill -0 "$step"
+ run python3 -I -c 'import fcntl, sys
+f = open(sys.argv[1], "w")
+fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)' "$PHOME/.agent-host-refresh.lock"
+ [ "$status" -eq 0 ]
+}
+
 @test "openspec installer pins the exact version, skips scripts and verifies the result" {
  export PATH="$TEST_TMP/rootbin:$PATH" OPENSPEC_VERSION=1.6.0 AGENT_HOST_ETC="$TEST_TMP/etc"
  run "$INSTALL_OPENSPEC"
