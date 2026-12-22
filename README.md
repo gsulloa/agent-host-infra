@@ -136,13 +136,15 @@ control: [docs/control-app.md](docs/control-app.md) and
   administration path. SSH, when wanted, is tunneled over SSM.
 - **IMDSv2 required** with a hop limit of 1, and termination protection on the
   instance.
-- **Least-privilege IAM with explicit denies.** The host role reads only its own
-  parameter prefix and decrypts only through SSM, S3 and SNS. It explicitly
-  denies the control app secrets, including a KMS deny by encryption context
-  that also covers recursive path reads. Each Lambda is scoped to the one
+- **Least-privilege IAM with explicit denies.** The host role's own policy scopes
+  reads to the project's parameter prefix and decrypts only through SSM, S3 and
+  SNS. Because the AWS-managed SSM core policy is broader, the secrets meant for
+  other components (the control app and the remote start token) are explicitly
+  denied by name and by KMS encryption context, which also covers recursive
+  path reads. Each Lambda is scoped to the one
   instance: the start function cannot stop, the stop function cannot start, the
   control app can only send three fixed SSM documents and cannot run arbitrary
-  commands. Nothing can terminate the instance.
+  commands. None of these roles can terminate the instance.
 - **One customer managed key** with rotation encrypts the root and data volumes,
   the state and artifacts buckets, SecureString parameters, Lambda environments,
   log groups and the alerts topic. Buckets are versioned, TLS-only and block
@@ -184,7 +186,8 @@ control: [docs/control-app.md](docs/control-app.md) and
   and no interruptions in the middle of an agent run, at a higher hourly price.
 - **Public Lambda Function URLs** (`AuthType NONE`) with authentication in the
   handler instead of API Gateway, Cognito or a custom domain: no fixed cost,
-  bounded by reserved concurrency and an auth-failure alarm.
+  bounded by reserved concurrency and, for the control app, an auth-failure
+  alarm.
 - **Heuristic idle detection.** Activity comes from the runtime adapter; an SSM
   shell alone does not keep the host up, so long interactive work needs a hold.
 - **Single host, single availability zone.** Snapshots protect data, not
@@ -203,7 +206,7 @@ Fixed monthly cost, also while stopped:
 | Item | Basis | USD/month |
 | --- | --- | --- |
 | EBS `gp3` root + data | 130 GiB × 0.08 (`ebs_gb_month_usd`) | 10.40 |
-| Data volume snapshots | 7 daily incremental snapshots, about 10 GiB changed data × 0.05 | ~0.50 |
+| Data volume snapshots | 7 daily incremental snapshots, about 10 GiB of used data on the volume plus small daily changes × 0.05 | ~0.50 |
 | KMS customer managed key | 1 key | 1.00 |
 | CloudWatch alarms | 2 metric alarms, 1 composite alarm, 1 control app alarm | ~0.80 |
 | Lambda, SNS, S3, EventBridge, SSM standard parameters, Lambda logs | light personal use | ~0.10–0.50 |
@@ -213,7 +216,7 @@ While running: `estimated_hourly_usd` (0.082 for `m7g.large`) + 0.005 for the
 public IPv4 address + about 0.001 for the three custom heartbeat metrics
 ≈ **0.088 USD/hour**.
 
-| Usage pattern | Running hours/month | Compute | Total ≈ USD/month |
+| Usage pattern | Running hours/month | Running cost | Total ≈ USD/month |
 | --- | --- | --- | --- |
 | Stopped all month | 0 | 0 | 13 |
 | Light: 2 h on 10 days | 20 | 1.76 | 15 |
@@ -325,7 +328,7 @@ Contract and model policy (written in Spanish):
 ## Known limitations
 
 - **One host, one environment, one availability zone.** No high availability;
-  the subnet is pinned to the region's first zone.
+  the subnet is pinned to zone `a` of the region.
 - **One deployment per account and region.** SSM parameter paths are fixed under
   `/agent-host/`, even if you change `name`.
 - **Idle detection depends on the runtime adapter.** Only the Paseo adapter
