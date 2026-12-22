@@ -15,7 +15,7 @@ output "instance_az" {
 
 output "data_volume_id" {
   description = "Persistent data EBS volume id."
-  value       = aws_ebs_volume.data.id
+  value       = aws_ebs_volume.data_v2.id
 }
 
 output "security_group_id" {

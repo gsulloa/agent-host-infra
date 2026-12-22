@@ -34,9 +34,14 @@ variable "root_volume_gb" {
 }
 
 variable "data_volume_gb" {
-  description = "Persistent data EBS volume size in GiB."
+  description = "Persistent data EBS volume size in GiB. EBS cannot shrink in place: lowering it on a deployed host needs a new volume and a data copy (docs/operations.md)."
   type        = number
-  default     = 100
+  default     = 30
+
+  validation {
+    condition     = var.data_volume_gb >= 20 && var.data_volume_gb <= 16384 && floor(var.data_volume_gb) == var.data_volume_gb
+    error_message = "data_volume_gb must be a whole number between 20 and 16384 GiB."
+  }
 }
 
 variable "vpc_cidr" {

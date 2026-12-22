@@ -53,7 +53,11 @@ resource "aws_iam_role_policy" "dlm" {
   policy = data.aws_iam_policy_document.dlm.json
 }
 
-resource "aws_ebs_volume" "data" {
+# Persistent data volume mounted at /home/agent (label agent-host-data).
+# EBS volumes cannot shrink in place, so #53 added this smaller volume beside
+# the original one, which Terraform forgets (removed blocks below) without
+# destroying it. /dev/sdf stays with the old volume until a human detaches it.
+resource "aws_ebs_volume" "data_v2" {
   availability_zone = var.availability_zone
   size              = var.data_volume_gb
   type              = "gp3"
@@ -70,10 +74,29 @@ resource "aws_ebs_volume" "data" {
   }
 }
 
-resource "aws_volume_attachment" "data" {
-  device_name = "/dev/sdf"
-  volume_id   = aws_ebs_volume.data.id
+resource "aws_volume_attachment" "data_v2" {
+  device_name = "/dev/sdg"
+  volume_id   = aws_ebs_volume.data_v2.id
   instance_id = aws_instance.host.id
+}
+
+# The original 100 GiB data volume and its attachment (#53). Forget them
+# without destroying or detaching: a human copies the data, validates the new
+# volume and deletes the old one manually (docs/operations.md).
+removed {
+  from = aws_ebs_volume.data
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = aws_volume_attachment.data
+
+  lifecycle {
+    destroy = false
+  }
 }
 
 resource "aws_dlm_lifecycle_policy" "daily" {
