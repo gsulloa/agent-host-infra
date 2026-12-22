@@ -199,12 +199,20 @@ assert_untouched() {
   case "${cmds[$i]}" in
   *health.sh*) [ -n "$health" ] || health=$i ;;
   *agent-host-handoff*--protocol*) cap=$i ;;
-  *hold-until*) hold=$i ;;
+  *hold-until*)
+   [ -z "$hold" ] || false
+   hold=$i
+   ;;
   *agent-host-handoff*--run*) run_idx=$i ;;
   esac
  done
- [ -n "$health" ] && [ -n "$cap" ] && [ -n "$hold" ] && [ -n "$run_idx" ]
- [ "$health" -lt "$cap" ] && [ "$cap" -lt "$hold" ] && [ "$hold" -lt "$run_idx" ]
+ [ -n "$health" ]
+ [ -n "$cap" ]
+ [ -n "$hold" ]
+ [ -n "$run_idx" ]
+ [ "$health" -lt "$cap" ]
+ [ "$cap" -lt "$hold" ]
+ [ "$hold" -lt "$run_idx" ]
  cmd=$(sent_run)
  [[ "$cmd" == *"--repo 'example/demo'"* ]]
  [[ "$cmd" == *"--branch 'feat/demo'"* ]]
@@ -214,17 +222,17 @@ assert_untouched() {
   python3 -c 'import base64,sys; sys.stdout.write(base64.b64decode(sys.stdin.read()).decode())')
  [[ "$decoded" == "Handoff from the workstation: repository example/demo, branch feat/demo, commit $SHA."* ]]
  [[ "$decoded" == *BRIEF_CANARY_36* ]]
- ! grep -q 'connect.sh' "$AWS_CALLS"
  [[ "$output" == *'workspace: ws_fake01'* ]]
  [[ "$output" == *'agent:     agent_fake01'* ]]
  [[ "$output" == *"example/demo feat/demo @ ${SHA:0:12}"* ]]
  [[ "$output" != *BRIEF_CANARY_36* ]]
+ run ! grep -q 'connect.sh' "$AWS_CALLS"
 }
 
 @test "a running host is not started again" {
  run_cli
  [ "$status" -eq 0 ]
- ! grep -q start-instances "$AWS_CALLS"
+ run ! grep -q start-instances "$AWS_CALLS"
 }
 
 @test "hold defaults to four hours and honors flag, none and zero" {
@@ -232,18 +240,20 @@ assert_untouched() {
  run_cli
  [ "$status" -eq 0 ]
  epoch=$(sent | grep hold-until | grep -oE '[0-9]{10} \|' | grep -oE '[0-9]{10}')
- [ "$epoch" -ge $((now + 14400 - 120)) ] && [ "$epoch" -le $((now + 14400 + 120)) ]
+ [ "$epoch" -ge $((now + 14400 - 120)) ]
+ [ "$epoch" -le $((now + 14400 + 120)) ]
  [[ "$output" == *'hold:      until epoch'* ]]
  rm -f "$AWS_CALLS"*
  run_cli --hold 2h
  [ "$status" -eq 0 ]
  epoch=$(sent | grep hold-until | grep -oE '[0-9]{10} \|' | grep -oE '[0-9]{10}')
- [ "$epoch" -ge $((now + 7200 - 120)) ] && [ "$epoch" -le $((now + 7200 + 120)) ]
+ [ "$epoch" -ge $((now + 7200 - 120)) ]
+ [ "$epoch" -le $((now + 7200 + 120)) ]
  for value in none 0; do
   rm -f "$AWS_CALLS"*
   run_cli --hold "$value"
   [ "$status" -eq 0 ]
-  ! sent | grep -q hold-until
+  [ -z "$(sent | grep hold-until || true)" ]
   [[ "$output" == *'hold:      none'* ]]
  done
 }
@@ -265,6 +275,7 @@ assert_untouched() {
  [ "$status" -ne 0 ]
  [[ "$output" == *'lacks the handoff helper'* ]]
  [ -z "$(sent_run)" ]
+ [ -z "$(sent | grep hold-until || true)" ]
  export SETUP_HANDOFF_CAP=handoff-unsupported RUNTIME=example-runtime
  rm -f "$AWS_CALLS"*
  run_cli
@@ -317,7 +328,7 @@ assert_untouched() {
  run_cli
  [ "$status" -ne 0 ]
  [[ "$output" == *'is stopping'* ]]
- ! grep -qE 'start-instances|send-command' "$AWS_CALLS"
+ run ! grep -qE 'start-instances|send-command' "$AWS_CALLS"
 }
 
 @test "usage lists handoff" {
@@ -338,4 +349,7 @@ assert_untouched() {
  [ "$status" -eq 0 ]
  [[ "$output" == *'workspace: ws_fake01'* ]]
  [[ "$output" == *'hold:      none'* ]]
+ AGENT_HOST_HANDOFF_REPO="$WORK" AGENT_HOST_HANDOFF_BRANCH=feat/demo AGENT_HOST_HANDOFF_BRIEF="$BRIEF" run make -s -C "$REPO_ROOT" handoff
+ [ "$status" -eq 0 ]
+ [[ "$output" == *'workspace: ws_fake01'* ]]
 }

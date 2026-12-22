@@ -3,20 +3,22 @@
 #   FAKE_PASEO_LS         path to JSON printed by `paseo ls ...`
 #   FAKE_PASEO_CONNECTED  value for the status connectedDaemon field
 #   FAKE_PASEO_VERSION    value for --version
-#   FAKE_PASEO_CALLS      file receiving one JSON argv array per workspace/run call
+#   FAKE_PASEO_CALLS      file receiving one JSON argv array per call
 #   FAKE_PASEO_WS_JSON    output of `workspace create` (default: valid)
 #   FAKE_PASEO_RUN_JSON   output of `run` (default: valid)
 #   FAKE_PASEO_FAIL       workspace | run: that command exits 1
 set -euo pipefail
+
+# Every invocation is recorded, whatever the subcommand.
+if [[ -n "${FAKE_PASEO_CALLS:-}" ]]; then
+	printf '%s\0' "$@" | jq -Rsc 'split("\u0000")[:-1]' >>"$FAKE_PASEO_CALLS"
+fi
 
 # These branches come first: a title or prompt containing "status" or "ls"
 # must not be routed to the generic cases below.
 if [[ "${1:-} ${2:-}" == "workspace create" || "${1:-}" == run ]]; then
 	kind=run
 	[[ "$1" != workspace ]] || kind=workspace
-	if [[ -n "${FAKE_PASEO_CALLS:-}" ]]; then
-		printf '%s\0' "$@" | jq -Rsc 'split("\u0000")[:-1]' >>"$FAKE_PASEO_CALLS"
-	fi
 	[[ "${FAKE_PASEO_FAIL:-}" != "$kind" ]] || exit 1
 	ws_default='{"workspaceId":"ws_fake01","status":"ok"}'
 	run_default='{"agentId":"agent_fake01","status":"running"}'

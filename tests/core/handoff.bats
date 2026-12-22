@@ -193,8 +193,12 @@ lib() { bash -c 'source "$1"; shift; "$@" 2>/dev/null' _ "$LIB" "$@"; }
  grep -q 'runuser -u agent -- env -i' "$ENTRY"
  grep -q 'PATH=/usr/local/bin:/usr/bin:/bin' "$ENTRY"
  grep -q 'timeout -k 10s 560' "$ENTRY"
- after=$(awk '/runuser -u agent/ && !found {found=1; sub(/.*runuser/, "")} found' "$ENTRY" | sed -n '1,4p')
- [[ "$after" != *brief* ]]
+ # The briefing may appear only as the stdin source (the printf line) and in
+ # its own validation; never in the argument array or the runuser command.
+ run ! grep -En '^[[:space:]]*(local -a )?args(\+)?=.*brief' "$ENTRY"
+ block=$(awk '/printf .%s. "\$brief_b64"/ {found=1} found {print} /\|\| rc=\$\?/ {found=0}' "$ENTRY")
+ [ -n "$block" ]
+ [ "$(grep -c 'brief' <<<"$block")" -eq 1 ]
  grep -q "printf '%s' \"\$brief_b64\" | base64 -d" "$ENTRY"
 }
 

@@ -83,7 +83,7 @@ call_count() { if [[ -f "$FAKE_PASEO_CALLS" ]]; then wc -l <"$FAKE_PASEO_CALLS" 
 	[ "$status" -eq 3 ]
 	FAKE_PASEO_WS_JSON='{"workspaceId":"a b;c"}' run "$ADAPTER" --dir "$DIR" --branch feat/x --title t <<<go
 	[ "$status" -eq 3 ]
-	! jq -es 'any(.[]; .[0] == "run")' "$FAKE_PASEO_CALLS" | grep -q true
+	jq -es 'all(.[]; .[0] != "run")' "$FAKE_PASEO_CALLS"
 }
 
 @test "agent failure exits 4 and reports only the workspace" {
@@ -99,6 +99,9 @@ call_count() { if [[ -f "$FAKE_PASEO_CALLS" ]]; then wc -l <"$FAKE_PASEO_CALLS" 
 	run "$ADAPTER" --dir "$DIR" --branch feat/x --title t <<<'PROMPT_CANARY_36'
 	[ "$status" -eq 0 ]
 	[[ "$output" != *PROMPT_CANARY_36* ]]
-	! jq -es 'any(.[]; .[0] == "pair" or .[0] == "daemon" or .[0] == "host")' "$FAKE_PASEO_CALLS" | grep -q true
+	jq -es 'length > 0 and all(.[]; .[0] == "workspace" or .[0] == "run")' "$FAKE_PASEO_CALLS"
+	jq -es 'all(.[]; (index("pair") == null) and (index("daemon") == null))' "$FAKE_PASEO_CALLS"
+	# The prompt is the only argument that may carry the briefing text.
+	jq -es 'all(.[]; . as $a | ($a[-1] == "PROMPT_CANARY_36") or (all($a[]; . != "PROMPT_CANARY_36")))' "$FAKE_PASEO_CALLS"
 	run ! grep -En 'daemon pair|host add|PASEO_PASSWORD' "$ADAPTER"
 }
