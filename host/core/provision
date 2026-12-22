@@ -168,6 +168,22 @@ install_agent_clis() {
 	done
 }
 
+# Clone/refresh the agents pipeline as the agent user over HTTPS. Never fatal:
+# a missing gh session, no network or an unmounted home must not stop provision.
+refresh_agents_pipeline() {
+	local rc=0
+	if [[ "$dry_run" == 1 ]]; then
+		log info 'dry-run: would refresh the agents pipeline as the agent user'
+		return 0
+	fi
+	"${AGENT_HOST_RUNTIME_DIR}/core/bin/agent-host-pipeline" --provision || rc=$?
+	case "$rc" in
+	0) log info 'agents pipeline ready' ;;
+	3) log info 'agents pipeline pending: authenticate gh with make setup' ;;
+	*) log warn "agents pipeline refresh failed (rc ${rc}); provisioning continues" ;;
+	esac
+}
+
 install_runtime() {
 	local runtime=$1
 	local runtime_version=$2
@@ -295,6 +311,7 @@ render_idle_conf "$idle_minutes" "$boot_grace" "$warn_minutes" "$max_uptime" \
 run "${AGENT_HOST_RUNTIME_DIR}/core/bin/agent-host-secrets"
 
 install_agent_clis "$agent_clis"
+refresh_agents_pipeline
 install_runtime "$runtime" "$runtime_version"
 install_units "$runtime"
 apply_sshd_hardening

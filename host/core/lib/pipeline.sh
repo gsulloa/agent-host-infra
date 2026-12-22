@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+# Agents-pipeline helpers: no actions at source time. Arguments are data, never
+# shell. Everything here runs as the agent user, never as root, and clones over
+# HTTPS with that user's own gh session. Return codes of pipeline_prereqs and
+# pipeline_install: 0 ready, 3 skipped by a prerequisite, 1 failure.
+_pipeline_lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck disable=SC1091
+# shellcheck source=setup.sh
+source "$_pipeline_lib_dir/setup.sh"
+
+pipeline_say() { printf 'agents-pipeline: %s\n' "$*" >&2; }
+
+# Bounded Git environment for this process tree only (gh, git, bootstrap.sh and
+# node self-update inherit it). The user's ~/.gitconfig is never modified: the
+# insteadOf rewrites and credential helper below live in GIT_CONFIG_* variables.
+pipeline_git_env() {
+	unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST
+	export GIT_TERMINAL_PROMPT=0
+	# Any SSH attempt fails at once instead of hanging on a missing key/host.
+	export GIT_SSH_COMMAND=/bin/false
+	export GIT_ALLOW_PROTOCOL=https
+	export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_SPINNER_DISABLED=1 NO_COLOR=1
+	export GIT_CONFIG_COUNT=6
+	export GIT_CONFIG_KEY_0='url.https://github.com/.insteadOf' GIT_CONFIG_VALUE_0='git@github.com:'
+	export GIT_CONFIG_KEY_1='url.https://github.com/.insteadOf' GIT_CONFIG_VALUE_1='ssh://git@github.com/'
+	# The empty value resets any helper list inherited from other config files.
+	export GIT_CONFIG_KEY_2='credential.https://github.com.helper' GIT_CONFIG_VALUE_2=''
+	export GIT_CONFIG_KEY_3='credential.https://github.com.helper' GIT_CONFIG_VALUE_3='!gh auth git-credential'
+	export GIT_CONFIG_KEY_4='core.hooksPath' GIT_CONFIG_VALUE_4=/dev/null
+	export GIT_CONFIG_KEY_5='core.fsmonitor' GIT_CONFIG_VALUE_5=false
+}
+
+pipeline_repo_url() { printf 'https://github.com/%s.git\n' "$1"; }
+
+# Only the exact repository (plus its legacy account name) is ours. URLs with
+# userinfo, query strings, forks or mirrors are foreign and left untouched.
+pipeline_origin_ok() {
+	local url=$1 slug=$2 candidate prefix suffix
+	local -a slugs=("$slug")
+	if [[ "$slug" == MekiLabs/agents-pipeline ]]; then slugs+=(gsulloa/agents-pipeline); fi
+	for candidate in "${slugs[@]}"; do
+		for prefix in https://github.com/ git@github.com: ssh://git@github.com/; do
+			for suffix in '' .git; do
+				[[ "$url" == "${prefix}${candidate}${suffix}" ]] && return 0
+			done
+		done
+	done
+	return 1
+}
+
+pipeline_prereqs() {
+	local tool major
+	[[ -n "${AGENTS_PIPELINE_REPO:-}" ]] || {
+		pipeline_say 'deshabilitado en el bundle; omitido.'; return 3
+	}
+	for tool in node git gh timeout flock; do
+		command -v "$tool" >/dev/null 2>&1 || {
+			pipeline_say "falta $tool; omitido."; return 3
+		}
+	done
+	major=$(node --version 2>/dev/null | sed -E 's/^v([0-9]+)\..*/\1/')
+	if [[ ! "$major" =~ ^[0-9]+$ ]] || ((major < 20)); then
+		pipeline_say 'se requiere Node >= 20; omitido.'
+		return 3
+	fi
+	# Never print gh's output: it names the account and token source.
+	timeout -k 5s 30s gh auth status --hostname github.com >/dev/null 2>&1 || {
+		pipeline_say 'gh no autenticado; ejecute make setup.'; return 3
+	}
+}
+
+# The raw remote.origin.url is read on purpose: `remote get-url` applies the
+# insteadOf rewrites above and would hide an SSH URL stored in the repo config.
+
+# Refresh a worktree the agent already owns. Never reset, stash, checkout or clean.
+_pipeline_refresh() {
+	local repo=$1
+	if [[ -n "$(git -C "$repo" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+		pipeline_say 'aviso: pull omitido; cambios locales.'
+		return 0
+	fi
+	if ! git -C "$repo" symbolic-ref -q HEAD >/dev/null 2>&1; then
+		pipeline_say 'aviso: pull omitido; HEAD desacoplado.'
+		return 0
+	fi
+	timeout -k 5s 120s git -C "$repo" pull --ff-only --quiet ||
+		pipeline_say 'aviso: pull omitido; no fast-forward o sin red.'
+	return 0
+}
+
+_pipeline_clone() {
+	local base=$1 repo=$2 slug=$3 tmp stale
+	# Leftovers of an interrupted run; the lock guarantees they are not in use.
+	for stale in "$base"/.repo-clone.*; do
+		if [[ -d "$stale" && ! -L "$stale" ]]; then rm -rf -- "$stale"; fi
+	done
+	tmp=$(mktemp -d "$base/.repo-clone.XXXXXXXX") || return 1
+	# Clone beside the target and rename: a partial clone never leaves repo/
+	# behind, which would make bootstrap skip its own clone.
+	if ! timeout -k 5s 300s gh repo clone "$slug" "$tmp/repo" -- --quiet; then
+		rm -rf -- "$tmp"
+		pipeline_say 'clone fallido.'
+		return 1
+	fi
+	if [[ -e "$repo" || -L "$repo" ]] || ! mv "$tmp/repo" "$repo"; then
+		rm -rf -- "$tmp"
+		pipeline_say 'no se pudo colocar el clone.'
+		return 1
+	fi
+	rmdir "$tmp" 2>/dev/null || true
+}
+
+_pipeline_install_locked() {
+	local home=$1 slug=$2 base=$3 repo=$4 canonical origin target version
+	canonical=$(pipeline_repo_url "$slug")
+	if [[ ! -e "$repo" ]]; then
+		_pipeline_clone "$base" "$repo" "$slug" || return 1
+	else
+		[[ -d "$repo" && -d "$repo/.git" && ! -L "$repo/.git" ]] || {
+			pipeline_say 'repo existente no es un clon Git; revisión manual.'; return 1
+		}
+		origin=$(git -C "$repo" config --get remote.origin.url 2>/dev/null) || {
+			pipeline_say 'repo sin origin; revisión manual.'; return 1
+		}
+		pipeline_origin_ok "$origin" "$slug" || {
+			pipeline_say 'origin ajeno conservado; revisión manual.'; return 1
+		}
+		# Normalise ahead of bootstrap, which only rewrites legacy origins to SSH.
+		if [[ "$origin" != "$canonical" ]]; then
+			git -C "$repo" remote set-url origin "$canonical" || return 1
+		fi
+		_pipeline_refresh "$repo"
+	fi
+	[[ -f "$repo/bin/bootstrap.sh" && ! -L "$repo/bin/bootstrap.sh" ]] || {
+		pipeline_say 'falta bin/bootstrap.sh en el repo.'; return 1
+	}
+	(
+		cd "$home" &&
+			MEKI_PIPELINE_HOME=$base MEKI_PIPELINE_REMOTE=$canonical \
+				timeout -k 5s 300s bash "$repo/bin/bootstrap.sh"
+	) || {
+		pipeline_say 'bootstrap falló.'; return 1
+	}
+	# A future bootstrap could move origin back to SSH; keep it on HTTPS.
+	origin=$(git -C "$repo" config --get remote.origin.url 2>/dev/null || true)
+	if [[ "$origin" != "$canonical" ]]; then
+		git -C "$repo" remote set-url origin "$canonical" || return 1
+		pipeline_say 'aviso: origin restaurado a HTTPS.'
+	fi
+	target=$(readlink "$base/current" 2>/dev/null || true)
+	[[ -L "$base/current" && "$target" =~ ^versions/v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+		pipeline_say 'current no apunta a versions/<versión>; revisión manual.'; return 1
+	}
+	(cd "$home" && timeout -k 5s 60s node "$base/current/bin/agents-pipeline.mjs" brief pipeline >/dev/null 2>&1) || {
+		pipeline_say 'verificación brief pipeline falló.'; return 1
+	}
+	version=$(cat "$base/current/VERSION" 2>/dev/null || true)
+	if [[ "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+		pipeline_say "$version activo."
+	else
+		pipeline_say 'activo.'
+	fi
+	if command -v openspec >/dev/null 2>&1 && [[ -n "${OPENSPEC_VERSION:-}" ]]; then
+		[[ "$(openspec --version 2>/dev/null | awk 'NR==1 {print $1}')" == "$OPENSPEC_VERSION" ]] ||
+			pipeline_say "aviso: openspec no es ${OPENSPEC_VERSION}; lo instala root (make provision)."
+	fi
+}
+
+pipeline_install() (
+	umask 077
+	local home=$1 slug base repo lock fd rc=0
+	slug=$(setup_repo "${AGENTS_PIPELINE_REPO:-}") || {
+		pipeline_say 'AGENTS_PIPELINE_REPO inválido.'; return 1
+	}
+	base=$home/.meki-pipeline repo=$base/repo lock=$base/.agent-host-refresh.lock
+	if ! setup_home_path "$home" "$base" || ! setup_home_path "$home" "$repo" ||
+		! setup_home_path "$home" "$lock"; then
+		pipeline_say 'ruta con symlink o fuera del home; pendiente.'
+		return 1
+	fi
+	mkdir -p "$base" || return 1
+	exec {fd}>"$lock" || return 1
+	flock -n "$fd" || {
+		pipeline_say 'refresco en curso; omitido.'; return 3
+	}
+	_pipeline_install_locked "$home" "$slug" "$base" "$repo" || rc=$?
+	return "$rc"
+)
+
+# Offline state for the setup summary: version | pendiente | deshabilitado.
+pipeline_status() {
+	local home=$1 version target
+	[[ -n "${AGENTS_PIPELINE_REPO:-}" ]] || {
+		printf 'deshabilitado\n'; return 0
+	}
+	target=$(readlink "$home/.meki-pipeline/current" 2>/dev/null || true)
+	version=$(cat "$home/.meki-pipeline/current/VERSION" 2>/dev/null || true)
+	if [[ "$target" =~ ^versions/v?[0-9]+\.[0-9]+\.[0-9]+$ && "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+		printf '%s\n' "$version"
+	else
+		printf 'pendiente\n'
+	fi
+}

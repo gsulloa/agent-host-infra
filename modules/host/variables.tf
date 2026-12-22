@@ -80,7 +80,7 @@ variable "node_version" {
 variable "agent_clis" {
   description = "Agent CLIs installed on the host."
   type        = list(string)
-  default     = ["claude-code", "codex", "gh"]
+  default     = ["claude-code", "codex", "gh", "openspec"]
 }
 
 variable "ssh_public_key" {

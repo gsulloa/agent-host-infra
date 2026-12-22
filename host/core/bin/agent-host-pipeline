@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Install or refresh the agents pipeline for the agent user, over HTTPS.
+#
+#   --provision  root, unattended: drop to agent with a clean environment.
+#   --user       agent only: run the refresh (never as root).
+#
+# Exit codes: 0 ready, 3 skipped (disabled, gh not authenticated, home not
+# mounted, refresh in progress), 1 failure, 2 usage.
+set +x
+set -euo pipefail
+umask 077
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck disable=SC1091
+# shellcheck source=../lib/common.sh
+source "$script_dir/../lib/common.sh"
+
+usage() {
+	printf 'Uso: %s --provision | --user\n' "${0##*/}" >&2
+	exit 2
+}
+
+load_versions() {
+	if [[ -f "${AGENT_HOST_ETC}/versions.env" ]]; then
+		# shellcheck disable=SC1091
+		source "${AGENT_HOST_ETC}/versions.env"
+	fi
+}
+
+mode_provision() {
+	local home=/home/agent agent_home timeout_s rc=0
+	if [[ "$AGENT_HOST_DRY_RUN" == 1 || "$AGENT_HOST_DRY_RUN" == true ]]; then
+		log info 'dry-run: would refresh the agents pipeline as the agent user'
+		return 0
+	fi
+	[[ "$(id -u)" == 0 ]] || {
+		log error 'agent-host-pipeline --provision requires root'; return 1
+	}
+	load_versions
+	if [[ -z "${AGENTS_PIPELINE_REPO:-}" ]]; then
+		log info 'agents pipeline disabled in the bundle'
+		return 3
+	fi
+	agent_home=$(getent passwd agent | cut -d: -f6 || true)
+	if [[ "$agent_home" != "$home" || "$(id -u agent 2>/dev/null || echo 0)" == 0 || -L "$home" ]]; then
+		log warn 'agent user or home is not as expected; pipeline skipped'
+		return 3
+	fi
+	if ! mountpoint -q "$home"; then
+		log warn 'persistent home not mounted; pipeline skipped (nothing is written to the root disk)'
+		return 3
+	fi
+	timeout_s=${AGENT_HOST_PIPELINE_TIMEOUT:-600}
+	[[ "$timeout_s" =~ ^[0-9]{1,4}$ ]] || timeout_s=600
+	timeout -k 10s "$timeout_s" runuser -u agent -- env -i \
+		HOME=/home/agent USER=agent LOGNAME=agent SHELL=/bin/bash LANG=C.UTF-8 \
+		PATH=/usr/local/bin:/usr/bin:/bin AGENT_HOST_ETC="$AGENT_HOST_ETC" \
+		/bin/bash --noprofile --norc "$script_dir/agent-host-pipeline" --user || rc=$?
+	case "$rc" in
+	124 | 137)
+		log warn "agents pipeline refresh timed out after ${timeout_s}s"
+		return 1
+		;;
+	0 | 1 | 3) return "$rc" ;;
+	*) return 1 ;;
+	esac
+}
+
+mode_user() {
+	local rc=0 current_home
+	if [[ "$(id -u)" == 0 ]]; then
+		log error 'the pipeline is never installed as root'
+		return 1
+	fi
+	current_home=$(getent passwd "$(id -un)" | cut -d: -f6 || true)
+	[[ -n "${HOME:-}" && "$HOME" == "$current_home" ]] || {
+		log error 'HOME does not match the user database'; return 1
+	}
+	cd "$HOME" || return 1
+	load_versions
+	# shellcheck disable=SC1091
+	# shellcheck source=../lib/pipeline.sh
+	source "$script_dir/../lib/pipeline.sh"
+	pipeline_git_env
+	pipeline_prereqs || return $?
+	pipeline_install "$HOME" || rc=$?
+	return "$rc"
+}
+
+[[ $# == 1 ]] || usage
+case "$1" in
+--provision)
+	rc=0
+	mode_provision || rc=$?
+	exit "$rc"
+	;;
+--user)
+	rc=0
+	mode_user || rc=$?
+	exit "$rc"
+	;;
+*) usage ;;
+esac

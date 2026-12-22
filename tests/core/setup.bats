@@ -231,13 +231,13 @@ FAKE
 }
 
 @test "assistant summary supports skip and cancellation without leaking captured login status" {
- export SETUP_INPUT=$'s\ns\ns\ns\ns\ns\n'
- run python3 "$PTY" bash -c 'source "$SETUP_USER_SCRIPT"; diagnostics=$SETUP_DIAGNOSTICS; source "$(dirname "$SETUP_USER_SCRIPT")/../../versions.env"; setup_user_flow'
+ export SETUP_INPUT=$'s\ns\ns\ns\ns\ns\ns\n'
+ run python3 "$PTY" bash -c 'source "$SETUP_USER_SCRIPT"; diagnostics=$SETUP_DIAGNOSTICS; source "$(dirname "$SETUP_USER_SCRIPT")/../../versions.env"; AGENTS_PIPELINE_REPO=; setup_user_flow'
  [ "$status" -eq 2 ]
  [[ "$output" == *'Completado con pendientes'* ]]
  [[ "$output" != *SETUP_FAKE_CODE_726* ]]
  export SETUP_INPUT=$'q\n'
- run python3 "$PTY" bash -c 'source "$SETUP_USER_SCRIPT"; diagnostics=$SETUP_DIAGNOSTICS; source "$(dirname "$SETUP_USER_SCRIPT")/../../versions.env"; setup_user_flow'
+ run python3 "$PTY" bash -c 'source "$SETUP_USER_SCRIPT"; diagnostics=$SETUP_DIAGNOSTICS; source "$(dirname "$SETUP_USER_SCRIPT")/../../versions.env"; AGENTS_PIPELINE_REPO=; setup_user_flow'
  [ "$status" -eq 130 ]
  [[ "$output" == *'Interrumpido'* ]]
 }
@@ -253,14 +253,15 @@ FAKE
 }
 
 @test "full personal flow completes and second execution preserves config repos and sessions" {
- export SETUP_INPUT=$'e\nFirst Person\nfirst@example.invalid\ne\ne\ne\ne\ne\norg/repo\n\n'
- run python3 "$PTY" bash -c 'source "$SETUP_USER_SCRIPT"; diagnostics=$SETUP_DIAGNOSTICS; source "$(dirname "$SETUP_USER_SCRIPT")/../../versions.env"; setup_user_flow'
+ export SETUP_INPUT=$'e\nFirst Person\nfirst@example.invalid\ne\ne\ne\ne\ne\ne\norg/repo\n\n'
+ run python3 "$PTY" bash -c 'source "$SETUP_USER_SCRIPT"; diagnostics=$SETUP_DIAGNOSTICS; source "$(dirname "$SETUP_USER_SCRIPT")/../../versions.env"; AGENTS_PIPELINE_REPO=; setup_user_flow'
  [ "$status" -eq 0 ]
  [[ "$output" == *'Completo.'* ]]
+ [[ "$output" == *'openspec: '* && "$output" == *'agents-pipeline: deshabilitado'* ]]
  printf kept > "$HOME/worktrees/org/repo/marker"
  before=$(jq -s '[.[] | select((.args | index("--device-auth")) != null or (.args | index("--web")) != null or (.args | index("--claudeai")) != null)] | length' "$SETUP_TOOL_CALLS")
- export SETUP_INPUT=$'e\n\n\ne\ne\ne\ne\ne\norg/repo\n\n'
- run python3 "$PTY" bash -c 'source "$SETUP_USER_SCRIPT"; diagnostics=$SETUP_DIAGNOSTICS; source "$(dirname "$SETUP_USER_SCRIPT")/../../versions.env"; setup_user_flow'
+ export SETUP_INPUT=$'e\n\n\ne\ne\ne\ne\ne\ne\norg/repo\n\n'
+ run python3 "$PTY" bash -c 'source "$SETUP_USER_SCRIPT"; diagnostics=$SETUP_DIAGNOSTICS; source "$(dirname "$SETUP_USER_SCRIPT")/../../versions.env"; AGENTS_PIPELINE_REPO=; setup_user_flow'
  [ "$status" -eq 0 ]
  [[ "$output" != *SETUP_FAKE_CODE_726* ]]
  [ "$(cat "$HOME/worktrees/org/repo/marker")" = kept ]

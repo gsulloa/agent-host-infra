@@ -131,7 +131,7 @@ fi
 if [[ "$conflict" == 1 ]]; then printf 'El servicio requiere revisión separada antes de asumir uso de suscripciones.\n'; fi
 # shellcheck source=/dev/null
 source /etc/agent-host/versions.env
-for key in GIT_PACKAGE_VERSION GH_VERSION CODEX_VERSION CLAUDE_CODE_VERSION NVM_VERSION NVM_COMMIT PROJECT_NODE_VERSION; do
+for key in GIT_PACKAGE_VERSION GH_VERSION CODEX_VERSION CLAUDE_CODE_VERSION OPENSPEC_VERSION NVM_VERSION NVM_COMMIT PROJECT_NODE_VERSION; do
 	[[ -n "${!key:-}" ]] || fail 'pins de setup ausentes; bundle/provision actualizado pendiente'
 done
 prepare_tool() {
@@ -142,6 +142,7 @@ prepare_tool() {
 		gh) current=$(gh --version | awk 'NR==1 {print $3}') ;;
 		codex) current=$(codex --version | awk '{print $2}') ;;
 		claude) current=$(claude --version | awk '{print $1}') ;;
+		openspec) current=$(openspec --version 2>/dev/null | awk 'NR==1 {print $1}') ;;
 		esac
 	fi
 	if [[ "$current" == "$wanted" ]]; then
@@ -178,6 +179,7 @@ prepare_tool git /opt/agent-host/agents/git/install.sh "$GIT_PACKAGE_VERSION"
 prepare_tool gh /opt/agent-host/agents/gh/install.sh "$GH_VERSION"
 prepare_tool codex /opt/agent-host/agents/codex/install.sh "$CODEX_VERSION"
 prepare_tool claude /opt/agent-host/agents/claude-code/install.sh "$CLAUDE_CODE_VERSION"
+prepare_tool openspec /opt/agent-host/agents/openspec/install.sh "$OPENSPEC_VERSION"
 # Bash starts without login files/BASH_ENV. No AWS credentials, API keys, token
 # variables or local home overrides survive. CLI caches stay in persistent HOME.
 cd /home/agent

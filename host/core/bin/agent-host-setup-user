@@ -7,6 +7,9 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck disable=SC1091
 # shellcheck source=../lib/setup.sh
 source "$script_dir/../lib/setup.sh"
+# shellcheck disable=SC1091
+# shellcheck source=../lib/pipeline.sh
+source "$script_dir/../lib/pipeline.sh"
 
 codex_cli() { codex -c "log_dir=\"$diagnostics/codex\"" "$@"; }
 claude_cli() {
@@ -163,11 +166,29 @@ setup_repos() {
 	done
 }
 
+setup_pipeline() {
+	local rc=0
+	[[ -n "${AGENTS_PIPELINE_REPO:-}" ]] || {
+		printf 'Pipeline deshabilitado en el bundle.\n'; return 0
+	}
+	# Subshell: the bounded Git environment must not leak into later steps.
+	(
+		pipeline_git_env
+		pipeline_prereqs && pipeline_install "$HOME"
+	) || rc=$?
+	case "$rc" in
+	0) return 0 ;;
+	3) printf 'Requiere GitHub autenticado; complete el paso GitHub y reintente.\n' ;;
+	*) printf 'Pipeline pendiente; puede reintentar.\n' ;;
+	esac
+	return 1
+}
+
 setup_summary() {
 	local code=$? provider current name location version
 	trap - EXIT
 	printf '\nResumen de setup (sin datos de login):\n'
-	for name in git node gh codex claude; do
+	for name in git node gh codex claude openspec; do
 		location=$(command -v "$name" || true)
 		version='ausente'
 		if [[ -n "$location" ]]; then
@@ -175,6 +196,7 @@ setup_summary() {
 			git | node | codex) version=$("$name" --version 2>/dev/null || printf desconocida) ;;
 			gh) version=$(gh --version 2>/dev/null | head -n1) ;;
 			claude) version=$(claude --version 2>/dev/null || printf desconocida) ;;
+			openspec) version=$(openspec --version 2>/dev/null | head -n1 || printf desconocida) ;;
 			esac
 		fi
 		printf '  %s: %s (%s)\n' "$name" "$version" "${location:-sin ruta}"
@@ -193,6 +215,9 @@ setup_summary() {
 		printf '  %s: %s\n' "$provider" "$current"
 		case "$provider:$current" in gh:authenticated | codex:subscription | claude:subscription) ;; *) pending=1 ;; esac
 	done
+	current=$(pipeline_status "$HOME")
+	printf '  agents-pipeline: %s\n' "$current"
+	[[ "$current" != pendiente ]] || pending=1
 	printf '  Etapas: %s\n' "$stages"
 	printf 'Reanudar: make setup. Operación deliberada: make status / make down.\n'
 	if [[ "$code" == 0 && "$pending" == 0 ]]; then
@@ -228,6 +253,7 @@ nvm y Node de proyectos:setup_projects
 GitHub HTTPS y helper:setup_github
 Codex con ChatGPT:setup_codex
 Claude con suscripción:setup_claude
+Pipeline de agentes y openspec:setup_pipeline
 Clonar repositorios:setup_repos
 STEPS
 }
