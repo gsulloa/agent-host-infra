@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Fake pipeline bootstrap: records its environment and links a fake release.
 set -euo pipefail
+# Signal tests: publish this PID and block until killed.
+if [[ -n "${PIPELINE_BOOTSTRAP_BLOCK:-}" ]]; then
+	printf '%s\n' "$$" >"$PIPELINE_STATE/bootstrap.pid"
+	exec sleep 300
+fi
 origin=$(git -C "$HOME/.meki-pipeline/repo" config --get remote.origin.url)
 jq -cn --arg origin "$origin" --arg remote "${MEKI_PIPELINE_REMOTE-}" --arg proto "${GIT_ALLOW_PROTOCOL-}" \
 	--arg ssh "${GIT_SSH_COMMAND-}" --arg gh "${GH_TOKEN-}${GITHUB_TOKEN-}" \

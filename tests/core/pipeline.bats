@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
 # Agents pipeline and openspec installers. Fakes only: no network, AWS or npm.
+bats_require_minimum_version 1.5.0
 setup() {
  REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/../.." && pwd)
  TEST_TMP=$(mktemp -d)
@@ -253,6 +254,28 @@ time.sleep(60)' "$HOME/.meki-pipeline/.agent-host-refresh.lock" > "$TEST_TMP/hel
  run "$ENTRY" --user
  [ "$status" -eq 0 ]
  [ "$(call_count bootstrap)" -eq 1 ]
+}
+
+@test "user mode forwards a termination signal to the running step and releases the lock" {
+ printf 'AGENTS_PIPELINE_REPO=MekiLabs/agents-pipeline\n' > "$TEST_TMP/etc/versions.env"
+ export PATH="$TEST_TMP/rootbin:$PATH" AGENT_HOST_ETC="$TEST_TMP/etc" PIPELINE_GETENT_HOME="$HOME"
+ export PIPELINE_BOOTSTRAP_BLOCK=1
+ "$ENTRY" --user >"$TEST_TMP/user.log" 2>&1 3>&- &
+ entry=$!
+ for _ in $(seq 100); do [ -s "$PIPELINE_STATE/bootstrap.pid" ] && break; sleep 0.1; done
+ step=$(cat "$PIPELINE_STATE/bootstrap.pid")
+ [[ "$step" =~ ^[1-9][0-9]*$ ]]
+ HOLDER=$step
+ kill -0 "$step"
+ kill -TERM "$entry"
+ rc=0; wait "$entry" || rc=$?
+ [ "$rc" -eq 130 ]
+ for _ in $(seq 100); do kill -0 "$step" 2>/dev/null || break; sleep 0.1; done
+ run ! kill -0 "$step"
+ run python3 -I -c 'import fcntl, sys
+f = open(sys.argv[1], "w")
+fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)' "$HOME/.meki-pipeline/.agent-host-refresh.lock"
+ [ "$status" -eq 0 ]
 }
 
 @test "openspec installer pins the exact version, skips scripts and verifies the result" {

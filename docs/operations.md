@@ -451,10 +451,10 @@ bootstrap 240 s, verification 20 s) add up to less than the 600 s outer limit.
 Long commands run through `timeout`, and their refresh lock fd is closed for
 their children. Ctrl-C in `make setup` reaches them and nothing is left holding
 the lock. The outer 600 s limit of provision is not expected to fire, because
-the inner budget stays below it. If it fires, `runuser` signals only the
-top-level shell: the running step keeps going until its own limit (at most about
-245 s) and the next refresh is skipped with "refresh in progress" (exit code 3),
-without corrupting anything. Short Git commands (`config`, `remote set-url`,
+the inner budget stays below it. If it fires, `runuser` passes SIGTERM to
+the top-level `--user` shell, which runs the refresh in its own process group and
+forwards the signal there: the running step stops, the lock is released and the
+next refresh runs normally. Short Git commands (`config`, `remote set-url`,
 `status`) still inherit the fd for milliseconds.
 Exit code 3 means skipped; the reason (disabled, home not mounted, node/git/gh
 missing, gh not authenticated, refresh in progress) is logged just before it.
