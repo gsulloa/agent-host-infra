@@ -37,16 +37,8 @@ limit() {
 }
 
 boot_time() {
-	local now=$1 value
-	if [[ -n "$AGENT_HOST_BOOT_TIME" ]]; then
-		printf '%s' "$AGENT_HOST_BOOT_TIME"
-	elif value=$(date -d "$(uptime -s 2>/dev/null)" +%s 2>/dev/null); then
-		printf '%s' "$value"
-	elif value=$(stat -c %Y /proc/1 2>/dev/null); then
-		printf '%s' "$value"
-	else
-		printf '%s' "$now"
-	fi
+	local now=$1
+	agent_host_boot_time || printf '%s' "$now"
 }
 
 health() {

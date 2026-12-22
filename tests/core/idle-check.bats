@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
 # Core idle watcher tests. Hermetic: all AGENT_HOST_* paths point at a tmpdir.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
 	REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/../.." && pwd)
 	CHECK="$REPO_ROOT/host/core/bin/agent-host-idle-check"
@@ -157,6 +159,7 @@ EOF
 	[ "$(state '.reason')" = "hold" ]
 
 	printf '%s\n' "$((AGENT_HOST_NOW - 1))" >"$AGENT_HOST_STATE_DIR/hold-until"
+	export AGENT_HOST_NOW=$((AGENT_HOST_NOW + 1800))
 	run "$CHECK"
 	[ "$(state '.decision')" = "shutdown" ]
 	[ "$(state '.reason')" = "idle" ]
@@ -269,4 +272,184 @@ EOF
  printf 1699996000 > "$AGENT_HOST_STATE_DIR/hold-until"
  run "$CHECK"
  [ "$(state '.reason')" = hold ]
+}
+
+INACTIVE='{"runtime":"fake","status":"ok","active":false,"signals":{},"reasons":[]}'
+
+prev_boot_state() {
+	printf '{"last_activity":%s,"failures":0,"last_restart":0}' "$((1699990000 - 28800))" \
+		>"$AGENT_HOST_STATE_DIR/state.json"
+}
+
+make_lease() {
+	mkdir -p "$AGENT_HOST_RUN_DIR/setup-holds/session.test"
+	chmod 755 "$AGENT_HOST_RUN_DIR/setup-holds/session.test"
+	printf '%s' "$1" >"$AGENT_HOST_RUN_DIR/setup-holds/session.test/start"
+	printf '%s' "$2" >"$AGENT_HOST_RUN_DIR/setup-holds/session.test/until"
+}
+
+@test "state of a previous boot does not count toward idle (boot_grace)" {
+	export FAKE_ACTIVITY_JSON="$INACTIVE"
+	prev_boot_state
+	export AGENT_HOST_NOW=$((1699990000 + 480))
+
+	run "$CHECK"
+
+	[ "$status" -eq 0 ]
+	[ "$(state '.reason')" = "boot_grace" ]
+	[ "$(state '.idle_seconds')" = "480" ]
+	[ "$(state '.last_activity')" = "1699990000" ]
+}
+
+@test "previous-boot state: keep at 16 min, T-5 at 26, shutdown at 30" {
+	export FAKE_ACTIVITY_JSON="$INACTIVE"
+	prev_boot_state
+
+	export AGENT_HOST_NOW=$((1699990000 + 960))
+	run "$CHECK"
+	[ "$(state '.decision')" = "keep" ]
+	[ "$(state '.reason')" = "keep" ]
+	[ "$(state '.idle_seconds')" = "960" ]
+	[ ! -s "$FAKE_WALL_LOG" ]
+
+	export AGENT_HOST_NOW=$((1699990000 + 1560))
+	run "$CHECK"
+	[ "$(state '.decision')" = "keep" ]
+	[ "$(wc -l <"$FAKE_WALL_LOG" | tr -d ' ')" = "1" ]
+
+	export AGENT_HOST_NOW=$((1699990000 + 1800))
+	run "$CHECK"
+	[ "$(state '.decision')" = "shutdown" ]
+	[ "$(state '.reason')" = "idle" ]
+}
+
+@test "boot id change discards previous counters" {
+	export AGENT_HOST_BOOT_ID=boot-new
+	export AGENT_HOST_DRY_RUN=0
+	export AGENT_HOST_NOW=$((1699990000 + 1000))
+	printf '{"boot_id":"boot-old","last_activity":%s,"failures":2,"last_restart":0}' \
+		"$((1699990000 + 900))" >"$AGENT_HOST_STATE_DIR/state.json"
+	: >"$AGENT_HOST_STATE_DIR/notified-idle-1-1500"
+
+	run "$CHECK"
+
+	[ "$status" -eq 0 ]
+	[ "$(state '.failures')" = "1" ]
+	[ "$(state '.last_activity')" = "1699990000" ]
+	[ "$(state '.boot_id')" = "boot-new" ]
+	[ ! -e "$AGENT_HOST_STATE_DIR/notified-idle-1-1500" ]
+	! grep -q restart "$FAKE_SYSTEMCTL_LOG" 2>/dev/null
+}
+
+@test "legacy state without boot_id keeps counters" {
+	export AGENT_HOST_BOOT_ID=boot-new
+	export AGENT_HOST_DRY_RUN=0
+	export AGENT_HOST_NOW=$((1699990000 + 100))
+	printf '{"failures":2,"last_restart":0,"last_activity":1699990000}' >"$AGENT_HOST_STATE_DIR/state.json"
+
+	run "$CHECK"
+
+	[ "$status" -eq 0 ]
+	grep -q restart "$FAKE_SYSTEMCTL_LOG"
+}
+
+@test "setup end counts as activity" {
+	export FAKE_ACTIVITY_JSON="$INACTIVE"
+	printf '{"last_activity":1699990000}' >"$AGENT_HOST_STATE_DIR/state.json"
+	make_lease 1699992900 1699996500
+	export AGENT_HOST_NOW=$((1699990000 + 3000))
+	run "$CHECK"
+	[ "$(state '.reason')" = "setup" ]
+	[ "$(state '.last_activity')" = "1699993000" ]
+
+	rm -rf "$AGENT_HOST_RUN_DIR/setup-holds/session.test"
+	export AGENT_HOST_NOW=$((1699990000 + 3060))
+	run "$CHECK"
+	[ "$(state '.decision')" = "keep" ]
+	[ "$(state '.reason')" = "keep" ]
+	[ "$(state '.idle_seconds')" = "60" ]
+
+	export AGENT_HOST_NOW=$((1699990000 + 4500))
+	run "$CHECK"
+	[ "$(state '.decision')" = "keep" ]
+	[ "$(wc -l <"$FAKE_WALL_LOG" | tr -d ' ')" = "1" ]
+
+	export AGENT_HOST_NOW=$((1699990000 + 4800))
+	run "$CHECK"
+	[ "$(state '.decision')" = "shutdown" ]
+	[ "$(state '.reason')" = "idle" ]
+}
+
+@test "hold expiry leaves a full idle window" {
+	export FAKE_ACTIVITY_JSON="$INACTIVE"
+	printf '{"last_activity":1699990000}' >"$AGENT_HOST_STATE_DIR/state.json"
+	printf '%s\n' "$((1699990000 + 3600))" >"$AGENT_HOST_STATE_DIR/hold-until"
+	export AGENT_HOST_NOW=$((1699990000 + 3000))
+	run "$CHECK"
+	[ "$(state '.reason')" = "hold" ]
+	[ "$(state '.last_activity')" = "1699993000" ]
+
+	export AGENT_HOST_NOW=$((1699990000 + 3590))
+	run "$CHECK"
+	[ "$(state '.reason')" = "hold" ]
+	[ "$(state '.last_activity')" = "1699993590" ]
+
+	export AGENT_HOST_NOW=$((1699990000 + 3650))
+	run "$CHECK"
+	[ "$(state '.reason')" = "keep" ]
+	[ "$(state '.idle_seconds')" = "60" ]
+
+	export AGENT_HOST_NOW=$((1699990000 + 3590 + 1800))
+	run "$CHECK"
+	[ "$(state '.decision')" = "shutdown" ]
+	[ "$(state '.reason')" = "idle" ]
+}
+
+@test "unpin leaves a full idle window" {
+	export FAKE_ACTIVITY_JSON="$INACTIVE"
+	prev_boot_state
+	printf disabled >"$AGENT_HOST_IMDS_TAG_DIR/IdleShutdown"
+	export AGENT_HOST_NOW=$((1699990000 + 3000))
+	run "$CHECK"
+	[ "$(state '.reason')" = "pinned" ]
+	[ "$(state '.last_activity')" = "1699993000" ]
+
+	printf enabled >"$AGENT_HOST_IMDS_TAG_DIR/IdleShutdown"
+	export AGENT_HOST_NOW=$((1699990000 + 3060))
+	run "$CHECK"
+	[ "$(state '.reason')" = "keep" ]
+	[ "$(state '.idle_seconds')" = "60" ]
+}
+
+@test "max uptime still wins over previous-boot state, hold and setup" {
+	export FAKE_ACTIVITY_JSON="$INACTIVE"
+	prev_boot_state
+	export AGENT_HOST_NOW=$((1699990000 + 13 * 3600))
+	printf '%s\n' "$((AGENT_HOST_NOW + 600))" >"$AGENT_HOST_STATE_DIR/hold-until"
+	make_lease "$((AGENT_HOST_NOW - 100))" "$((AGENT_HOST_NOW + 3000))"
+
+	run "$CHECK"
+
+	[ "$(state '.decision')" = "shutdown" ]
+	[ "$(state '.reason')" = "max_uptime" ]
+}
+
+@test "future or invalid last_activity is clamped" {
+	export FAKE_ACTIVITY_JSON="$INACTIVE"
+	export AGENT_HOST_NOW=$((1699990000 + 960))
+	printf '{"last_activity":%s}' "$((AGENT_HOST_NOW + 999))" >"$AGENT_HOST_STATE_DIR/state.json"
+	run "$CHECK"
+	[ "$(state '.idle_seconds')" = "0" ]
+
+	printf '{"last_activity":"x"}' >"$AGENT_HOST_STATE_DIR/state.json"
+	run "$CHECK"
+	[ "$(state '.idle_seconds')" = "960" ]
+}
+
+@test "publish_metrics warns instead of failing silently" {
+	mkdir -p "$TMPDIR_TEST/nometrics"
+	run --separate-stderr env PATH="$TMPDIR_TEST/nometrics" AGENT_HOST_METRICS=on \
+		"$BASH" -c 'source "$1"; publish_metrics "[]"' _ "$REPO_ROOT/host/core/lib/common.sh"
+	[ "$status" -eq 0 ]
+	[[ "$stderr" == *"metrics skipped: aws CLI not found"* ]]
 }

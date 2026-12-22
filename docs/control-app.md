@@ -274,7 +274,10 @@ The home screen shows the phase (off, starting EC2, booting, starting runtime,
 ready, stopping), uptime, session cost and the estimated shutdown time. The
 button starts or stops the host (stopping asks for confirmation; if SSM does not
 answer it offers a forced stop, which skips the pre-stop hook). Hold keeps the
-host up for up to 12 h but never beats max uptime. Pin disables idle shutdown and
+host up for up to 12 h but never beats max uptime. The shutdown estimate with
+a hold is the hold end plus `idle_minutes`. Before the first watcher tick after
+boot, the app ignores the `state.json` of the previous boot and shows idle time
+since boot. Pin disables idle shutdown and
 max uptime until you turn it off.
 
 **Pin cost.** A pinned `m7g.large` costs about $1.97 per day (about $59 per

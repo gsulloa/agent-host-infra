@@ -475,7 +475,20 @@ class ControlTest(unittest.TestCase):
         c = good_cookie()
         self.set_host_output(hold_until=1700003000)
         body = self.body(self.call(event("GET", "/api/host", cookie=c)))
-        self.assertEqual(body["idle"]["remaining_seconds"], 3000)
+        self.assertEqual(body["idle"]["remaining_seconds"], 3000 + 1800)
+
+    def test_host_ignores_state_from_previous_boot(self):
+        c = good_cookie()
+        old = dict(HOST_OUT["state"], updated_at=1699000000, idle_seconds=28761,
+                   reason="idle", decision="shutdown", pinned=True)
+        self.set_host_output(boot_time=1699999520, state=old)
+        body = self.body(self.call(event("GET", "/api/host", cookie=c)))
+        self.assertEqual(body["idle"]["seconds"], 480)
+        self.assertEqual(body["idle"]["remaining_seconds"], 1320)
+        self.assertIsNone(body["idle"]["reason"])
+        self.assertIsNone(body["idle"]["updated_at"])
+        self.assertEqual(body["max_uptime_remaining_seconds"], 43200 - 480)
+        self.assertEqual(body["shutdown_estimate_seconds"], 1320)
 
     # 14
     def test_status_phases_and_costs(self):
