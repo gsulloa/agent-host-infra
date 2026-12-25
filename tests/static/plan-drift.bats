@@ -8,8 +8,7 @@ setup() {
 
 @test "stopped host plan does not replace the instance" {
 	block=$(awk '/resource "aws_instance" "host"/{f=1} f&&/lifecycle \{/{l=1} l{print} l&&/^  \}/{exit}' modules/host/compute.tf)
-	[[ "$block" == *"associate_public_ip_address]"* ]]
-	[[ "$block" == *"ignore_changes"* ]]
+	grep -E '^[[:space:]]*ignore_changes = \[' <<<"$block" | grep -Eq '[[, ]associate_public_ip_address[],]'
 	grep -Eq '^[[:space:]]*associate_public_ip_address[[:space:]]*=[[:space:]]*true' modules/host/compute.tf
 	grep -Eq 'map_public_ip_on_launch[[:space:]]*=[[:space:]]*true' modules/network/main.tf
 }
