@@ -37,7 +37,7 @@ variable "root_volume_gb" {
 }
 
 variable "data_volume_gb" {
-  description = "Persistent data EBS volume size in GiB. EBS cannot shrink in place: lowering it on a deployed host needs a new volume and a data copy (docs/operations.md)."
+  description = "Persistent data EBS volume size in GiB. EBS cannot shrink in place: lowering it on a deployed host needs a new volume and a data copy (docs/operations.md). With enable_volume_parking it is the size the Step Function restores (SSM /agent-host/config/data_volume_gb)."
   type        = number
   default     = 30
 

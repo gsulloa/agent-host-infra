@@ -8,5 +8,6 @@ enable_remote_start        = true
 enable_control_app         = true
 enable_tailscale           = false
 enable_cloudwatch_logs     = false
+enable_volume_parking      = false
 max_uptime_hours           = 12
 monthly_budget_usd         = 20

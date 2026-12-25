@@ -18,6 +18,11 @@ output "data_volume_id" {
   value       = module.host.data_volume_id
 }
 
+output "volume_parking" {
+  description = "Volume parking contract for the Step Function and start paths (#60, #61)."
+  value       = module.host.volume_parking
+}
+
 output "ssm_session_command" {
   description = "SSM Session Manager command to open a shell on the host."
   value       = module.host.ssm_session_command

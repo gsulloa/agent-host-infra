@@ -14,8 +14,27 @@ output "instance_az" {
 }
 
 output "data_volume_id" {
-  description = "Persistent data EBS volume id."
-  value       = aws_ebs_volume.data_v2.id
+  description = "Persistent data EBS volume id. Null with enable_volume_parking."
+  value       = one(aws_ebs_volume.data_v2[*].id)
+}
+
+output "volume_parking" {
+  description = "Volume parking contract for the Step Function and start paths (#60, #61)."
+  value = {
+    enabled              = var.enable_volume_parking
+    instance_id          = aws_instance.host.id
+    instance_arn         = aws_instance.host.arn
+    availability_zone    = aws_instance.host.availability_zone
+    kms_key_arn          = var.kms_key_arn
+    root_device_name     = local.root_device_name
+    data_device_name     = local.data_device_name
+    root_volume_gb       = var.root_volume_gb
+    data_volume_gb       = var.data_volume_gb
+    root_volume_gb_param = "/agent-host/config/root_volume_gb"
+    data_volume_gb_param = "/agent-host/config/data_volume_gb"
+    root_volume_name     = "${var.name}-root"
+    data_volume_name     = "${var.name}-data"
+  }
 }
 
 output "security_group_id" {

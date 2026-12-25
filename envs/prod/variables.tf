@@ -38,6 +38,12 @@ variable "root_volume_gb" {
   }
 }
 
+variable "enable_volume_parking" {
+  description = "Volume parking (#58): keep root and data as snapshots while stopped. Leave false until the activation sub-issue (#64)."
+  type        = bool
+  default     = false
+}
+
 variable "data_volume_gb" {
   description = "Persistent data EBS volume size in GiB. EBS cannot shrink in place: lowering it on a deployed host needs a new volume and a data copy (docs/operations.md)."
   type        = number

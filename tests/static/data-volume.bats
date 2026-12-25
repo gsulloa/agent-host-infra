@@ -77,8 +77,9 @@ storage_ok() {
 	has '^[[:space:]]*prevent_destroy[[:space:]]*=[[:space:]]*true[[:space:]]*$' "$v" || return 1
 	a=$(tf_block "$1" 'resource "aws_volume_attachment" "data_v2" {')
 	[[ -n "$a" ]] || return 1
-	has '^[[:space:]]*device_name[[:space:]]*=[[:space:]]*"/dev/sdg"[[:space:]]*$' "$a" || return 1
-	has '^[[:space:]]*volume_id[[:space:]]*=[[:space:]]*aws_ebs_volume\.data_v2\.id[[:space:]]*$' "$a" || return 1
+	has '^[[:space:]]*device_name[[:space:]]*=[[:space:]]*local\.data_device_name[[:space:]]*$' "$a" || return 1
+	grep -Eq '^[[:space:]]*data_device_name[[:space:]]*=[[:space:]]*"/dev/sdg"[[:space:]]*$' "$1" || return 1
+	has '^[[:space:]]*volume_id[[:space:]]*=[[:space:]]*aws_ebs_volume\.data_v2\[0\]\.id[[:space:]]*$' "$a" || return 1
 	has '^[[:space:]]*instance_id[[:space:]]*=[[:space:]]*aws_instance\.host\.id[[:space:]]*$' "$a" || return 1
 	if grep -Eq '^resource "aws_ebs_volume" "data" \{' "$1"; then return 1; fi
 	if grep -Eq '^resource "aws_volume_attachment" "data" \{' "$1"; then return 1; fi
@@ -163,7 +164,7 @@ old_refs() {
 @test "data_volume_id outputs the new volume" {
 	run tf_block modules/host/outputs.tf 'output "data_volume_id" {'
 	[ "$status" -eq 0 ]
-	[[ "$output" == *"aws_ebs_volume.data_v2.id"* ]]
+	[[ "$output" == *"one(aws_ebs_volume.data_v2[*].id)"* ]]
 }
 
 @test "data_volume_gb defaults to 30 with a 20 GiB minimum in the module and prod" {

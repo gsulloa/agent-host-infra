@@ -1,3 +1,10 @@
+locals {
+  # Device names shared with the volume parking Step Function (#60): the root
+  # of the Ubuntu AMI and the persistent data volume.
+  root_device_name = "/dev/sda1"
+  data_device_name = "/dev/sdg"
+}
+
 data "aws_iam_policy_document" "dlm_assume_role" {
   statement {
     actions = ["sts:AssumeRole"]
@@ -57,7 +64,11 @@ resource "aws_iam_role_policy" "dlm" {
 # EBS volumes cannot shrink in place, so #53 added this smaller volume beside
 # the original one, which Terraform forgets (removed blocks below) without
 # destroying it. /dev/sdf stays with the old volume until a human detaches it.
+# With enable_volume_parking Terraform stops creating it (count 0); the
+# activation step (#64) forgets the live volume with removed blocks.
 resource "aws_ebs_volume" "data_v2" {
+  count = var.enable_volume_parking ? 0 : 1
+
   availability_zone = var.availability_zone
   size              = var.data_volume_gb
   type              = "gp3"
@@ -75,9 +86,27 @@ resource "aws_ebs_volume" "data_v2" {
 }
 
 resource "aws_volume_attachment" "data_v2" {
-  device_name = "/dev/sdg"
-  volume_id   = aws_ebs_volume.data_v2.id
+  count = var.enable_volume_parking ? 0 : 1
+
+  device_name = local.data_device_name
+  volume_id   = aws_ebs_volume.data_v2[0].id
   instance_id = aws_instance.host.id
+
+  # Flipping enable_volume_parking without the activation step (#64) must fail
+  # instead of detaching the live data volume.
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+moved {
+  from = aws_ebs_volume.data_v2
+  to   = aws_ebs_volume.data_v2[0]
+}
+
+moved {
+  from = aws_volume_attachment.data_v2
+  to   = aws_volume_attachment.data_v2[0]
 }
 
 # The original 100 GiB data volume and its attachment (#53). Forget them
