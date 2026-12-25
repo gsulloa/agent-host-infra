@@ -31,6 +31,17 @@ variable "root_volume_gb" {
   description = "Root EBS volume size in GiB."
   type        = number
   default     = 30
+
+  validation {
+    condition     = var.root_volume_gb >= 8 && var.root_volume_gb <= 16384 && floor(var.root_volume_gb) == var.root_volume_gb
+    error_message = "root_volume_gb must be a whole number between 8 and 16384 GiB."
+  }
+}
+
+variable "enable_volume_parking" {
+  description = "Volume parking (#58): keep root and data as snapshots while stopped. Leave false until the activation sub-issue (#64)."
+  type        = bool
+  default     = false
 }
 
 variable "data_volume_gb" {

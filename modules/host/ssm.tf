@@ -26,6 +26,13 @@ locals {
     for key, value in { agents_pipeline_repo = var.agents_pipeline_repo } : key => value if value != ""
   }
 
+  # Cycle parameters read by the volume parking Step Function (#60). Only
+  # published with the flag on so the flag-off plan has no changes.
+  volume_parking_parameters = var.enable_volume_parking ? {
+    root_volume_gb = tostring(var.root_volume_gb)
+    volume_parking = "enabled"
+  } : {}
+
   common_secrets  = toset(["gh_token", "claude_code_oauth_token", "anthropic_api_key", "openai_api_key"])
   runtime_secrets = toset(local.runtime_required_secrets)
 
@@ -48,7 +55,7 @@ check "runtime_manifest_matches_variable" {
 }
 
 resource "aws_ssm_parameter" "config" {
-  for_each = merge(local.config_parameters, local.optional_config_parameters)
+  for_each = merge(local.config_parameters, local.optional_config_parameters, local.volume_parking_parameters)
 
   name  = "/agent-host/config/${each.key}"
   type  = "String"

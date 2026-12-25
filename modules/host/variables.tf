@@ -26,18 +26,18 @@ variable "instance_type" {
 }
 
 variable "root_volume_gb" {
-  description = "Root EBS volume size in GiB."
+  description = "Root EBS volume size in GiB: launch size, and with volume parking the size the Step Function restores (SSM)."
   type        = number
   default     = 30
 
   validation {
-    condition     = var.root_volume_gb > 0
-    error_message = "root_volume_gb must be greater than zero."
+    condition     = var.root_volume_gb >= 8 && var.root_volume_gb <= 16384 && floor(var.root_volume_gb) == var.root_volume_gb
+    error_message = "root_volume_gb must be a whole number between 8 and 16384 GiB."
   }
 }
 
 variable "data_volume_gb" {
-  description = "Persistent data EBS volume size in GiB. EBS cannot shrink in place: lowering it on a deployed host needs a new volume and a data copy (docs/operations.md)."
+  description = "Persistent data EBS volume size in GiB. EBS cannot shrink in place: lowering it on a deployed host needs a new volume and a data copy (docs/operations.md). With enable_volume_parking it is the size the Step Function restores (SSM /agent-host/config/data_volume_gb)."
   type        = number
   default     = 30
 
@@ -184,4 +184,10 @@ variable "availability_zone" {
 variable "security_group_id" {
   description = "Egress-only security group id."
   type        = string
+}
+
+variable "enable_volume_parking" {
+  description = "Volume parking (#58). false keeps the Terraform-managed data volume. true stops creating it and publishes the cycle sizes in SSM; an existing managed volume makes the plan fail on prevent_destroy until the activation step forgets it with removed blocks."
+  type        = bool
+  default     = false
 }

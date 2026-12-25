@@ -64,6 +64,23 @@ resource "aws_instance" "host" {
     # provider then reads false and, since the attribute is ForceNew, plans a
     # replacement. The value only matters at launch; the subnet stays public
     # and the security group has no ingress.
-    ignore_changes = [ami, user_data, tags["IdleShutdown"], associate_public_ip_address]
+    #
+    # Volume parking (#58) leaves the stopped instance without root or data
+    # volumes; a Step Function recreates them from snapshots. root_block_device
+    # only applies at launch: once the root is detached the provider keeps a
+    # stale copy or, after an import, an empty list, and encrypted/kms_key_id
+    # are ForceNew. ebs_block_device is never configured here; ignoring it keeps
+    # volumes attached outside Terraform from showing as drift.
+    ignore_changes = [ami, user_data, tags["IdleShutdown"], associate_public_ip_address, root_block_device, ebs_block_device]
+  }
+}
+
+# ignore_changes on root_block_device also hides edits to root_volume_gb for an
+# existing root. Warn (checks never block) so a resize is done on purpose:
+# ModifyVolume by hand with the flag off, or the SSM cycle parameter with it on.
+check "root_volume_size_applied" {
+  assert {
+    condition     = var.enable_volume_parking || try(aws_instance.host.root_block_device[0].volume_size == var.root_volume_gb, true)
+    error_message = "root_volume_gb differs from the root volume in the state; Terraform ignores root_block_device changes, resize the existing root with aws ec2 modify-volume (modules/host/README.md)."
   }
 }

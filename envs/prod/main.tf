@@ -118,6 +118,7 @@ module "host" {
   instance_type          = var.instance_type
   root_volume_gb         = var.root_volume_gb
   data_volume_gb         = var.data_volume_gb
+  enable_volume_parking  = var.enable_volume_parking
   idle_minutes           = var.idle_minutes
   boot_grace_minutes     = var.boot_grace_minutes
   warn_minutes           = var.warn_minutes

@@ -82,5 +82,5 @@ repo_is_clean() {
 	run ! grep -q 'agents_pipeline_repo' envs/prod/terraform.tfvars
 	git check-ignore -q envs/prod/local.auto.tfvars
 	grep -q 'optional_config_parameters' modules/host/ssm.tf
-	grep -q 'merge(local.config_parameters, local.optional_config_parameters)' modules/host/ssm.tf
+	grep -q 'merge(local.config_parameters, local.optional_config_parameters, local.volume_parking_parameters)' modules/host/ssm.tf
 }

@@ -27,10 +27,10 @@ SSM en cada arranque y la key cambia sin recrear `user_data`.
 ## Cifrado y borrado
 
 - Root y volumen de datos gp3 cifrados con la CMK `alias/agent-host`.
-- El volumen de datos (`aws_ebs_volume.data_v2`, 30 GiB por defecto, mínimo 20) se adjunta en `/dev/sdg` y usa tag `Snapshot=daily`. El volumen original de 100 GiB se olvida con `removed { lifecycle { destroy = false } }` y se borra a mano tras la migración (#53, `docs/operations.md`).
+- El volumen de datos (`aws_ebs_volume.data_v2`, 30 GiB por defecto, mínimo 20) se adjunta en `/dev/sdg` y usa tag `Snapshot=daily`. El volumen original de 100 GiB se olvida con `removed { lifecycle { destroy = false } }` y se borra a mano tras la migración (#53, `docs/operations.md`). Con `enable_volume_parking = true` Terraform no crea el volumen de datos (count 0) y publica `root_volume_gb`/`data_volume_gb`/`volume_parking` en `/agent-host/config/`. En un state existente el plan falla por `prevent_destroy` hasta la activación (#64), que lo olvida con `removed`.
 - DLM toma snapshots diarios (03:00) con retención de 7 y los cifra con la
   misma CMK.
-- `prevent_destroy` en instancia y volumen de datos; los parámetros secretos están fuera de Terraform.
+- `prevent_destroy` en instancia, volumen de datos y su attachment; los parámetros secretos están fuera de Terraform.
 - `disable_api_termination = true`; el humano lo desactiva antes de destruir.
 - `instance_initiated_shutdown_behavior = "stop"`: el apagado desde el SO se
   convierte en `stopped`, no en `terminated`.
@@ -71,10 +71,56 @@ No hay `ec2:*`, `iam:*`, escritura S3, `ssm:PutParameter` ni `s3:DeleteObject`.
 
 ## Red de la instancia
 
-`associate_public_ip_address` queda en `ignore_changes`: con la instancia
+`associate_public_ip_address`, `root_block_device` y `ebs_block_device` quedan en `ignore_changes`
+(los dos últimos, ver Volume parking). `associate_public_ip_address`: con la instancia
 detenida el provider lo lee como `false` (AWS libera la IP) y, al ser ForceNew,
 planificaría un reemplazo. Solo importa al lanzar. `aws_s3_object.host_bundle`
 usa `create_before_destroy`; su clave cambia con el hash del bundle.
+
+## Volume parking (#58)
+
+La instancia detenida puede quedar sin volúmenes root ni de datos; una Step
+Function los recrea desde snapshots (#60). `aws_instance.host` ignora
+`root_block_device` y `ebs_block_device`: con el provider aws 6.74.0 el refresh
+no falla sin volúmenes, conserva una copia rancia del root (o una lista vacía
+tras un import) y `encrypted`/`kms_key_id` son ForceNew, lo que reemplazaría la
+instancia. `ebs_block_device` no se configura; se ignora para que los volúmenes
+adjuntados fuera de Terraform no aparezcan como drift. `ebs_optimized` no se
+ignora: `prevent_destroy` convierte cualquier reemplazo en error de plan.
+
+Como `ignore_changes` también oculta cambios de `root_volume_gb` en un root
+existente, el `check "root_volume_size_applied"` avisa (sin bloquear) si difiere
+del tamaño en el state con el flag apagado. Para redimensionar el root con el
+flag apagado: `aws ec2 modify-volume --volume-id <root> --size <GiB>` y después
+`growpart`/`resize2fs` en el host. Con el flag activo el tamaño lo decide la
+Step Function desde SSM.
+
+El output `volume_parking` es el contrato para #60/#61: flag, instancia, zona,
+CMK, dispositivos (`/dev/sda1`, `/dev/sdg`), tamaños, nombres de los parámetros
+SSM y nombres de volumen. `data_volume_id` es null con el flag activo.
+
+Activación (lo aplica #64; no aplicar antes), en un solo commit junto con
+`enable_volume_parking = true` y `data_volume_gb = 100`: borrar los `resource`
+y los `moved` de `aws_ebs_volume.data_v2` y `aws_volume_attachment.data_v2`,
+ajustar `data_volume_id` y agregar:
+
+```hcl
+removed {
+  from = aws_ebs_volume.data_v2
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = aws_volume_attachment.data_v2
+
+  lifecycle {
+    destroy = false
+  }
+}
+```
 
 ## Secretos
 

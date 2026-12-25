@@ -9,6 +9,8 @@ bats tests/core                    # idle watcher + secrets + data mounting
 bats tests/cli                     # literal config and precedence
 bats tests/contract                # every runtime adapter
 bats tests/static                  # repo invariants
+bats tests/terraform               # offline plan of the stopped instance (real provider)
+terraform -chdir=modules/host test # mocked-provider module tests
 bats host/runtimes/paseo/tests     # Paseo adapter fixtures (activity, handoff)
 make runtime-check                 # contract tests only
 ```
@@ -48,6 +50,9 @@ make runtime-check                 # contract tests only
 - `tests/static/secrets-state.bats`: no aws_ssm_parameter resource is a SecureString (or non-literal type), no SSM data source decrypts project secrets, the former secret resources are forgotten with removed blocks with destroy = false, and nothing references them (#18).
 - `tests/static/state-lifecycle.bats`: the state bucket lifecycle expires only noncurrent versions after `state_noncurrent_version_days` (default 30, bounded 7–90), removes expired delete markers and aborts incomplete uploads, never expires or transitions the current version nor uses `newer_noncurrent_versions`, and the bucket keeps `prevent_destroy`, versioning and SSE-KMS; mutation self-tests prove each check fails (#48).
 - `tests/static/data-volume.bats`: the data volume is the smaller encrypted `data_v2` with `prevent_destroy` and daily snapshots on `/dev/sdg`, the original volume and attachment are only forgotten with `removed` blocks (`destroy = false`) and nothing references them, `data_volume_gb` defaults to 30 with a 20 GiB minimum, the budget exceeds the documented baseline, and the runbook covers snapshot, copy, cutover, rollback and manual retirement; mutation self-tests prove each check fails (#53).
+- `tests/static/volume-parking.bats`: the instance ignores `root_block_device`/`ebs_block_device` (never `all`) and keeps its launch root, `enable_volume_parking` (default false) gates the data volume and attachment with `moved` to `[0]` and `prevent_destroy`, no `removed` for `data_v2` yet, DLM does not depend on the flag, and the cycle sizes and the `volume_parking` output exist; mutation self-tests prove each check fails (#59).
+- `tests/terraform/stopped-instance.bats`: plans the extracted `aws_instance.host` offline with the locked AWS provider (fake credentials, unreachable endpoints, `-refresh=false`) against synthetic states of a stopped instance without volumes; needs `envs/prod/.terraform` initialized, which the gate does (skipped without it unless `STRICT=1`) (#59).
+- `modules/host/tests/volume_parking.tftest.hcl`: `terraform test` with mocked providers and `command = plan`: flag off keeps the managed volume and publishes no new SSM parameters, flag on creates none and publishes the cycle sizes, `root_volume_gb` is validated (#59).
 - `tests/static/alerts.bats`: the alerts SNS topic uses the CMK (no `alias/aws/sns`), the key and topic policies scope CloudWatch and EventBridge by account and ARN, the host reaches the key only via SNS, and the heartbeat, cpu-idle and auth-failure alarms notify the topic while keeping their stop actions.
 - `tests/static/remote-start.bats`: the start handler returns `401` before any
   EC2 call and the token/URL configuration stays start-only.

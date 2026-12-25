@@ -63,6 +63,10 @@ if [[ ${#tf_dirs[@]} -gt 0 ]]; then
 		terraform fmt -check -recursive
 		for dir in "${tf_dirs[@]}"; do
 			(cd "$dir" && terraform init -backend=false -input=false && terraform validate -no-color)
+			# Offline module tests with mocked providers (no AWS credentials).
+			if compgen -G "$dir/tests/*.tftest.hcl" >/dev/null; then
+				(cd "$dir" && terraform test -no-color)
+			fi
 		done
 	fi
 	if [[ -f .tflint.hcl ]] && available tflint; then
