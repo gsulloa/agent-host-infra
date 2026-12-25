@@ -10,7 +10,9 @@ The full gate needs Terraform 1.11.x, `bats`, `shellcheck`, `shfmt`, `tflint`,
 (handler tests, scanners and Codex validation, Python 3.11+) and the `codex` CLI
 (validates `.codex/`). `make check` warns about missing tools and skips their
 checks; `make check-strict` fails if any is missing. `zsh` is optional: when
-installed, the tests also run the documented secret helpers in it.
+installed, the tests also run the documented secret helpers in it. The gate also
+runs `terraform test` in modules with `tests/*.tftest.hcl` and an offline plan
+with the locked provider (`tests/terraform`); no extra tools are needed.
 
 ## Commands
 

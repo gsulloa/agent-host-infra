@@ -34,6 +34,7 @@ environment looks up the KMS alias `alias/<name>` and the bucket
 | `envs/prod/terraform.tfvars` | `region`, `name`, `arch`, `instance_type` | Committed, non-secret defaults. |
 | `envs/prod/terraform.tfvars` | `instance_hourly_usd` | Reference price for cost output; update it when you change region or instance type. |
 | `envs/prod/terraform.tfvars` | `root_volume_gb`, `data_volume_gb` | Storage is the main cost while stopped. `data_volume_gb` is a whole number ≥ 20 (default 30). EBS never shrinks in place: on a deployed host follow [Shrink the data volume](operations.md#shrink-the-data-volume-53-human). |
+| `envs/prod/terraform.tfvars` | `enable_volume_parking` | Volume parking (#58), default false. Leave it false: the activation step (#64) flips it together with data_volume_gb = 100. |
 | `envs/prod/terraform.tfvars` | `idle_minutes`, `max_uptime_hours`, `monthly_budget_usd` | Shutdown and budget behavior. |
 | `envs/prod/terraform.tfvars` | `enable_remote_start`, `enable_control_app` | Phone start shortcut and phone web app. |
 | `envs/prod/terraform.tfvars` | `agent_clis`, `agent_host_runtime` | Installed agent CLIs and the runtime adapter under `host/runtimes/`. |
