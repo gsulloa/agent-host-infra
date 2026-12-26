@@ -36,7 +36,8 @@ make status        # EC2 state, runtime, health, watcher state, cost
 ```
 
 `up` is idempotent. SSM `Online` is waited up to 180 s and health up to 60
-attempts of 5 s. A stopped instance still bills EBS and snapshots.
+attempts of 5 s. With live volumes a stopped instance still bills EBS and snapshots;
+with volume parking it bills only snapshots (see [Volume parking](#volume-parking-58)).
 
 With volume parking (#58) deployed, `up` (and `setup` and `handoff`, which start
 the host the same way) does not call `StartInstances`. On every start the CLI reads
@@ -266,6 +267,8 @@ right away, see
 
 ## Snapshots and data
 
+Live volumes (default, `enable_volume_parking = false`):
+
 - The data volume is `/dev/sdg` (hosts deployed before #53 had it at `/dev/sdf`
   until the [migration](#shrink-the-data-volume-53-human) is done), mounted at `/home/agent`, labeled
   `agent-host-data`, and kept when the instance stops. On NVMe hosts its kernel
@@ -277,6 +280,17 @@ right away, see
 - To restore: stop the instance, create a volume from the snapshot in the same
   AZ, attach it in place of the data volume (`/dev/sdg`), start, and run `make provision`.
   `agent-host-mount-data` finds the labeled filesystem and mounts it.
+
+Volume parking (`enable_volume_parking = true`):
+
+- With the host stopped there are no volumes: the data lives in verified snapshots.
+  The park and restore cycle and the snapshot retention replace DLM, which is
+  `DISABLED` (it keeps what it already took and rotates nothing).
+- How the cycle works, how to read a failure and how to recover by hand:
+  [Volume parking](#volume-parking-58), its
+  [error codes](#volume-parking-error-codes),
+  [Snapshot retention](#snapshot-retention) and
+  [Recover manually from a snapshot](#recover-manually-from-a-snapshot-human).
 
 ### Data attachment and boot
 
@@ -356,6 +370,330 @@ offline. After the first real restore, check on the host `lsblk`, `df -h /` and
 4. Check `findmnt -rn -o SOURCE,UUID --mountpoint /home/agent`, the expected UUID,
    a known persistent marker, runtime health and `make status` before resuming.
 
+## Volume parking (#58)
+
+Volume parking replaces the permanent data volume with snapshots: when the host
+stops, the root and data volumes are snapshotted, verified and deleted, and every
+start recreates them from the latest verified snapshots. It exists only with
+`enable_volume_parking = true` (off in prod until the activation step, #64);
+this runbook is the reference for operating it. Costs and the cycle diagram are
+in the [README](../README.md#volume-parking-cycle). The phone app side is in
+[control-app.md](control-app.md#volume-parking-62).
+
+### How the cycle works
+
+A **park** starts when EC2 reports `stopped`: both volumes are detached, snapshotted
+and, after the guard Lambda re-verifies everything, deleted. A **restore** starts
+with every `make up`, web app start, Shortcut or scheduled start: it creates the
+volumes from the newest verified snapshots, attaches them and starts the instance.
+A daily **reconcile** repairs a half-done cycle, parks live volumes left by a
+failed park and, last of all, applies the [snapshot retention](#snapshot-retention).
+See the diagram in the [README](../README.md#volume-parking-cycle).
+
+Where things live (`<name>` is the project name, `agent-host` by default):
+
+- Step Function `<name>-parking`, Lambdas `<name>-parking-ops`, `<name>-parking-guard`
+  and `<name>-parking-retention`, DynamoDB table `<name>-parking` (lock, state,
+  cycles and duration history).
+- EventBridge rules `<name>-parking-stopped` and `<name>-parking-reconcile`, and the
+  Recycle Bin retention rule for deleted cycle snapshots (7 days).
+- SSM parameters `/agent-host/config/volume_parking` (the pause switch) and
+  `/agent-host/config/parking_state_machine_arn`.
+
+Common commands (`<state-machine-arn>` comes from
+`terraform -chdir=envs/prod output -raw volume_parking_state_machine_arn`):
+
+```sh
+terraform -chdir=envs/prod output -raw volume_parking_state_machine_arn
+aws stepfunctions list-executions --state-machine-arn <state-machine-arn> --status-filter RUNNING
+aws stepfunctions list-executions --state-machine-arn <state-machine-arn> --status-filter FAILED --max-results 10
+aws dynamodb get-item --table-name agent-host-parking --consistent-read --key '{"pk":{"S":"lock"},"sk":{"S":"lock"}}'
+```
+
+A manual reconcile (the usual recovery action) and a manual restore:
+
+```sh
+aws stepfunctions start-execution --state-machine-arn <state-machine-arn> --name reconcile-manual-<yyyymmddThhmmssZ> --input '{"action":"reconcile","trigger":"manual"}'
+aws stepfunctions start-execution --state-machine-arn <state-machine-arn> --name restore-manual-<yyyymmddThhmmssZ> --input '{"action":"restore","requested_by":"manual"}'
+```
+
+`make up` is the normal restore retry. An empty lock item means nothing is running.
+
+### Phases
+
+The state is the instance tag `DataState`, `v=1 phase=<phase> progress=<0-100> ...`.
+`make status` prints it in the `data:` line; otherwise read it with:
+
+```sh
+aws ec2 describe-tags --filters Name=resource-id,Values=<instance-id> Name=key,Values=DataState
+```
+
+| DataState phase | Cycle | What happens | Typical duration |
+| --- | --- | --- | --- |
+| `restore:waiting` | restore | The restore waits for the lock (a park or reconcile is running) or for the instance to finish stopping | seconds, up to minutes |
+| `restore:creating` | restore | Volumes are created from the newest verified snapshots (or live ones are reused) | seconds to a few minutes |
+| `restore:attaching` | restore | Volumes are attached at `/dev/sda1` and `/dev/sdg` | seconds |
+| `restore:starting` | restore | The instance is started and waited until `running` | 1 to 3 minutes |
+| `park:detaching` | park | Root, then data, are detached from the stopped instance | seconds |
+| `park:snapshotting` | park | One snapshot per volume; `progress` follows the snapshots | minutes (the first one is full) |
+| `park:verifying` | park | The guard checks every condition and deletes the volumes; a restore can no longer preempt | under a minute |
+| `seed:snapshotting` | seed | Same snapshots, volumes stay attached (activation only) | minutes |
+| `seed:verifying` | seed | The guard verifies and tags the snapshots without deleting | under a minute |
+| `reconcile:inspecting` | reconcile | The daily check, a manual one, or the retention step at its end | seconds |
+| `parked` | park | Volumes deleted, verified snapshots hold the data | terminal |
+| `seeded` | seed | Snapshots verified, volumes kept | terminal |
+| `started` | restore | Volumes attached and instance started | terminal |
+| `attached` | restore, reconcile | Volumes attached, instance not started | terminal |
+| `aborted` | park | A restore preempted the park and reattached the same volumes | terminal |
+| `failed` | any | The cycle stopped; the tag also carries `at=<phase>` and `err=<code>` | terminal, see the error codes |
+
+The snapshot retention runs inside `reconcile:inspecting` and never changes the tag.
+No tag means volume parking never ran (live volumes, or before the seed).
+
+### Volume parking error codes
+
+A failed cycle ends `FAILED`, writes `phase=failed ... err=<code>` to `DataState`
+and sends one SNS alert. Every park failure leaves the volumes in place. The
+snapshot retention is separate: its failures only alert (see below).
+
+| Code | Volumes and data | What to do |
+| --- | --- | --- |
+| `invalid_input` | Nothing changed | Integration bug in the caller (CLI, app, schedule): check its version and logs |
+| `disabled` | Nothing changed (a skip, not a failure) | The `volume_parking` parameter is not `enabled`; the next apply restores it, see the [kill switch](#kill-switch-pause-parking-and-go-back-to-live-volumes-human) |
+| `lock_timeout` | Nothing changed by this execution | Another cycle held the lock for 20 minutes: list the RUNNING executions, wait or retry |
+| `lock_lost` | Stopped before deleting anything | Another execution took the lock: look for duplicates and run a manual reconcile |
+| `instance_not_stopped` | Nothing changed | Wait until the instance is `stopped` and retry |
+| `instance_started` | Volumes intact (maybe detached) | `make down`, wait for `stopped`, run a manual reconcile |
+| `unexpected_volumes` | Nothing changed | An extra device (for example the old `/dev/sdf`) is attached: inspect it, detach only after confirming it holds no data, never delete it |
+| `missing_tags` | Nothing changed | Tag the volumes as in the seed procedure, then run a reconcile |
+| `wrong_kms` | Nothing changed | A volume is not encrypted with the project key: it needs a human migration (open an issue) |
+| `detach_timeout` | Volumes intact | Check `describe-volumes` and run a manual reconcile; never force-detach a volume of a running instance |
+| `snapshot_error` | Volumes intact | Run a manual reconcile (it takes new snapshots); a human may delete the failed snapshot |
+| `snapshot_timeout` | Volumes intact | The snapshot may still complete; the next reconcile takes and verifies new ones |
+| `guard_rejected` | Volumes intact | Read the reasons in the SNS alert, fix the cause and run a reconcile |
+| `delete_failed` | Snapshot verified, volume still alive (it bills) | Run a manual reconcile |
+| `no_source_snapshot` | Nothing created | No verified snapshot and no live volume: [recover manually](#recover-manually-from-a-snapshot-human) |
+| `newer_unverified_snapshot` | Nothing created | A completed snapshot newer than the latest verified one exists: find its cycle and the alert that left it, then decide by hand (recover choosing a snapshot, or delete the unverified one after confirming; it goes to the Recycle Bin) |
+| `ambiguous_volumes` | Nothing changed | More than one live volume per role: keep the right one and remove the `AgentHostInstance` tag from the other after snapshotting it; never delete without a snapshot |
+| `size_too_small` | Nothing created | Raise `root_volume_gb` or `data_volume_gb` to at least the snapshot size, apply and retry |
+| `create_failed` | Snapshots untouched; maybe a volume in `error` | Retry `make up`; delete only an `error` volume that holds no data |
+| `available_timeout`, `attach_timeout` | New volumes may be left loose | Retry `make up` (it reattaches live volumes) or run a reconcile (it parks them) |
+| `start_failed`, `start_timeout` | Volumes attached (they bill) | Retry `make up`; on `InsufficientInstanceCapacity` wait; if you give up, run a reconcile to park them |
+| `aws_error` | Depends on the phase; never deletes | Read `Error.Code` in the alert (IAM, throttling) and retry |
+| `internal` | Never deletes | Read the logs of `/aws/lambda/<name>-parking-ops` and run a reconcile |
+
+#### Retention alerts
+
+The alert "agent-host snapshot retention needs attention" comes from the
+[snapshot retention](#snapshot-retention), not from the data cycle: the execution
+still succeeds and `DataState` is untouched.
+
+| Reason in the alert | Meaning | What to do |
+| --- | --- | --- |
+| `frozen:newer_unverified_snapshot` (or another `frozen:<code>`) | A role has an anomaly the restore would also reject; nothing of that role was deleted | Resolve the code in the table above (usually an unverified snapshot newer than the last verified one) |
+| `in_use` | AWS refused to delete a snapshot another resource uses | Tag it `AgentHostRetain=hold` or resolve the dependency |
+| `lock_lost`, `aws_error:<code>` | Another execution took the lock or AWS failed mid-run | Nothing to do: it is retried the next day |
+| `invalid_input`, `lock_not_owned`, `invalid_config`, `invariant` | A bug or a wrong variable; nothing was deleted | Open an issue with the execution link |
+
+### Snapshot retention
+
+The reconcile (daily at 09:00 UTC by default, and any manual reconcile) ends by
+deleting old cycle snapshots, per role (`root` and `data`). It keeps:
+
+- the newest verified snapshot (never deleted) and the one the next restore would choose;
+- the newest `volume_parking_keep_last` verified snapshots (default 3);
+- the newest verified snapshot of each of the last `volume_parking_keep_daily_days`
+  UTC days (default 7);
+- anything protected: snapshots listed in `last_verified_snapshots`, those of a cycle
+  in progress, those a live volume was created from, and any snapshot tagged
+  `AgentHostRetain` (any value).
+
+It never touches a snapshot that is not `completed` and verified, or that lacks the
+tags `AgentHostParking=cycle`, `ManagedBy=agent-host-parking`, `Project` and
+`AgentHostInstance`: DLM snapshots, manual ones and other projects' are ignored by
+construction. A role with a snapshot newer than its latest verified one is frozen
+and alerts. At most 20 snapshots are deleted per run, oldest first. It plans twice
+with fresh reads, checks it still owns the lock before each delete (it stops and
+leaves the rest for the next run if a restore is waiting) and rereads each snapshot
+right before deleting it. A reconcile that finds the lock busy skips it, and with
+the triggers off (kill switch) there is no daily retention.
+
+A deleted snapshot stays 7 days in the Recycle Bin, where it still bills. The rule
+of never deleting the latest verified snapshot does not depend on the Recycle Bin.
+
+Dry run: `volume_parking_retention_dry_run = true` plans and records without
+deleting. The last result (what was deleted or would be, kept counts, frozen roles
+and errors) is in the state item. If a run aborts after deleting something, the
+item still records what was deleted, plus an `aborted:<error>` entry in `errors`;
+if it aborts before deleting anything, the item keeps the previous run and the SNS
+alert is the only signal:
+
+```sh
+aws dynamodb get-item --table-name agent-host-parking --consistent-read --key '{"pk":{"S":"state"},"sk":{"S":"current"}}' --query Item.last_retention
+```
+
+Hold a snapshot (the seed, a validation, one recovered from the bin) and release it:
+
+```sh
+aws ec2 create-tags --resources <snapshot-id> --tags Key=AgentHostRetain,Value=hold
+aws ec2 delete-tags --resources <snapshot-id> --tags Key=AgentHostRetain
+```
+
+Recycle Bin: list, recover and protect right away so the next retention does not
+delete it again:
+
+```sh
+aws ec2 list-snapshots-in-recycle-bin
+aws ec2 restore-snapshot-from-recycle-bin --snapshot-id <snapshot-id>
+aws ec2 create-tags --resources <snapshot-id> --tags Key=AgentHostRetain,Value=hold
+```
+
+### Recover manually from a snapshot (human)
+
+First retry with the state machine: `make up`, or a manual restore (the second
+command above). Only if that cannot work:
+
+1. Stop the triggers (kill switch level 1 below) so nothing competes with you.
+2. Confirm the instance is `stopped`, no execution is RUNNING and the lock is free
+   (commands in [How the cycle works](#how-the-cycle-works)).
+3. Find the zone and the sizes:
+
+   ```sh
+   aws ec2 describe-instances --instance-ids <instance-id> --query 'Reservations[0].Instances[0].Placement.AvailabilityZone' --output text
+   terraform -chdir=envs/prod output -json volume_parking
+   ```
+
+4. Look for live volumes. If there is one per role, attach it (step 6) instead of
+   creating another; never duplicate a volume:
+
+   ```sh
+   aws ec2 describe-volumes --filters Name=tag:AgentHostInstance,Values=<instance-id> --query 'Volumes[].[VolumeId,State,Size,Tags[?Key==`AgentHostRole`]|[0].Value]' --output table
+   ```
+
+5. Choose, per role, the newest verified snapshot (repeat with `root`):
+
+   ```sh
+   aws ec2 describe-snapshots --owner-ids self --filters Name=tag:AgentHostInstance,Values=<instance-id> Name=tag:AgentHostRole,Values=data Name=tag:AgentHostParking,Values=cycle Name=status,Values=completed --query 'reverse(sort_by(Snapshots,&StartTime))[].[SnapshotId,StartTime,VolumeSize,Tags[?Key==`AgentHostVerified`]|[0].Value]' --output table
+   ```
+
+   Prefer one with `AgentHostVerified`. If a newer unverified one exists, understand
+   why before choosing. The snapshot must belong to this instance and the target size
+   must be at least its `VolumeSize`.
+6. Create and attach the volumes (root at `/dev/sda1`, data at `/dev/sdg`) with the
+   tags the state machine uses, so the next park recognizes them. Use the names of
+   `volume_parking.root_volume_name` and `data_volume_name` and the sizes of the
+   `volume_parking` output; the root takes `AgentHostRole=root` and `/dev/sda1`:
+
+   ```sh
+   aws ec2 create-volume --snapshot-id <snapshot-id> --availability-zone <az> --volume-type gp3 --size <data_volume_gb> --encrypted --kms-key-id alias/agent-host --tag-specifications 'ResourceType=volume,Tags=[{Key=Name,Value=agent-host-data},{Key=Project,Value=agent-host},{Key=ManagedBy,Value=agent-host-parking},{Key=AgentHostInstance,Value=<instance-id>},{Key=AgentHostRole,Value=data},{Key=AgentHostSourceSnapshot,Value=<snapshot-id>}]'
+   aws ec2 wait volume-available --volume-ids <volume-id>
+   aws ec2 attach-volume --volume-id <volume-id> --instance-id <instance-id> --device /dev/sdg
+   aws ec2 wait volume-in-use --volume-ids <volume-id>
+   ```
+
+7. Start the instance with `aws ec2 start-instances --instance-ids <instance-id>`,
+   then run `make status` and, on the host, check a known marker and
+   `findmnt -rn -o SOURCE,UUID,LABEL,SIZE --mountpoint /home/agent`.
+8. Re-enable the triggers. The next stop makes a normal park.
+
+Never delete snapshots during a recovery, never use a snapshot of another instance
+and always encrypt with the project key (`alias/<name>`).
+
+### Kill switch: pause parking and go back to live volumes (human)
+
+- **Level 1, immediate, no Terraform.** Disable both rules:
+
+  ```sh
+  aws events disable-rule --name agent-host-parking-stopped
+  aws events disable-rule --name agent-host-parking-reconcile
+  ```
+
+  A stop then leaves the volumes attached, there is no reconcile or retention, and
+  starts still go through the restore (which reuses live volumes). Undo it with
+  `aws events enable-rule` on both names or with the next apply. The design of #60
+  also allows setting the String parameter `/agent-host/config/volume_parking` to
+  anything but `enabled` in the Systems Manager console: park and reconcile then end
+  as `disabled`, and the next apply restores it.
+- **Level 2, persistent.** Set `volume_parking_triggers_enabled = false` in
+  `envs/prod/terraform.tfvars` and apply after review (an in-place update of the two
+  rules).
+- **Back to live volumes.** With level 1 or 2 active, `make up` restores once and from
+  then on the volumes stay alive at every stop. That costs about 10.40 USD/month for
+  130 GiB even while stopped. DLM stays disabled, so back up with a manual snapshot
+  without the cycle tags:
+
+  ```sh
+  aws ec2 create-snapshot --volume-id <volume-id> --description 'agent-host data manual' --tag-specifications 'ResourceType=snapshot,Tags=[{Key=Name,Value=agent-host-data-manual},{Key=Project,Value=agent-host}]'
+  ```
+
+  Do not use `create-snapshots --copy-tags-from-source`: it would copy
+  `AgentHostInstance` and `AgentHostRole`.
+- **Resume.** Re-enable the rules (or set `true` and apply) and run a manual reconcile
+  with the host stopped: it parks the live volumes.
+- **Full rollback to Terraform-managed volumes** is not automated. Do not set
+  `enable_volume_parking = false` on an activated deployment: the plan fails on
+  purpose because of `prevent_destroy` on the table and the Recycle Bin rule, and it
+  must not be forced. It needs a new issue (import the live volumes, re-enable DLM
+  and the `Snapshot=daily` tag) and human review.
+
+### Check for orphaned volumes and hidden costs
+
+With the host `parked` expect the following. Use the commands from time to time and
+after any failure:
+
+- Project volumes: none. One in `available` is an orphan: run a reconcile (it parks it)
+  instead of deleting it.
+
+  ```sh
+  aws ec2 describe-volumes --filters Name=tag:Project,Values=agent-host --query 'Volumes[].[VolumeId,State,Size,CreateTime,Tags[?Key==`AgentHostRole`]|[0].Value]' --output table
+  aws ec2 describe-volumes --filters Name=status,Values=available --output table
+  ```
+
+- Cycle snapshots: at most twice (`volume_parking_keep_last` plus
+  `volume_parking_keep_daily_days`), plus protected ones.
+
+  ```sh
+  aws ec2 describe-snapshots --owner-ids self --filters Name=tag:AgentHostParking,Values=cycle Name=tag:AgentHostInstance,Values=<instance-id> --query 'length(Snapshots)'
+  aws ec2 describe-snapshots --owner-ids self --filters Name=tag:Project,Values=agent-host --query 'Snapshots[].[SnapshotId,StartTime,VolumeSize,Tags[?Key==`AgentHostParking`]|[0].Value]' --output table
+  aws ec2 list-snapshots-in-recycle-bin
+  ```
+
+  The second command also lists the snapshots outside the cycle (DLM and the manual
+  ones of #53), which retention never touches. The Recycle Bin should only hold
+  what retention deleted in the last 7 days.
+- Failed executions and a stuck lock (commands in [How the cycle works](#how-the-cycle-works)),
+  and the last retention result, whose `errors` must be empty (previous section).
+- Volumes created with a volume initialization rate (fast start) only when someone
+  asked for it: [control-app.md](control-app.md#volume-parking-62).
+- Optionally, Cost Explorer grouped by `USAGE_TYPE` with the `Project` tag:
+  `EBS:VolumeUsage.gp3` should be about the running hours times 130 GiB, and
+  `EBS:SnapshotUsage` should match the [README estimate](../README.md#estimated-cost).
+
+### DLM and pre-parking snapshots
+
+With the flag on, the DLM policy is `DISABLED`, not removed: it keeps the snapshots it
+already took and rotates nothing. Retention and its IAM role never touch those
+snapshots (they carry no `AgentHostParking` tag), and they are not in the Recycle Bin,
+so deleting them is permanent. Delete them by hand only after the validation window
+of the activation (#64), suggested at 7 days, with at least two successful park and
+restore cycles and one verified snapshot per role:
+
+```sh
+aws ec2 describe-snapshots --owner-ids self --filters Name=tag:Snapshot,Values=daily Name=tag:Project,Values=agent-host --query 'Snapshots[].[SnapshotId,StartTime,VolumeId]' --output table
+aws ec2 describe-volumes --filters Name=snapshot-id,Values=<snapshot-id>
+aws ec2 delete-snapshot --snapshot-id <snapshot-id>
+```
+
+Check that no existing volume was created from a snapshot before deleting it, and
+delete them one by one.
+
+### Seed
+
+The activation procedure (tagging the live volumes and the first `seed` execution) is
+in [modules/parking/README.md](../modules/parking/README.md#seed-procedure-for-64).
+Tag the seed snapshots `AgentHostRetain=hold` during the validation of #64 and release
+them when it ends.
+
 ## First-use acceptance (human)
 
 These checks are pending until performed on the real host. Local tests do not
@@ -384,6 +722,11 @@ validate AWS/SSM timing, relay, pairing, actual metrics, snapshots or EC2 shutdo
 5. Reboot with EBS present and confirm mount precedes runtime. In a controlled
    mount-failure rehearsal, confirm runtime never starts/writes onto root,
    restore attachment/UUID and recover as above. Do not format during this test.
+6. With volume parking, accept the park and restore cycle on the real host as
+   described in the activation step (#64): two park/restore rounds, the phases in
+   [Volume parking](#phases), the checks of
+   [Check for orphaned volumes and hidden costs](#check-for-orphaned-volumes-and-hidden-costs)
+   and a retention dry run.
 
 ## Change the runtime
 
@@ -448,7 +791,8 @@ root and the unit uses `ProtectSystem=full`): this procedure is the supported pa
 On-demand `m7g.large` ≈ `estimated_hourly_usd` while running; no NAT, EIP or
 endpoints. EBS and snapshots bill while stopped. The budget alerts at 80 %
 actual and 100 % forecast when `alert_email` is set. The default monthly
-budget is $20 (stopped baseline about 7.50 USD).
+budget is $20 (stopped baseline about 7.50 USD with live volumes, about 2.70–3.00 USD with
+volume parking; see the [README](../README.md#estimated-cost)).
 
 Pass `alert_email` on every plan; see [Deploy](#deploy-plan-and-apply).
 
@@ -527,7 +871,13 @@ All items must hold; otherwise do not apply.
    Terraform` (forget, not destroy) and creates `aws_ebs_volume.data_v2` and
    `aws_volume_attachment.data_v2`; any destroy or replace of a volume or of the
    instance blocks the apply. See
-   [Shrink the data volume](#shrink-the-data-volume-53-human).
+   [Shrink the data volume](#shrink-the-data-volume-53-human). With volume parking,
+   the #63 apply with `enable_volume_parking = false` changes nothing (the module has
+   no resources and DLM stays `ENABLED`). Turning the flag on (#64) shows the new
+   retention Lambda, its log group, role and policy, in-place updates of the state
+   machine, of the Step Function and ops policies and of DLM (`state = "DISABLED"`),
+   and nothing else; any destroy or replace of the DynamoDB table, the Recycle Bin
+   rule, a volume or the instance blocks the apply.
 6. Redaction: never share plan output without redacting account IDs, ARNs and
    emails.
 
@@ -629,6 +979,12 @@ re-encrypted or deleted.
    the state, so it is ruled out without an explicit human decision.
 
 ## Shrink the data volume (#53, human)
+
+**Historical context.** This runbook applies only to hosts with live volumes. With
+volume parking the data size is `data_volume_gb` at every restore and the filesystem
+grows online (#61); EBS does not restore a snapshot onto a smaller volume
+(`size_too_small`), so shrinking the data with parking would need a copy like this
+one over restored volumes and a new issue.
 
 One-time migration of an already deployed host from the original 100 GiB data
 volume to the 30 GiB `aws_ebs_volume.data_v2`. EBS volumes cannot shrink in

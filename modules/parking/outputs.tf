@@ -8,6 +8,11 @@ output "state_machine_name" {
   value       = aws_sfn_state_machine.parking.name
 }
 
+output "retention_function_name" {
+  description = "Name of the snapshot retention Lambda (#63)."
+  value       = aws_lambda_function.retention.function_name
+}
+
 output "table_name" {
   description = "DynamoDB table with the lock, the state and the duration history."
   value       = aws_dynamodb_table.parking.name

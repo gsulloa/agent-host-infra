@@ -111,6 +111,25 @@ class SelectSnapshotTest(unittest.TestCase):
                 self.select(snaps)
             self.assertEqual(ctx.exception.code, "no_source_snapshot")
 
+    def test_select_snapshot_ignores_snapshots_outside_the_cycle(self):
+        verified = snapshot("data", "snap-v", verified="c", start=T0)
+        copied = snapshot("data", "snap-dlm", start=T0 + timedelta(hours=1),
+                          tags=tagset(Project="agent-host", AgentHostInstance=INSTANCE, AgentHostRole="data"))
+        self.assertEqual(self.select([verified, copied])["SnapshotId"], "snap-v")
+        other_manager = snapshot("data", "snap-m", start=T0 + timedelta(hours=1),
+                                 tags=tagset(Project="agent-host", ManagedBy="dlm", AgentHostParking="cycle",
+                                             AgentHostInstance=INSTANCE, AgentHostRole="data"))
+        self.assertEqual(self.select([verified, other_manager])["SnapshotId"], "snap-v")
+        # DLM copy_tags: every cycle tag but AgentHostParking, newer and never verified
+        dlm_copy = snapshot("data", "snap-copy", start=T0 + timedelta(hours=1),
+                            tags=tagset(Project="agent-host", ManagedBy="agent-host-parking",
+                                        AgentHostInstance=INSTANCE, AgentHostRole="data", AgentHostCycle="p-test"))
+        self.assertEqual(self.select([verified, dlm_copy])["SnapshotId"], "snap-v")
+        ours = snapshot("data", "snap-new", start=T0 + timedelta(hours=1))
+        with self.assertRaises(core.ParkingError) as ctx:
+            self.select([verified, ours])
+        self.assertEqual(ctx.exception.code, "newer_unverified_snapshot")
+
 
 def guard_world(**over):
     """A park cycle that satisfies every guard condition for the data role."""

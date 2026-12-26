@@ -3,10 +3,10 @@
 Step Function that parks the host volumes when the instance stops and restores
 them when it starts again (volume parking 2/6, #60, part of #58). The module
 only exists with `enable_volume_parking = true` (`count = 0` otherwise, so the
-flag-off plan has no changes). Nothing starts or stops it from the CLI, the
-remote start Lambda or the control app yet (#61); retention of the cycle
-snapshots, the DLM retirement and the cost table belong to #63, and turning the
-flag on in prod to #64.
+flag-off plan has no changes). The CLI, the remote start Lambda and the control
+app start it (#61, #62); the snapshot retention, DLM disabling, kill switch and
+the cost model and runbook belong to #63 (see [Retención](#retención-63)), and
+turning the flag on in prod to #64.
 
 ## What it creates
 
@@ -15,10 +15,11 @@ flag on in prod to #64.
 | `aws_sfn_state_machine.parking` | Standard workflow `${name}-parking` with `park`, `seed`, `restore` and `reconcile` branches (`state_machine.asl.json`) |
 | `aws_lambda_function.ops` | Decisions, pollers, state, lock and `DataState` (`lambda/parking/ops.py`) |
 | `aws_lambda_function.guard` | The only code that can delete a volume (`lambda/parking/guard.py`), concurrency 1 |
+| `aws_lambda_function.retention` | The only code that deletes snapshots (`lambda/parking/retention.py`), concurrency 1, run only by the reconcile (#63) |
 | `aws_dynamodb_table.parking` | Lock, state, per-cycle record and duration history (on-demand, CMK, PITR, deletion protection) |
 | `aws_cloudwatch_event_rule.stopped` / `.reconcile` | `stopped` event of the host starts `park`; a daily schedule starts `reconcile` |
 | `aws_rbin_rule.cycle_snapshots` | Keeps deleted cycle snapshots 7 days by tag |
-| four IAM roles | Step Function, ops, guard and EventBridge, each least privilege |
+| five IAM roles | Step Function, ops, guard, retention and EventBridge, each least privilege |
 
 ## How a volume is deleted
 
@@ -103,7 +104,7 @@ notified. Park and reconcile report `busy` when anything runs.
 ## Kill switches
 
 1. `enable_volume_parking = false`: the module does not exist.
-2. `triggers_enabled = false`: both EventBridge rules are `DISABLED`.
+2. `triggers_enabled = false` (prod: `volume_parking_triggers_enabled`): both EventBridge rules are `DISABLED`, so there is no automatic park, reconcile or retention.
 3. Without Terraform: set the SSM parameter `/agent-host/config/volume_parking` to anything
    other than `enabled`. Park, seed and reconcile finish as `disabled`; restore keeps
    working because recovering is always safe. The next apply restores the value.
@@ -139,7 +140,7 @@ validate-state-machine-definition` on the rendered definition.
 The table has `prevent_destroy` and deletion protection, and the Recycle Bin rule has
 `prevent_destroy`, so setting the flag back to `false` fails the plan on purpose. Turning
 parking off after it ran is a manual procedure (restore the volumes first, then remove the
-protections); the runbook is part of #63. Do not change the state machine mid-execution.
+protections); the runbook is in [docs/operations.md](../../docs/operations.md#kill-switch-pause-parking-and-go-back-to-live-volumes-human). Do not change the state machine mid-execution.
 
 ## Recycle Bin and its lock
 
@@ -150,13 +151,45 @@ Region-level rule would retain every snapshot of the account and Region, so the 
 intentionally **unlocked** and no lock variable exists. The owner may decide to add a
 locked Region-level rule separately (cost and blast radius reach other projects).
 
+## Retención (#63)
+
+El reconcile (diario, 09:00 UTC por defecto, y cualquier reconcile manual) termina con el estado
+`Retain`, que invoca la Lambda `${name}-parking-retention`. No corre en el park: un fallo de
+la limpieza nunca convierte un park exitoso en fallido ni alarga el lock que espera un restore.
+
+- **Regla, por rol (`root`, `data`):** conserva el último verificado, el que elegiría el
+  restore, los últimos `snapshot_keep_last` (3) verificados y el último de cada uno de los
+  últimos `snapshot_keep_daily_days` (7) días UTC. Borra como mucho `snapshot_retention_max_deletes` (20)
+  por ejecución, del más viejo al más nuevo.
+- **Nunca borra:** no verificados, no `completed`, snapshots de un ciclo en curso o listados en
+  `last_verified_snapshots`, el origen de un volumen existente, uno con el tag `AgentHostRetain`
+  ni nada sin `AgentHostParking=cycle` (DLM, manuales y de otros proyectos). Si un rol tiene un
+  snapshot más nuevo sin verificar, se congela y alerta.
+- **Seguridad:** planifica dos veces con lecturas frescas y borra la intersección, relee cada
+  snapshot y renueva el lock antes de borrarlo, y cada borrado queda 7 días en el Recycle Bin.
+  Un fallo publica una alerta SNS y la ejecución termina bien (`DataState` no cambia).
+- **Variables del módulo:** `snapshot_keep_last`, `snapshot_keep_daily_days`,
+  `snapshot_retention_max_deletes` y `snapshot_retention_dry_run` (planifica y registra sin
+  borrar). Prod expone `volume_parking_keep_last`, `volume_parking_keep_daily_days` y
+  `volume_parking_retention_dry_run`. El último resultado queda en `state/current.last_retention`.
+- **Rol `${name}-parking-retention`:** `ec2:DeleteSnapshot` solo sobre snapshots con los tags
+  `Project`, `ManagedBy`, `AgentHostParking=cycle`, `AgentHostInstance` y `AgentHostRole` y con
+  `AgentHostVerified`, con un `Deny` explícito para los que tienen `AgentHostRetain`; solo lee y
+  actualiza los ítems `lock` y `state` de la tabla.
+- Con el flag apagado no existe nada de esto. DLM queda `DISABLED` con el flag (ver
+  `modules/host`); sus snapshots previos se borran a mano en #64
+  ([procedimiento](../../docs/operations.md#dlm-and-pre-parking-snapshots)).
+
 ## Costs
 
 No fixed cost: everything is billed per use. A park is about 100 state transitions, a restore
-about 60 and the daily reconcile about 12 (the free tier covers 4000 a month); Lambdas and the
-on-demand table add well under one cent a month. Snapshots (the first one is full, the rest
-incremental) and restored volumes are the real cost; the complete table is part of #63.
-A restore that fails can leave volumes alive until the next reconcile (at most a day).
+about 60 and the daily reconcile about 15 (the free tier covers 4000 a month); Lambdas and the
+on-demand table add well under one cent a month, and the retention Lambda is one short invocation a
+day. Snapshots (the first one is full, the rest incremental) and restored volumes are the real cost,
+and the retention bounds them to about the last N plus one per day; each deleted snapshot also bills
+7 days in the Recycle Bin. The complete table is in the
+[README](../../README.md#estimated-cost). A restore that fails can leave volumes alive until the
+next reconcile (at most a day).
 
 ## IAM blast radius
 
@@ -167,6 +200,11 @@ A restore that fails can leave volumes alive until the next reconcile (at most a
   String parameters; describe its own executions. No delete, no secrets.
 - guard role: the only `ec2:DeleteVolume`, limited by project, instance and role tags and the zone;
   may only add `AgentHostVerified` to snapshots.
+- retention role (#63): the only `ec2:DeleteSnapshot` of the module, limited by the cycle tags and
+  `AgentHostVerified`, with a `Deny` for `AgentHostRetain`; no volume, tag or snapshot creation.
+  The worst case of a bug is deleting verified cycle snapshots (the last one included), which the
+  retention invariants, the two-reads plan, the cap of 20 per run, concurrency 1 and the 7-day
+  Recycle Bin all mitigate. The ops role also requires `AgentHostParking=cycle` to create volumes.
 - events role: `states:StartExecution` on this state machine.
 - KMS statements always carry `kms:ViaService`; `CreateGrant` also requires `kms:GrantIsForAWSResource`.
 - Describe calls on `*` expose metadata in read mode, as `remote_start` and `control_app` already do.
@@ -183,5 +221,6 @@ A restore that fails can leave volumes alive until the next reconcile (at most a
 ## Tests
 
 `tests/parking/` has the Python tests (`python3 -m unittest discover -s tests/parking -p '*_test.py' -t .`),
-the ASL linter and the local interpreter of the state machine; `tests/parking.tftest.hcl` (in this directory) is the
-mocked-provider `terraform test`; `tests/static/volume-parking-sfn.bats` has the static guards.
+the ASL linter and the local interpreter of the state machine (retention scenarios R1-R8 included);
+`tests/parking.tftest.hcl` (in this directory) is the mocked-provider `terraform test`;
+`tests/static/volume-parking-sfn.bats` and `tests/static/volume-parking-retention.bats` have the static guards.

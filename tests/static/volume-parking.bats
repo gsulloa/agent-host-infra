@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # Volume parking 1/6 (#59): the instance tolerates missing root/data volumes,
 # enable_volume_parking (default false) gates the managed data volume without
-# changing the flag-off plan, DLM stays untouched and the cycle sizes and the
+# changing the flag-off plan, DLM is disabled by the flag (#63) and the cycle sizes and the
 # contract output are published for #60-#64.
 
 bats_require_minimum_version 1.5.0
@@ -76,11 +76,10 @@ storage_ok() {
 	done
 	# Forgetting the live volume belongs to the activation step (#64).
 	awk '/^removed[ \t]*\{/ { f = 1 } f && /from[ \t]*=[ \t]*aws_(ebs_volume|volume_attachment)\.data_v2/ { bad = 1 } f && /^}/ { f = 0 } END { exit bad }' "$1" || return 1
-	# DLM keeps running whatever the flag.
+	# DLM is disabled while volume parking runs (#63), never removed.
 	d=$(tf_block "$1" 'resource "aws_dlm_lifecycle_policy" "daily" {')
 	[[ -n "$d" ]] || return 1
-	has 'state[[:space:]]*=[[:space:]]*"ENABLED"' "$d" || return 1
-	! has 'enable_volume_parking' "$d" || return 1
+	has '^[[:space:]]*state[[:space:]]*=[[:space:]]*var\.enable_volume_parking[[:space:]]*\?[[:space:]]*"DISABLED"[[:space:]]*:[[:space:]]*"ENABLED"[[:space:]]*$' "$d" || return 1
 	! has '^  (count|for_each)[[:space:]]*=' "$d"
 }
 
@@ -113,7 +112,7 @@ flag_ok() {
 	run ! instance_ok "$BATS_TEST_TMPDIR/compute.tf"
 }
 
-@test "the flag gates the data volume, moves it to [0] and leaves DLM alone" {
+@test "the flag gates the data volume, moves it to [0] and disables DLM" {
 	run storage_ok modules/host/storage.tf
 	[ "$status" -eq 0 ]
 	local f=modules/host/storage.tf
@@ -123,7 +122,9 @@ flag_ok() {
 	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
 	mutate $f 'to   = aws_ebs_volume.data_v2[0]' 'to   = aws_ebs_volume.data_v3[0]'
 	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
-	mutate $f 'state              = "ENABLED"' 'state              = var.enable_volume_parking ? "DISABLED" : "ENABLED"'
+	mutate $f 'state = var.enable_volume_parking ? "DISABLED" : "ENABLED"' 'state = "ENABLED"'
+	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
+	mutate $f 'state = var.enable_volume_parking ? "DISABLED" : "ENABLED"' 'state = "DISABLED"'
 	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
 	mutate $f 'execution_role_arn = aws_iam_role.dlm.arn' 'count = 1' 'resource "aws_dlm_lifecycle_policy" "daily" {'
 	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"

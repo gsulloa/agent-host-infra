@@ -396,7 +396,10 @@ def select_snapshot(snapshots, *, role, instance_id, project, kms_key_arn, max_s
         return (snap.get("State") == "completed" and snap.get("Encrypted")
                 and snap.get("KmsKeyId") == kms_key_arn
                 and tags.get(TAG_PROJECT) == project and tags.get(TAG_INSTANCE) == instance_id
-                and tags.get(TAG_ROLE) == role)
+                and tags.get(TAG_ROLE) == role
+                # Only the cycle's own snapshots: a snapshot with tags copied from a cycle
+                # volume (for example by DLM) is neither chosen nor a blocker (#63).
+                and tags.get(TAG_MANAGED_BY) == MANAGED_BY and tags.get(TAG_PARKING) == PARKING_VALUE)
 
     def key(snap):
         return (parse_time(snap["StartTime"]), snap["SnapshotId"])

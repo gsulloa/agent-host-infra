@@ -44,6 +44,40 @@ variable "enable_volume_parking" {
   default     = false
 }
 
+variable "volume_parking_triggers_enabled" {
+  description = "Volume parking kill switch (#63): false disables the stopped and daily reconcile rules (no automatic park, reconcile or snapshot retention). Manual executions still work."
+  type        = bool
+  default     = true
+}
+
+variable "volume_parking_keep_last" {
+  description = "Verified cycle snapshots always kept per role (#63)."
+  type        = number
+  default     = 3
+
+  validation {
+    condition     = var.volume_parking_keep_last == floor(var.volume_parking_keep_last) && var.volume_parking_keep_last >= 1 && var.volume_parking_keep_last <= 20
+    error_message = "volume_parking_keep_last must be a whole number between 1 and 20."
+  }
+}
+
+variable "volume_parking_keep_daily_days" {
+  description = "Days with one kept verified snapshot per role (#63)."
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.volume_parking_keep_daily_days == floor(var.volume_parking_keep_daily_days) && var.volume_parking_keep_daily_days >= 0 && var.volume_parking_keep_daily_days <= 35
+    error_message = "volume_parking_keep_daily_days must be a whole number between 0 and 35."
+  }
+}
+
+variable "volume_parking_retention_dry_run" {
+  description = "Plan snapshot retention without deleting (#63)."
+  type        = bool
+  default     = false
+}
+
 variable "data_volume_gb" {
   description = "Persistent data EBS volume size in GiB. EBS cannot shrink in place: lowering it on a deployed host needs a new volume and a data copy (docs/operations.md)."
   type        = number

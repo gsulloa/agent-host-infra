@@ -10,8 +10,9 @@ without understanding why; see the
 ## Requirements
 
 - An AWS account and credentials allowed to create IAM roles, KMS keys, S3
-  buckets, VPC, EC2, Lambda, SSM, CloudWatch, EventBridge, SNS, Budgets and Data
-  Lifecycle Manager resources. Select them with `AWS_PROFILE=<profile>` or your
+  buckets, VPC, EC2, Lambda, SSM, CloudWatch, EventBridge, EventBridge Scheduler,
+  SNS, Budgets and Data Lifecycle Manager resources, plus Step Functions,
+  DynamoDB and Recycle Bin rules when you enable volume parking. Select them with `AWS_PROFILE=<profile>` or your
   usual credential chain, and confirm the account with
   `aws sts get-caller-identity` before planning.
 - Terraform 1.11.x (`.terraform-version` pins 1.11.4).
@@ -33,8 +34,13 @@ environment looks up the KMS alias `alias/<name>` and the bucket
 | `bootstrap/terraform.tfvars` | `state_noncurrent_version_days` | Default 30 (whole number, 7–90): days a replaced Terraform state version is kept before S3 deletes it ([bootstrap/README.md](../bootstrap/README.md#recursos-y-costo)). |
 | `envs/prod/terraform.tfvars` | `region`, `name`, `arch`, `instance_type` | Committed, non-secret defaults. |
 | `envs/prod/terraform.tfvars` | `instance_hourly_usd` | Reference price for cost output; update it when you change region or instance type. |
-| `envs/prod/terraform.tfvars` | `root_volume_gb`, `data_volume_gb` | Storage is the main cost while stopped. `data_volume_gb` is a whole number ≥ 20 (default 30). EBS never shrinks in place: on a deployed host follow [Shrink the data volume](operations.md#shrink-the-data-volume-53-human). |
-| `envs/prod/terraform.tfvars` | `enable_volume_parking` | Volume parking (#58), default false. Leave it false: the activation step (#64) flips it together with data_volume_gb = 100. |
+| `envs/prod/terraform.tfvars` | `root_volume_gb`, `data_volume_gb` | Storage is the main cost while stopped. `data_volume_gb` is a whole number ≥ 20 (default 30). EBS never shrinks in place: on a deployed host follow [Shrink the data volume](operations.md#shrink-the-data-volume-53-human). With volume parking it is the size at every restore (100 in the activation step, #64) and the filesystem grows online. |
+| `envs/prod/terraform.tfvars` | `enable_volume_parking` | Volume parking (#58), default false. Leave it false until the activation step (#64), which flips it together with `data_volume_gb = 100`. With true, read the costs in the [README](../README.md#volume-parking-enable_volume_parking--true-58) and the [runbook](operations.md#volume-parking-58). |
+| `envs/prod/terraform.tfvars` | `volume_parking_triggers_enabled` | Kill switch (#63), default true. `false` disables the stopped and daily reconcile rules: no automatic park, reconcile or snapshot retention; manual executions and restores still work ([kill switch](operations.md#kill-switch-pause-parking-and-go-back-to-live-volumes-human)). |
+| `envs/prod/terraform.tfvars` | `volume_parking_keep_last`, `volume_parking_keep_daily_days` | Snapshot retention window per role (#63): the newest verified snapshots always kept (1–20, default 3) and one per UTC day for that many days (0–35, default 7). |
+| `envs/prod/terraform.tfvars` | `volume_parking_retention_dry_run` | Plans and records the retention without deleting (#63), default false; use it the first week after activation ([retention](operations.md#snapshot-retention)). |
+| `envs/prod/terraform.tfvars` | `control_app_schedule_max_days` | Farthest day the phone app can schedule a start (#62, default 7). |
+| `envs/prod/terraform.tfvars` | `volume_init_usd_per_gib` | Price per initialized GiB for the phone app's fast start estimate (#62, default `null`: not configured). Check the EBS pricing page before setting it. |
 | `envs/prod/terraform.tfvars` | `idle_minutes`, `max_uptime_hours`, `monthly_budget_usd` | Shutdown and budget behavior. |
 | `envs/prod/terraform.tfvars` | `enable_remote_start`, `enable_control_app` | Phone start shortcut and phone web app. |
 | `envs/prod/terraform.tfvars` | `agent_clis`, `agent_host_runtime` | Installed agent CLIs and the runtime adapter under `host/runtimes/`. |
@@ -145,7 +151,8 @@ across stop/start, automatic idle stop, mount ordering and alert delivery.
 ## Stopping costs and teardown
 
 A stopped host still pays for EBS, snapshots, the KMS key and alarms (about 7.50
-USD/month with defaults; see the [README](../README.md#estimated-cost)). The
+USD/month with defaults, or about 2.70–3.00 USD/month with volume parking, where
+only snapshots bill; see the [README](../README.md#estimated-cost)). The
 instance, data volume, KMS key and buckets are protected by
 `prevent_destroy` and the instance by termination protection. Removing them is a
 deliberate, reviewed human operation that this repository does not automate.

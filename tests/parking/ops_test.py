@@ -3,7 +3,7 @@ import unittest
 from datetime import timedelta
 
 from tests.parking.fakeaws import FakeWorld, lock_item
-from tests.parking.builders import INSTANCE, KMS, T0
+from tests.parking.builders import INSTANCE, KMS, T0, role_tags
 import ops
 import parking_core as core
 
@@ -156,6 +156,20 @@ class InspectTest(OpsCase):
         cycle_id, execution = self.start({"action": "restore"})
         plan = self.run_op("inspect", cycle_id=cycle_id, execution_id=execution)
         self.assertEqual((plan["next"], plan["root"]["size_gb"], plan["data"]["size_gb"]), ("restore", 30, 100))
+
+    def test_restore_lists_only_cycle_snapshots_and_ignores_copied_tags(self):
+        self.world.park_manually()
+        verified = {s["SnapshotId"] for s in self.world.snapshots.values()}
+        for role in core.ROLES:  # DLM copy_tags: every cycle tag but AgentHostParking, newer, never verified
+            self.world.snapshots[f"snap-copy-{role}"] = {
+                **self.world.snapshots[sorted(verified)[0]], "SnapshotId": f"snap-copy-{role}",
+                "StartTime": T0, "VolumeSize": 30 if role == "root" else 100,
+                "Tags": role_tags(role, ManagedBy="agent-host-parking", AgentHostCycle="p-copy")}
+        cycle_id, execution = self.start({"action": "restore"})
+        plan = self.run_op("inspect", cycle_id=cycle_id, execution_id=execution)
+        self.assertEqual(plan["next"], "restore")
+        flt = [c["args"]["Filters"] for c in self.world.calls("describe_snapshots")][-1]
+        self.assertIn({"Name": "tag:AgentHostParking", "Values": ["cycle"]}, flt)
 
     def test_waits_for_a_stopping_instance_then_gives_up(self):
         self.world.force_instance_state("stopping")

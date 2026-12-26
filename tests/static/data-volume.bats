@@ -194,12 +194,32 @@ old_refs() {
 	run ! budget_ok "$BATS_TEST_TMPDIR/terraform.tfvars" README.md
 }
 
+# Prints the README subsection whose heading starts with "### $1", up to the next heading.
+readme_section() {
+	awk -v h="### $1" 'index($0, h) == 1 { f = 1; next } f && /^##/ { exit } f' "$2"
+}
+
+# Succeeds when the README $1 documents the live and parking storage costs separately.
+cost_ok() {
+	local live park
+	live=$(readme_section 'Live volumes (' "$1")
+	park=$(readme_section 'Volume parking (' "$1")
+	grep -qF '60 GiB × 0.08' <<<"$live" || return 1
+	grep -qF '4.80' <<<"$live" || return 1
+	! grep -qF '130 GiB' <<<"$live" || return 1
+	! grep -qF '100 GiB data' <<<"$live" || return 1
+	grep -qF '130 GiB' <<<"$park" || return 1
+	grep -qF '2.70–3.00' <<<"$park" || return 1
+	! grep -qF '60 GiB × 0.08' <<<"$park"
+}
+
 @test "documented storage cost matches the default sizes" {
-	grep -qF '60 GiB × 0.08' README.md
-	grep -qF '4.80' README.md
-	run ! grep -qF '130 GiB' README.md
-	run ! grep -qF '100 GiB data' README.md
+	cost_ok README.md
 	grep -qF 'about 7.50' docs/deployment.md
+	local live_line
+	live_line=$(grep -nF '### Live volumes (' README.md | cut -d: -f1)
+	awk -v n="$live_line" '{ print } NR == n { print "130 GiB" }' README.md >"$BATS_TEST_TMPDIR/README.md"
+	run ! cost_ok "$BATS_TEST_TMPDIR/README.md"
 }
 
 # Prints the shrink runbook section of the operations doc $1.
@@ -272,23 +292,23 @@ invert_rollback_b() {
 	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
 	mutate $f 'RefuseManualStart=yes' 'X' '  printf'
 	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
-	mutate $f 'rm -f /run/systemd/system/agent-host-runtime.service.d/53-migration.conf' 'true'
+	mutate $f 'rm -f /run/systemd/system/agent-host-runtime.service.d/53-migration.conf' 'true' '## Shrink the data volume'
 	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
-	mutate $f 'systemctl show -p RefuseManualStart' 'systemctl is-active'
+	mutate $f 'systemctl show -p RefuseManualStart' 'systemctl is-active' '## Shrink the data volume'
 	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
-	mutate $f 'alias/agent-host --tag' 'alias/wrong --tag'
+	mutate $f 'alias/agent-host --tag' 'alias/wrong --tag' '## Shrink the data volume'
 	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
 	mutate $f 'Key=Project,Value=agent-host},' '' "  'ResourceType=volume"
 	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
-	mutate $f '`make down`, wait' 'wait'
+	mutate $f '`make down`, wait' 'wait' '## Shrink the data volume'
 	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
 	invert_rollback_b $f
 	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
-	mutate $f 'e2label "$OLD_DEV" agent-host-old' 'true'
+	mutate $f 'e2label "$OLD_DEV" agent-host-old' 'true' '## Shrink the data volume'
 	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
-	mutate $f 'make hold ARGS=3h' 'make hold'
+	mutate $f 'make hold ARGS=3h' 'make hold' '## Shrink the data volume'
 	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
-	mutate $f 'systemctl stop agent-host-runtime.service' 'systemctl mask --runtime --now agent-host-runtime.service'
+	mutate $f 'systemctl stop agent-host-runtime.service' 'systemctl mask --runtime --now agent-host-runtime.service' '## Shrink the data volume'
 	run ! runbook_ok "$BATS_TEST_TMPDIR/operations.md"
 }
 

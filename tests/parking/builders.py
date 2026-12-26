@@ -46,7 +46,7 @@ def instance(state="stopped", launch=None, mappings=None):
 
 def snapshot(role, sid=None, *, vid=None, start=None, state="completed", progress="100%", size=None,
              kms=KMS, encrypted=True, verified=None, cycle="p-test", tags=None):
-    extra = {"AgentHostCycle": cycle}
+    extra = {"ManagedBy": "agent-host-parking", "AgentHostParking": "cycle", "AgentHostCycle": cycle}
     if verified:
         extra["AgentHostVerified"] = verified
     return {"SnapshotId": sid or f"snap-{role}0000000001", "VolumeId": vid or "vol-%s000000000001" % role,

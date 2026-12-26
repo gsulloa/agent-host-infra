@@ -197,6 +197,12 @@ module "parking" {
   volume_parking   = module.host.volume_parking
   alerts_topic_arn = module.host.alerts_topic_arn
   tags             = local.common_tags
+
+  # Kill switch and snapshot retention (#63).
+  triggers_enabled           = var.volume_parking_triggers_enabled
+  snapshot_keep_last         = var.volume_parking_keep_last
+  snapshot_keep_daily_days   = var.volume_parking_keep_daily_days
+  snapshot_retention_dry_run = var.volume_parking_retention_dry_run
 }
 
 # make up discovers the restore state machine here (#61); only with the flag.

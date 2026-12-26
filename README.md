@@ -19,8 +19,11 @@ makes the VM behave like a laptop that sleeps:
 
 - **Pay for compute only while agents work.** An idle watcher stops the instance
   after `idle_minutes` without activity, with a warning five minutes before.
-- **Keep the work.** Repositories, sessions and agent logins live on a separate,
-  encrypted `gp3` data volume with daily snapshots; stop/start loses nothing.
+- **Keep the work.** Repositories, sessions and agent logins live in a separate,
+  encrypted `gp3` data volume. With live volumes (the default) daily DLM snapshots
+  back it up; with volume parking the root and data volumes are saved as verified
+  snapshots every time the host stops and recreated when it starts. Stop/start
+  loses nothing either way.
 - **Nothing listens on the internet.** The security group has no inbound rules;
   administration goes through SSM Session Manager and the runtime is reached
   through its outbound relay or an SSM port forward.
@@ -42,7 +45,10 @@ flowchart LR
             host["EC2 host, Ubuntu 24.04 arm64<br/>IMDSv2 only, egress-only security group<br/>runtime, agent CLIs, idle watcher"]
         end
         ebs[("EBS gp3 data volume<br/>/home/agent, CMK-encrypted")]
-        dlm["Data Lifecycle Manager<br/>daily snapshots, keep 7"]
+        dlm["Data Lifecycle Manager<br/>daily snapshots, live volumes only"]
+        sfn["Step Functions volume parking<br/>park, restore, daily reconcile, retention"]
+        snaps[("EBS snapshots<br/>root and data, CMK")]
+        rbin["Recycle Bin<br/>deleted cycle snapshots, 7 days"]
         ssm["Systems Manager<br/>Session Manager, Run Command,<br/>Parameter Store SecureStrings"]
         artifacts[("S3 artifacts<br/>content-addressed host bundle")]
         tfstate[("S3 Terraform state")]
@@ -68,6 +74,12 @@ flowchart LR
     lcontrol -->|"three fixed SSM documents"| ssm
     host --- ebs
     dlm -->|snapshots| ebs
+    events -->|"stopped"| sfn
+    lstart -->|"restore"| sfn
+    lcontrol -->|"restore, schedule"| sfn
+    sfn -->|"create, attach, start"| host
+    sfn -->|"snapshot, verify, delete volumes"| snaps
+    snaps -.-> rbin
     host -->|"bundle at boot"| artifacts
     host -->|"config and secrets"| ssm
     host -->|"heartbeat every 60 s"| cw
@@ -86,6 +98,7 @@ flowchart LR
 | `modules/host` | The EC2 instance, its IAM role, the persistent data volume and snapshot policy, SSM parameters, the host bundle upload, alarms, the alerts topic and the monthly budget. |
 | `host/` | What runs on the instance: a provisioner that downloads the bundle by hash, materializes secrets, mounts the data volume, installs pinned agent CLIs and the runtime, plus the idle watcher (systemd timer). |
 | `host/runtimes/<name>` | Runtime adapters behind a small [contract](docs/runtimes.md) (`install`, `health`, `activity`, `connect`, `pre-stop`...). Terraform reads the manifest; the generic layers never name a runtime. |
+| `modules/parking` | Optional volume parking (`enable_volume_parking`): the Step Function that parks the root and data volumes as verified snapshots when the host stops and restores them when it starts, the guard that alone can delete a volume, the snapshot retention and the Recycle Bin rule. |
 | `modules/remote_start` | Start-only Lambda behind a Function URL for a one-tap phone shortcut. |
 | `modules/control_app` | Phone web app (PWA) to see status, start, stop, hold and pin the host. |
 | `bootstrap/` | One-time root: Terraform state bucket, artifacts bucket, KMS key and inert GitHub OIDC roles for a future CI. |
@@ -125,6 +138,37 @@ stateDiagram-v2
 Details, logs and recovery: [docs/operations.md](docs/operations.md). Phone
 control: [docs/control-app.md](docs/control-app.md) and
 [docs/remote-start.md](docs/remote-start.md).
+
+### Volume parking cycle
+
+With `enable_volume_parking = true` the volumes do not exist while the host is
+stopped:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Parked
+    Parked --> Restoring: make up, web app, Shortcut or schedule
+    Restoring --> Running: volumes from the latest verified snapshots, attached, started
+    Running --> Detaching: EC2 stopped
+    Detaching --> Snapshotting: root, then data detached
+    Snapshotting --> Verifying: snapshots completed
+    Verifying --> Parked: guard checks pass, volumes deleted
+    Snapshotting --> Running: start requested, park aborted, volumes reattached
+    Detaching --> LiveVolumes: failure, SNS alert
+    Snapshotting --> LiveVolumes: failure, SNS alert
+    Verifying --> LiveVolumes: guard rejects, SNS alert
+    LiveVolumes --> Detaching: daily reconcile or manual retry
+    Parked --> Parked: daily reconcile and snapshot retention
+```
+
+- A park starts when EC2 reports `stopped`; a restore starts with every `make up`,
+  web app start, Shortcut or scheduled start; the reconcile runs daily and by hand.
+- No volume is deleted without a `completed`, verified snapshot of that same volume
+  taken after the stop; any failure leaves the volumes in place and alerts.
+- The phase lives in the `DataState` instance tag (`make status` prints it) and the
+  failure codes are in the runbook.
+- Runbook, recovery and the kill switch:
+  [docs/operations.md](docs/operations.md#volume-parking-58).
 
 ## Design decisions
 
@@ -196,10 +240,13 @@ control: [docs/control-app.md](docs/control-app.md) and
 ## Estimated cost
 
 Assumptions: `us-east-1`, on-demand Linux list prices at the time of writing,
-default variables (`m7g.large`, 30 GiB root and 30 GiB data `gp3`), control app
-and remote start enabled, host CloudWatch Logs disabled. Verify with the AWS
-Pricing Calculator for your region and date; figures exclude taxes, internet
-egress beyond the free allowance and any LLM subscriptions or API usage.
+default variables (`m7g.large`, 30 GiB root and 30 GiB data `gp3` with live
+volumes), control app and remote start enabled, host CloudWatch Logs disabled.
+Every figure is an **estimate**: verify with the AWS Pricing Calculator for your
+region and date; they exclude taxes, internet egress beyond the free allowance
+and any LLM subscriptions or API usage. Two storage models are priced below.
+
+### Live volumes (default, enable_volume_parking = false)
 
 Fixed monthly cost, also while stopped:
 
@@ -245,6 +292,49 @@ Notes:
 - For comparison, a NAT gateway alone costs about 33 USD/month before data
   processing, and the three interface endpoints SSM needs in a private subnet
   cost about 22 USD/month per availability zone.
+
+### Volume parking (enable_volume_parking = true, #58)
+
+With volume parking no EBS volume exists while the host is stopped: the root and
+data volumes are saved as snapshots and recreated at every start. The activation
+step (#64) also raises the data volume to 100 GiB, which is cheap because the
+volumes only bill while they exist. Fixed monthly cost while stopped:
+
+| Item | Basis | USD/month |
+| --- | --- | --- |
+| Cycle snapshots (root and data) | Billed on unique used blocks, not volume size: about 8–12 GiB across the retained snapshots (root ~4–6 GiB, data in use, daily changes) and the 7-day Recycle Bin × 0.05 | ~0.40–0.60 |
+| KMS customer managed key | 1 key | 1.00 |
+| CloudWatch alarms | 2 metric alarms, 1 composite alarm, 1 control app alarm | ~0.80 |
+| Lambda, Step Functions, DynamoDB (on-demand, PITR), SNS, S3, EventBridge, SSM, Lambda logs | light personal use; the state machine and the daily reconcile stay inside the free transitions | ~0.50–0.60 |
+| **Stopped baseline** | | **~2.70–3.00** |
+
+While running: compute and IPv4 as above (≈ 0.088 USD/hour) plus the root
+(30 GiB) and data (100 GiB) `gp3` volumes, which exist only while the host runs:
+130 GiB × 0.08 / 730 ≈ 0.014 USD/hour, so ≈ **0.102 USD/hour**. Each stop adds an
+incremental snapshot (cents) and the volumes live until the park deletes them
+(minutes).
+
+| Usage pattern | Running hours/month | Running cost | Total ≈ USD/month | Live volumes, for comparison |
+| --- | --- | --- | --- | --- |
+| Stopped all month | 0 | 0 | 2.70–3.00 | 7.50 |
+| Light: 2 h on 10 days | 20 | 2.04 | 5 | 9 |
+| Typical: 4 h on 22 workdays | 88 | 8.98 | 12 | 15 |
+| Heavy: 8 h on 22 workdays | 176 | 17.95 | 21 | 23 |
+| Always on (pinned 24/7) | 730 | 74.46 | 77 | 72 |
+
+- All figures are estimates at list prices in `us-east-1`. The snapshot line depends
+  on the data really in use and on how much it changes: every 10 GiB of used data adds
+  about 0.50 USD/month, and the first snapshot after the migration is a full one.
+- Always on costs **more** than with live volumes because the data volume is 100 GiB
+  instead of 30: pinning the host is the one pattern where parking does not pay.
+- The fast start of the control app (a volume initialization rate) is billed
+  separately per initialized GiB and is off by default:
+  [docs/control-app.md](docs/control-app.md#volume-parking-62).
+- Bounded mistakes: a park that fails leaves 130 GiB alive, about 0.35 USD/day, until
+  the daily reconcile or a human parks them. Without the retention (kill switch) the
+  snapshots only grow by the blocks changed per cycle.
+- How to check the real cost and look for orphaned volumes:
+  [docs/operations.md](docs/operations.md#check-for-orphaned-volumes-and-hidden-costs).
 
 ## Deploy to your own account
 
@@ -348,6 +438,10 @@ Contract and model policy (written in Spanish):
   runbook in [docs/operations.md](docs/operations.md#migrate-secrets-out-of-the-terraform-state-18-human)). The state bucket
   is private, versioned and encrypted with the project key, and
   expires replaced state versions after 30 days by default (#48).
+- **Volume parking reads from snapshots.** The first start after a park loads
+  blocks lazily from the snapshot, so the disks are slower until they are warm
+  (the optional fast start trades money for speed). A pinned host is not backed
+  up until it stops.
 - **Optional features not implemented:** Tailscale is documented but disabled.
 - **Cost figures are estimates** based on list prices and the assumptions above.
 
@@ -358,12 +452,14 @@ bootstrap/              state and artifacts buckets, KMS key, inert GitHub OIDC 
 envs/prod/              the single environment: network, host, remote start, control app
 modules/network/        VPC, public subnet, egress-only security group
 modules/host/           instance, IAM, SSM parameters, data volume, snapshots, alarms, budget
+modules/parking/        volume parking: Step Function, guard, snapshot retention, state table
 modules/remote_start/   start-only Lambda behind a Function URL
 modules/control_app/    phone web app Lambda, fixed SSM documents, auth-failure alarm
 host/core/              provisioner, secrets, data mount, bundle fetcher, idle watcher, setup
 host/agents/            pinned installers for git, claude-code, codex, gh and openspec
 host/runtimes/          runtime adapters: contract template and Paseo
 lambda/                 start, heartbeat-stop and control app handlers (Python 3.12)
+lambda/parking/         volume parking handlers: ops, guard and snapshot retention
 bin/agent-host          local CLI behind the make targets
 scripts/                local quality gate and helpers
 tests/                  hermetic Bats, Python and Node tests
@@ -375,7 +471,7 @@ docs/                   deployment, operations, development and feature guides
 | Document | Contents |
 | --- | --- |
 | [docs/deployment.md](docs/deployment.md) | Deploy to your own AWS account |
-| [docs/operations.md](docs/operations.md) | CLI, idle shutdown, hold and pin, secrets, snapshots, recovery, runtime upgrades |
+| [docs/operations.md](docs/operations.md) | CLI, idle shutdown, hold and pin, secrets, snapshots, volume parking runbook, recovery, runtime upgrades |
 | [docs/control-app.md](docs/control-app.md) | Phone web app: activation, pairing, security, cost |
 | [docs/remote-start.md](docs/remote-start.md) | One-tap start from an iOS Shortcut |
 | [docs/runtimes.md](docs/runtimes.md) | Runtime adapter contract and how to add one |

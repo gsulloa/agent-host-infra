@@ -80,7 +80,7 @@ resource "aws_iam_role_policy" "ops" {
         Action   = ["ec2:CreateVolume"]
         Resource = [local.snapshot_arns]
         Condition = {
-          StringEquals = local.resource_tag_match
+          StringEquals = merge(local.resource_tag_match, { "ec2:ResourceTag/AgentHostParking" = "cycle" })
           Null         = { "ec2:ResourceTag/AgentHostVerified" = "false" }
         }
       },

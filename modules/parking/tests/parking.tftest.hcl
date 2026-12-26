@@ -202,6 +202,81 @@ run "defaults" {
     condition     = aws_cloudwatch_event_rule.reconcile.schedule_expression == "cron(0 9 * * ? *)"
     error_message = "The reconcile runs once a day by default."
   }
+
+  # Snapshot retention (#63): one function, one role, tag-scoped deletes.
+  assert {
+    condition = (aws_lambda_function.retention.handler == "retention.handler" && aws_lambda_function.retention.runtime == "python3.12"
+      && one(aws_lambda_function.retention.architectures) == "arm64" && aws_lambda_function.retention.reserved_concurrent_executions == 1
+    && aws_lambda_function.retention.kms_key_arn == var.volume_parking.kms_key_arn)
+    error_message = "The retention function is arm64 python3.12, capped at one execution and encrypted with the CMK."
+  }
+
+  assert {
+    condition = (aws_lambda_function.retention.environment[0].variables.KEEP_LAST == "3" && aws_lambda_function.retention.environment[0].variables.KEEP_DAILY_DAYS == "7"
+      && aws_lambda_function.retention.environment[0].variables.MAX_DELETES == "20" && aws_lambda_function.retention.environment[0].variables.RETENTION_DRY_RUN == "0"
+      && aws_lambda_function.retention.environment[0].variables.INSTANCE_ID == "i-0123456789abcdef0"
+    && aws_lambda_function.retention.environment[0].variables.TABLE_NAME == "agent-host-parking")
+    error_message = "Retention keeps 3 and a daily one for 7 days, deletes up to 20, and is not a dry run by default."
+  }
+
+  assert {
+    condition = (
+      [for s in jsondecode(aws_iam_role_policy.retention.policy).Statement : s if s.Sid == "DeleteExpiredVerifiedCycleSnapshots"][0].Action == ["ec2:DeleteSnapshot"]
+      && [for s in jsondecode(aws_iam_role_policy.retention.policy).Statement : s if s.Sid == "DeleteExpiredVerifiedCycleSnapshots"][0].Condition.StringEquals["ec2:ResourceTag/Project"] == "agent-host"
+      && [for s in jsondecode(aws_iam_role_policy.retention.policy).Statement : s if s.Sid == "DeleteExpiredVerifiedCycleSnapshots"][0].Condition.StringEquals["ec2:ResourceTag/ManagedBy"] == "agent-host-parking"
+      && [for s in jsondecode(aws_iam_role_policy.retention.policy).Statement : s if s.Sid == "DeleteExpiredVerifiedCycleSnapshots"][0].Condition.StringEquals["ec2:ResourceTag/AgentHostParking"] == "cycle"
+      && [for s in jsondecode(aws_iam_role_policy.retention.policy).Statement : s if s.Sid == "DeleteExpiredVerifiedCycleSnapshots"][0].Condition.StringEquals["ec2:ResourceTag/AgentHostInstance"] == "i-0123456789abcdef0"
+      && [for s in jsondecode(aws_iam_role_policy.retention.policy).Statement : s if s.Sid == "DeleteExpiredVerifiedCycleSnapshots"][0].Condition.StringEquals["ec2:ResourceTag/AgentHostRole"] == ["root", "data"]
+      && [for s in jsondecode(aws_iam_role_policy.retention.policy).Statement : s if s.Sid == "DeleteExpiredVerifiedCycleSnapshots"][0].Condition.Null["ec2:ResourceTag/AgentHostVerified"] == "false"
+      && [for s in jsondecode(aws_iam_role_policy.retention.policy).Statement : s if s.Sid == "DeleteExpiredVerifiedCycleSnapshots"][0].Resource == ["arn:aws:ec2:us-east-1::snapshot/*"]
+    )
+    error_message = "Retention may delete only verified cycle snapshots of this project and instance."
+  }
+
+  assert {
+    condition = (
+      [for s in jsondecode(aws_iam_role_policy.retention.policy).Statement : s if s.Sid == "NeverDeleteHeldSnapshots"][0].Effect == "Deny" && [for s in jsondecode(aws_iam_role_policy.retention.policy).Statement : s if s.Sid == "NeverDeleteHeldSnapshots"][0].Action == ["ec2:DeleteSnapshot"]
+      && [for s in jsondecode(aws_iam_role_policy.retention.policy).Statement : s if s.Sid == "NeverDeleteHeldSnapshots"][0].Condition.Null["ec2:ResourceTag/AgentHostRetain"] == "false"
+    )
+    error_message = "A snapshot tagged AgentHostRetain can never be deleted by retention."
+  }
+
+  assert {
+    condition = (
+      [for s in jsondecode(aws_iam_role_policy.retention.policy).Statement : s if s.Sid == "LockAndStateItems"][0].Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"] == ["lock", "state"]
+      && alltrue(flatten([
+        for s in jsondecode(aws_iam_role_policy.retention.policy).Statement : [
+          for a in flatten([s.Action]) : !contains(["ec2:DeleteVolume", "ec2:CreateSnapshot", "ec2:CreateTags", "ec2:TerminateInstances"], a) && a != "*" && !endswith(a, ":*")
+        ]
+      ]))
+    )
+    error_message = "Retention reads only the lock and state items and cannot create, tag or delete anything else."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for p in [aws_iam_role_policy.sfn.policy, aws_iam_role_policy.ops.policy, aws_iam_role_policy.guard.policy, aws_iam_role_policy.events.policy] : [
+        for s in jsondecode(p).Statement : !contains(flatten([s.Action]), "ec2:DeleteSnapshot")
+      ]
+    ]))
+    error_message = "Only the retention role may delete snapshots."
+  }
+
+  assert {
+    condition = (contains([for s in jsondecode(aws_iam_role_policy.sfn.policy).Statement : s if s.Sid == "InvokeParkingFunctions"][0].Resource, "arn:aws:lambda:us-east-1:123456789012:function:agent-host-parking-retention")
+    && contains([for s in jsondecode(aws_iam_role_policy.sfn.policy).Statement : s if s.Sid == "InvokeParkingFunctions"][0].Resource, "arn:aws:lambda:us-east-1:123456789012:function:agent-host-parking-retention:*"))
+    error_message = "The state machine may invoke the retention function."
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_iam_role_policy.ops.policy).Statement : s if s.Sid == "FromVerifiedSnapshots"][0].Condition.StringEquals["ec2:ResourceTag/AgentHostParking"] == "cycle"
+    error_message = "Volumes may only be created from snapshots of the cycle."
+  }
+
+  assert {
+    condition     = strcontains(aws_sfn_state_machine.parking.definition, "\"Retain\"") && strcontains(aws_sfn_state_machine.parking.definition, "\"RetainChoice\"") && !strcontains(lower(aws_sfn_state_machine.parking.definition), "deletesnapshot")
+    error_message = "The state machine retains snapshots through the Lambda, never with a direct SDK delete."
+  }
 }
 
 run "triggers_disabled" {
@@ -259,4 +334,47 @@ run "requires_enabled_contract" {
   }
 
   expect_failures = [var.volume_parking]
+}
+
+run "retention_dry_run" {
+  command = plan
+
+  variables {
+    snapshot_retention_dry_run = true
+  }
+
+  assert {
+    condition     = aws_lambda_function.retention.environment[0].variables.RETENTION_DRY_RUN == "1"
+    error_message = "snapshot_retention_dry_run = true must reach the function."
+  }
+}
+
+run "keep_last_validation" {
+  command = plan
+
+  variables {
+    snapshot_keep_last = 0
+  }
+
+  expect_failures = [var.snapshot_keep_last]
+}
+
+run "keep_daily_days_validation" {
+  command = plan
+
+  variables {
+    snapshot_keep_daily_days = 36
+  }
+
+  expect_failures = [var.snapshot_keep_daily_days]
+}
+
+run "max_deletes_validation" {
+  command = plan
+
+  variables {
+    snapshot_retention_max_deletes = 0
+  }
+
+  expect_failures = [var.snapshot_retention_max_deletes]
 }

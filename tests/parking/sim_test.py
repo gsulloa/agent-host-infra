@@ -1,11 +1,15 @@
 import copy
+import os
 import time
 import unittest
 from datetime import timedelta
+from unittest import mock
 
 from tests.parking.builders import KMS, T0
 from tests.parking.fakeaws import FakeWorld, lock_item
+from tests.parking.retention_test import put_snapshot
 from tests.parking.sfn_sim import Sim
+import awsio
 import parking_core as core
 
 PARK = {"action": "park", "trigger": "ec2-stopped", "mode": "park", "event_id": "e-1", "event_time": "2026-12-26T10:00:00Z"}
@@ -358,6 +362,195 @@ class FaultSweepTest(SimCase):
                             self.assertEqual((ex.status, (ex.output or {}).get("outcome")), ("SUCCEEDED", expected),
                                              (ex.error, ex.trace[-5:]))
         self.assertLess(time.time() - started, 60)
+
+
+RECONCILE = {"action": "reconcile", "trigger": "schedule"}
+RETENTION_SUBJECT = "agent-host snapshot retention needs attention"
+
+
+class RetentionSimTest(SimCase):
+    """R1-R8: snapshot retention inside the reconcile, with I6-I10 checked after every step."""
+
+    def setUp(self):
+        super().setUp()
+        self.window(1, 0)
+
+    def fresh(self, *args, **kw):
+        world = super().fresh(*args, **kw)
+        self.window(*self.keep)  # a new world reinstalls the default environment
+        return world
+
+    def window(self, keep_last, keep_daily_days):
+        self.keep = (keep_last, keep_daily_days)
+        patch = mock.patch.dict(os.environ, {"KEEP_LAST": str(keep_last), "KEEP_DAILY_DAYS": str(keep_daily_days)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def retention_calls(self):
+        return [j for j in self.world.journal if j["lambda"] == "retention"]
+
+    def verified_by_role(self, role):
+        return sorted((s for s in self.world.snapshots.values() if self.world.role_of(s) == role
+                       and core.TAG_VERIFIED in core.tags_of(s)), key=lambda s: (s["StartTime"], s["SnapshotId"]))
+
+    def use_for_days(self, days, *, extra_cycles=(), reconcile=True):
+        """One restore, work, park cycle per day (plus extras) and the daily reconcile."""
+        start, runs = self.world.clock, []
+        for day in range(days):
+            for n in range(2 if day in extra_cycles else 1):
+                tag = f"{day}{n}"
+                runs.append(self.go(RESTORE, f"r{tag}"))
+                self.world.run_instance()
+                self.world.stop_instance()
+                self.world.advance(15)
+                runs.append(self.go(PARK, f"p{tag}"))
+                self.world.advance(2 * 3600)
+            if reconcile:
+                runs.append(self.go(RECONCILE, f"c{day}"))
+            self.world.advance((start + timedelta(days=day + 1) - self.world.clock).total_seconds())
+        for run in runs:
+            self.assertEqual(run.status, "SUCCEEDED", (run.name, run.error))
+        return runs
+
+    def last_retention(self):
+        return awsio.plain(self.world.table.items[("state", "current")]["last_retention"])
+
+    def test_r1_ten_days_of_use_keep_the_window_and_the_newest(self):
+        self.window(3, 7)
+        self.fresh(parked=True)
+        self.use_for_days(10, extra_cycles=(3, 7))
+        for role in core.ROLES:
+            kept = self.verified_by_role(role)
+            self.assertLessEqual(len(kept), 3 + 7, role)
+            self.assertGreaterEqual(len(kept), 3, role)
+        self.assertTrue(self.world.deleted_snapshots)
+        self.assertEqual(len(self.world.recycle_bin), len(self.world.deleted_snapshots))
+        newest = {role: self.verified_by_role(role)[-1]["SnapshotId"] for role in core.ROLES}
+        ex = self.go(RESTORE, "final")
+        self.assertEqual(ex.output["outcome"], "started")
+        self.assertEqual({self.world.role_of(v): v["SnapshotId"] for v in self.world.volumes.values()}, newest)
+        self.assert_clean()
+
+    def test_r2_a_park_never_runs_retention(self):
+        self.fresh(parked=True)
+        for n in range(4):
+            put_snapshot(self.world, f"snap-data-old{n}", "data", 3 + n, cycle=f"p-{n}")
+        self.go(RESTORE, "r1")
+        self.world.run_instance()
+        self.world.stop_instance()
+        self.world.advance(15)
+        ex = self.go(PARK, "p1")
+        self.assertEqual(ex.output["outcome"], "parked")
+        self.assertNotIn("Retain", ex.trace)
+        self.assertEqual(self.retention_calls(), [])
+        self.assertEqual(self.world.calls("delete_snapshot"), [])
+        self.assert_clean()
+
+    def test_r3_a_retention_failure_alerts_and_the_run_still_succeeds(self):
+        self.fresh(parked=True)
+        for n in range(4):
+            put_snapshot(self.world, f"snap-data-old{n}", "data", 3 + n, cycle=f"p-{n}")
+        self.world.always["delete_snapshot"] = "UnauthorizedOperation"
+        ex = self.go(RECONCILE, "c1")
+        self.assertEqual(ex.status, "SUCCEEDED")
+        self.assertIn("RetainAlert", ex.trace)
+        alerts = [m for m in self.world.sns if m["exec"] == ex.id]
+        self.assertEqual([m["Subject"] for m in alerts], [RETENTION_SUBJECT])
+        self.assertIn("UnauthorizedOperation", alerts[0]["Message"])
+        self.assertNotEqual(self.data_state().get("phase"), "failed")
+        self.assertIsNone(lock_item(self.world))
+        self.assertEqual(self.world.deleted_snapshots, [])
+        self.assert_clean()
+
+    def test_r4_a_restore_during_the_retention_waits_and_uses_the_newest(self):
+        self.fresh(parked=True)
+        for n in range(4):
+            put_snapshot(self.world, f"snap-data-old{n}", "data", 3 + n, cycle=f"p-{n}")
+            put_snapshot(self.world, f"snap-root-old{n}", "root", 3 + n, cycle=f"p-{n}")
+        newest = {role: self.verified_by_role(role)[-1]["SnapshotId"] for role in core.ROLES}
+        reconcile = self.sim.start("c1", RECONCILE)
+        self.sim.run([reconcile], until=lambda: reconcile.current == "Retain")
+        restore = self.sim.start("r1", RESTORE)
+        self.sim.run()
+        self.assertEqual((reconcile.status, restore.status), ("SUCCEEDED", "SUCCEEDED"))
+        self.assertEqual(restore.output["outcome"], "started")
+        self.assertEqual({self.world.role_of(v): v["SnapshotId"] for v in self.world.volumes.values()}, newest)
+        self.assertEqual(len(self.world.deleted_snapshots), 8)
+        self.assert_clean()
+
+    def test_r5_a_stale_takeover_never_deletes_what_is_not_verified(self):
+        dead = "arn:aws:states:us-east-1:123456789012:execution:agent-host-parking:dead"
+        self.world.table.items[("lock", "lock")] = {
+            "pk": "lock", "sk": "lock", "owner": dead, "action": "park", "cycle_id": "p-dead",
+            "phase": "park:snapshotting", "preempt_requested": False}
+        self.world.table.items[("state", "current")] = {
+            "pk": "state", "sk": "current", "phase": "park:snapshotting", "cycle_id": "p-dead"}
+        self.world.executions[dead] = "TIMED_OUT"
+        put_snapshot(self.world, "snap-dead-unverified", "data", 0.02, verified=False, cycle="p-dead")
+        put_snapshot(self.world, "snap-dead-pending", "root", 0.02, state="pending", cycle="p-dead")
+        put_snapshot(self.world, "snap-old-verified", "data", 5, cycle="p-old")
+        put_snapshot(self.world, "snap-older-verified", "data", 6, cycle="p-older")
+        ex = self.go(RECONCILE, "c1")
+        self.assertEqual((ex.status, ex.output["outcome"]), ("SUCCEEDED", "parked"))
+        for sid in ("snap-dead-unverified", "snap-dead-pending"):
+            self.assertIn(sid, self.world.snapshots)
+        self.assertEqual({d["snapshot_id"] for d in self.world.deleted_snapshots},
+                         {"snap-old-verified", "snap-older-verified"})
+        self.assert_clean()
+
+    def test_r6_single_faults_converge_or_alert_without_losing_data(self):
+        def prepare():
+            self.fresh(parked=True)
+            for n in range(5):
+                put_snapshot(self.world, f"snap-data-old{n}", "data", 3 + n, cycle=f"p-{n}")
+                put_snapshot(self.world, f"snap-root-old{n}", "root", 3 + n, cycle=f"p-{n}")
+        prepare()
+        ex = self.sim.start("e1", RECONCILE)
+        self.sim.run([ex])
+        baseline = set(self.world.snapshots)
+        calls = len(self.world.journal)
+        self.assertEqual(len(baseline), 2)
+        self.assertGreater(calls, 30)
+        for kind, code, sticky in (("transient", "InternalError", False), ("permanent", "UnauthorizedOperation", True)):
+            for index in range(calls):
+                with self.subTest(kind=kind, call=index):
+                    prepare()
+                    self.world.inject_at(index, code, sticky=sticky)
+                    ex = self.sim.start("e1", RECONCILE)
+                    self.sim.run([ex])
+                    self.assertEqual(self.sim.violations(), [], ex.trace[-5:])
+                    for role in core.ROLES:
+                        self.assertTrue(self.verified_by_role(role))
+                    if kind == "transient":
+                        self.assertEqual(ex.status, "SUCCEEDED", (ex.error, ex.trace[-5:]))
+                        self.assertEqual(set(self.world.snapshots), baseline)
+
+    def test_r7_dry_run_deletes_nothing_in_ten_days(self):
+        self.window(3, 7)
+        self.fresh(parked=True)
+        with mock.patch.dict(os.environ, {"RETENTION_DRY_RUN": "1"}):
+            self.use_for_days(10, extra_cycles=(3, 7))
+        self.assertEqual(self.world.deleted_snapshots, [])
+        record = self.last_retention()
+        self.assertTrue(record["dry_run"])
+        self.assertTrue(record["would_delete"])
+        self.assertGreater(len(self.verified_by_role("data")), 10)
+        self.assert_clean()
+
+    def test_r8_a_held_seed_survives_ten_days(self):
+        self.window(3, 7)
+        ex = self.go({"action": "park", "mode": "seed", "trigger": "manual"}, "seed")
+        self.assertEqual(ex.output["outcome"], "seeded")
+        seeds = [s["SnapshotId"] for s in self.verified()]
+        self.assertEqual(len(seeds), 2)
+        self.world.ec2_create_tags(Resources=seeds, Tags=[{"Key": "AgentHostRetain", "Value": "hold"}])
+        self.world.stop_instance()
+        self.world.advance(15)
+        self.use_for_days(10, extra_cycles=(3, 7))
+        for sid in seeds:
+            self.assertIn(sid, self.world.snapshots)
+        self.assertTrue(self.world.deleted_snapshots)
+        self.assert_clean()
 
 
 if __name__ == "__main__":
