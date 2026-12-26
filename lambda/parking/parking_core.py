@@ -41,7 +41,7 @@ ERROR_CODES = (
     "detach_timeout", "snapshot_error", "snapshot_timeout", "guard_rejected",
     "no_source_snapshot", "newer_unverified_snapshot", "ambiguous_volumes",
     "size_too_small", "create_failed", "available_timeout", "attach_timeout",
-    "start_failed", "start_timeout", "aws_error", "internal",
+    "start_failed", "start_timeout", "delete_failed", "aws_error", "internal",
 )
 DATA_STATE_MAX = 256
 _DATA_STATE_CHARS = re.compile(r"^[A-Za-z0-9 +\-=._:/@]*$")
