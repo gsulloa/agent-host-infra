@@ -131,7 +131,9 @@ removed {
 resource "aws_dlm_lifecycle_policy" "daily" {
   description        = "Daily encrypted snapshots of the agent host data volume"
   execution_role_arn = aws_iam_role.dlm.arn
-  state              = "ENABLED"
+  # Volume parking snapshots and retains the volumes itself (#63); disabling
+  # keeps every snapshot DLM already took and never rotates them.
+  state = var.enable_volume_parking ? "DISABLED" : "ENABLED"
 
   policy_details {
     resource_types = ["VOLUME"]

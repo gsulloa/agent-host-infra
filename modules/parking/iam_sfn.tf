@@ -29,7 +29,7 @@ resource "aws_iam_role_policy" "sfn" {
         Sid      = "InvokeParkingFunctions"
         Effect   = "Allow"
         Action   = ["lambda:InvokeFunction"]
-        Resource = [local.ops_function_arn, "${local.ops_function_arn}:*", local.guard_function_arn, "${local.guard_function_arn}:*"]
+        Resource = [local.ops_function_arn, "${local.ops_function_arn}:*", local.guard_function_arn, "${local.guard_function_arn}:*", local.retention_function_arn, "${local.retention_function_arn}:*"]
       },
       {
         Sid      = "DetachAttachHostInstance"

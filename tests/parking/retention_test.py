@@ -17,13 +17,13 @@ EVENT = {"op": "retain", "cycle_id": CYCLE, "execution_id": EXEC}
 def put_snapshot(world, sid, role, age_days, *, verified=True, held=False, state="completed", cycle="p-old"):
     tags = {"Project": "agent-host", "ManagedBy": "agent-host-parking", "AgentHostParking": "cycle",
             "AgentHostInstance": INSTANCE, "AgentHostRole": role, "AgentHostCycle": cycle,
-            "AgentHostSourceVolume": f"vol-{role}000000000001"}
+            "AgentHostSourceVolume": "vol-%s000000000001" % role}
     if verified:
         tags["AgentHostVerified"] = cycle
     if held:
         tags["AgentHostRetain"] = "hold"
     world.snapshots[sid] = {
-        "SnapshotId": sid, "VolumeId": f"vol-{role}000000000001", "State": state, "Progress": "100%",
+        "SnapshotId": sid, "VolumeId": "vol-%s000000000001" % role, "State": state, "Progress": "100%",
         "StartTime": T0 - timedelta(days=age_days), "VolumeSize": 30 if role == "root" else 100, "Encrypted": True,
         "KmsKeyId": KMS, "OwnerId": "123456789012", "duration": 0 if state == "completed" else 10 ** 9, "fails": False, "version": 1,
         "Tags": tagset(**tags)}

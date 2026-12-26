@@ -106,8 +106,8 @@ run "flag_on_stops_creating_the_data_volume" {
     error_message = "A fresh launch still encrypts the root with the CMK."
   }
   assert {
-    condition     = aws_dlm_lifecycle_policy.daily.state == "ENABLED"
-    error_message = "DLM is untouched in this sub-issue."
+    condition     = aws_dlm_lifecycle_policy.daily.state == "DISABLED"
+    error_message = "DLM is disabled while volume parking is on (#63)."
   }
 }
 

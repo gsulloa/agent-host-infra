@@ -159,9 +159,12 @@ parking_gated() {
 	run ! only_guard_deletes "$dir"
 }
 
-@test "no parking role can delete snapshots" {
-	run ! grep -rq 'ec2:DeleteSnapshot' modules/parking lambda/parking --exclude-dir=tests --exclude-dir=.terraform
-	run ! grep -rq 'delete_snapshot' lambda/parking --exclude=retention.py --exclude-dir=__pycache__
+@test "only the retention role can delete snapshots" {
+	[ "$(grep -rl 'ec2:DeleteSnapshot' modules/parking --include='*.tf' --exclude-dir=.terraform)" = "modules/parking/iam_retention.tf" ]
+	run ! grep -rq 'ec2:DeleteSnapshot' lambda/parking --include='*.py'
+	run ! grep -rq 'delete_snapshot' lambda/parking --include='*.py' --exclude=retention.py
+	# Outside modules/parking only the DLM role of the host module grants it.
+	[ "$(grep -rl 'ec2:DeleteSnapshot' modules envs bootstrap --include='*.tf' --exclude-dir=parking --exclude-dir=.terraform)" = "modules/host/storage.tf" ]
 }
 
 @test "every parking resource sits behind enable_volume_parking" {

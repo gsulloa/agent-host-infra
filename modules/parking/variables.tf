@@ -76,6 +76,45 @@ variable "default_volume_initialization_rate_mibps" {
   }
 }
 
+variable "snapshot_keep_last" {
+  description = "Verified cycle snapshots always kept per role, newest first (#63)."
+  type        = number
+  default     = 3
+
+  validation {
+    condition     = var.snapshot_keep_last == floor(var.snapshot_keep_last) && var.snapshot_keep_last >= 1 && var.snapshot_keep_last <= 20
+    error_message = "snapshot_keep_last must be a whole number between 1 and 20."
+  }
+}
+
+variable "snapshot_keep_daily_days" {
+  description = "Keep the newest verified snapshot of each of the last N UTC days per role (#63)."
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.snapshot_keep_daily_days == floor(var.snapshot_keep_daily_days) && var.snapshot_keep_daily_days >= 0 && var.snapshot_keep_daily_days <= 35
+    error_message = "snapshot_keep_daily_days must be a whole number between 0 and 35."
+  }
+}
+
+variable "snapshot_retention_dry_run" {
+  description = "Plan and log snapshot retention without deleting anything (#63)."
+  type        = bool
+  default     = false
+}
+
+variable "snapshot_retention_max_deletes" {
+  description = "Upper bound of snapshots deleted by one retention run (#63)."
+  type        = number
+  default     = 20
+
+  validation {
+    condition     = var.snapshot_retention_max_deletes == floor(var.snapshot_retention_max_deletes) && var.snapshot_retention_max_deletes >= 1 && var.snapshot_retention_max_deletes <= 100
+    error_message = "snapshot_retention_max_deletes must be a whole number between 1 and 100."
+  }
+}
+
 variable "tags" {
   description = "Tags applied to the module resources."
   type        = map(string)
