@@ -66,6 +66,13 @@ tf_block() {
 	run ! check_tree
 
 	copy_tree
+	tree_mutate lambda/control/ops.py '        sfn.start_execution(stateMachineArn=arn, name=name, input=RESTORE_INPUT)
+    except ClientError as error:' '        sfn.start_execution(stateMachineArn=arn, name=name, input=RESTORE_INPUT)
+    except ClientError as error:
+        start_direct()'
+	run ! check_tree
+
+	copy_tree
 	tree_mutate modules/remote_start/main.tf 'for_each = var.volume_parking_enabled ? [] : [1]' 'for_each = [1]'
 	run ! check_tree
 
@@ -103,9 +110,9 @@ tf_block() {
 		run ! grep -E 'states:\*|"\*"|DescribeExecution|StopExecution|ec2:' <<<"$block"
 	done
 	copy_tree
+	check_tree
 	tree_mutate modules/control_app/iam.tf 'Resource = var.parking_state_machine_arn' 'Resource = "*"'
-	block=$(tf_block "$TREE/modules/control_app/iam.tf" 'resource "aws_iam_role_policy" "parking" {')
-	run ! grep -qF 'Resource = var.parking_state_machine_arn' <<<"$block"
+	run ! check_tree
 	# CreateGrant is only needed to start encrypted volumes directly.
 	block=$(awk '/dynamic "statement" \{/ { f = 1 } f { print } f && /^  \}$/ { exit }' modules/control_app/iam.tf)
 	grep -qF 'for_each = var.volume_parking_enabled ? [] : [1]' <<<"$block"
@@ -119,8 +126,9 @@ tf_block() {
 		grep -qF 'variables = merge(' "$f"
 	done
 	copy_tree
+	check_tree
 	tree_mutate modules/remote_start/main.tf 'var.volume_parking_enabled ? { PARKING_STATE_MACHINE_ARN = var.parking_state_machine_arn } : {},' '{ PARKING_STATE_MACHINE_ARN = var.parking_state_machine_arn },'
-	run ! grep -qF 'var.volume_parking_enabled ? { PARKING_STATE_MACHINE_ARN' "$TREE/modules/remote_start/main.tf"
+	run ! check_tree
 }
 
 @test "prod wires the restore paths behind enable_volume_parking" {
@@ -135,13 +143,13 @@ tf_block() {
 	grep -qF 'name  = "/agent-host/config/parking_state_machine_arn"' <<<"$block"
 	grep -qF 'type  = "String"' <<<"$block"
 	copy_tree
+	check_tree
 	tree_mutate envs/prod/main.tf 'count = var.enable_volume_parking ? 1 : 0
 
   name  = "/agent-host/config/parking_state_machine_arn"' 'count = 1
 
   name  = "/agent-host/config/parking_state_machine_arn"'
-	block=$(tf_block "$TREE/envs/prod/main.tf" 'resource "aws_ssm_parameter" "parking_state_machine_arn" {')
-	run ! grep -qF 'count = var.enable_volume_parking ? 1 : 0' <<<"$block"
+	run ! check_tree
 }
 
 @test "the CLI reads the parking mode before starting" {

@@ -74,6 +74,15 @@ count_calls() { calls_with "$1" | wc -l | tr -d ' '; }
  [[ "$output" == *'following the restore already in progress'* ]]
 }
 
+@test "the owner is followed one level only" {
+ export SETUP_PARKING=on SETUP_INSTANCE_STATE=stopped SETUP_SFN_OUTCOME=already_in_progress SETUP_SFN_OWNER_OUTCOME=already_in_progress
+ run "$CLI" up
+ [ "$status" -eq 1 ]
+ [[ "$output" == *'already in progress but its execution is unknown'* ]]
+ calls_with describe-execution | jq -e 'select(.[index("--execution-arn") + 1] | endswith(":restore-cli-owner"))' >/dev/null
+ run ! rg 'start-instances' "$AWS_CALLS"
+}
+
 @test "a failed restore reports phase and code and starts nothing" {
  export SETUP_PARKING=on SETUP_INSTANCE_STATE=stopped SETUP_SFN_STATUS=FAILED
  run "$CLI" up

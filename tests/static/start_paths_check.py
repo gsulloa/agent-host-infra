@@ -140,7 +140,13 @@ def check_start_py(root):
 
 def check_ops_py(root):
     rel = "lambda/control/ops.py"
-    check_python(root, rel, {"start_direct": 1})
+    tree = check_python(root, rel, {"start_direct": 1})
+    # The parking paths (start_restore and the rest of ops) must never fall back
+    # to the direct start, even by reference: only app._start may call it.
+    for node in ast.walk(tree):
+        name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
+        if name == "start_direct" or (isinstance(node, ast.Constant) and node.value == "start_direct"):
+            fail(rel, node.lineno, "start_direct referenced inside ops.py (parking paths must not fall back to it)")
 
 
 def check_app_py(root):
@@ -271,6 +277,47 @@ def check_control_tf(root):
         fail(rel, hits[0] if hits else 1, "ec2:StartInstances must only appear in the gated StartStopInstance actions")
 
 
+def top_block(lines, header):
+    """Lines of the top-level block whose first line starts with `header`."""
+    start = next((i for i, line in enumerate(lines) if line.startswith(header)), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("}")), len(lines) - 1)
+    return lines[start : end + 1]
+
+
+def require(rel, block, needle, reason):
+    if block is None or not any(needle in line for line in block):
+        fail(rel, 1, reason)
+
+
+def check_wiring(root):
+    """Restore IAM scope, Lambda environments and the prod wiring behind the flag."""
+    env_gate = "var.volume_parking_enabled ? { PARKING_STATE_MACHINE_ARN = var.parking_state_machine_arn } : {},"
+    for rel in ("modules/remote_start/main.tf", "modules/control_app/iam.tf"):
+        block = top_block(read_lines(root, rel), 'resource "aws_iam_role_policy" "parking" {')
+        require(rel, block, "count = var.volume_parking_enabled ? 1 : 0", "parking policy must be gated by the flag")
+        require(rel, block, '"states:ListExecutions", "states:StartExecution"', "parking policy actions changed")
+        require(rel, block, "Resource = var.parking_state_machine_arn", "parking policy must be scoped to the state machine")
+        for line in block or []:
+            if re.search(r'states:\*|"\*"|DescribeExecution|StopExecution|ec2:', line):
+                fail(rel, 1, "parking policy grants more than the restore calls: %s" % line.strip())
+    for rel in ("modules/remote_start/main.tf", "modules/control_app/main.tf"):
+        lines = read_lines(root, rel)
+        require(rel, lines, env_gate, "PARKING_STATE_MACHINE_ARN must be set only with the flag")
+        require(rel, lines, "variables = merge(", "Lambda environment must merge the gated parking variable")
+    rel = "envs/prod/main.tf"
+    lines = read_lines(root, rel)
+    for module in ("remote_start", "control_app"):
+        block = top_block(lines, 'module "%s" {' % module)
+        require(rel, block, "volume_parking_enabled    = var.enable_volume_parking", "%s must receive the flag" % module)
+        require(rel, block, "parking_state_machine_arn = one(module.parking[*].state_machine_arn)", "%s must receive the state machine" % module)
+    block = top_block(lines, 'resource "aws_ssm_parameter" "parking_state_machine_arn" {')
+    require(rel, block, "count = var.enable_volume_parking ? 1 : 0", "parking_state_machine_arn parameter must be gated by the flag")
+    require(rel, block, 'name  = "/agent-host/config/parking_state_machine_arn"', "parking_state_machine_arn parameter name changed")
+    require(rel, block, 'type  = "String"', "parking_state_machine_arn parameter must be a String")
+
+
 # --- Everything else -----------------------------------------------------
 
 HANDLED = {
@@ -329,6 +376,7 @@ def main(argv):
         check_app_py(root)
         check_remote_start_tf(root)
         check_control_tf(root)
+        check_wiring(root)
         scan_others(root)
     for finding in findings:
         print(finding)

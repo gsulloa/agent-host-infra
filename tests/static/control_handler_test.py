@@ -482,6 +482,17 @@ class ControlTest(unittest.TestCase):
         self.assertGreaterEqual(response["statusCode"], 500)
         self.assertEqual(self.ec2.started, 0)
 
+    def test_parking_start_execution_failure_does_not_start_directly(self):
+        self.parking()
+        c = good_cookie()
+        self.ec2.state = "stopped"
+        self.sfn.start_error = client_error("AccessDeniedException", "StartExecution")
+        response = self.call(event("POST", "/api/start", cookie=c))
+        self.assertGreaterEqual(response["statusCode"], 500)
+        self.assertIn("sfn.start_execution", CALLS)
+        self.assertNotIn("ec2.start_instances", CALLS)
+        self.assertEqual(self.ec2.started, 0)
+
     def test_parking_invalid_arn_is_misconfigured(self):
         os.environ["PARKING_STATE_MACHINE_ARN"] = "arn:aws:states:us-east-1:123456789012:execution:agent-host-parking:x"
         response = self.call(event("POST", "/api/start", cookie=good_cookie()))

@@ -228,7 +228,6 @@ wait_health() {
 	return 1
 }
 
-# --quiet skips the connection info, so no pairing material is printed.
 # Volume parking (#58) is deployed when its SSM flag exists, whatever its value
 # (a value other than "enabled" only pauses park/reconcile, #60). Sets
 # PARKING_ARN, or leaves it empty for the direct start. Any doubt stops here:
@@ -417,6 +416,7 @@ start_via_restore() {
 	aws_cli ec2 wait instance-running --instance-ids "$INSTANCE_ID"
 }
 
+# --quiet skips the connection info, so no pairing material is printed.
 cmd_start() {
 	local quiet=${1:-}
 	require_cmd aws

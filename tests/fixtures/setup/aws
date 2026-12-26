@@ -146,7 +146,10 @@ elif 'describe-execution' in args:
         sys.exit(0)
     status = os.environ.get('SETUP_SFN_STATUS') or 'SUCCEEDED'
     arn = args[args.index('--execution-arn') + 1]
-    outcome = 'started' if arn.endswith('restore-cli-owner') else (os.environ.get('SETUP_SFN_OUTCOME') or 'started')
+    if arn.endswith('restore-cli-owner'):
+        outcome = os.environ.get('SETUP_SFN_OWNER_OUTCOME') or 'started'
+    else:
+        outcome = os.environ.get('SETUP_SFN_OUTCOME') or 'started'
     output = {'schema': 1, 'action': 'restore', 'outcome': outcome}
     if outcome == 'already_in_progress':
         output['owner_execution'] = EXEC + 'restore-cli-owner'
