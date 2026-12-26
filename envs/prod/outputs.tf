@@ -14,7 +14,7 @@ output "runtime" {
 }
 
 output "data_volume_id" {
-  description = "Persistent data EBS volume id."
+  description = "Terraform-managed data volume id; null with volume parking (prod since #64)."
   value       = module.host.data_volume_id
 }
 

@@ -14,8 +14,8 @@ output "instance_az" {
 }
 
 output "data_volume_id" {
-  description = "Persistent data EBS volume id. Null with enable_volume_parking."
-  value       = one(aws_ebs_volume.data_v2[*].id)
+  description = "Terraform-managed data volume id (live volumes only). Null with enable_volume_parking: the Step Function owns the volumes."
+  value       = one(aws_ebs_volume.data_live[*].id)
 }
 
 output "volume_parking" {

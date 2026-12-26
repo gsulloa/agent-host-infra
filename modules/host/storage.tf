@@ -60,13 +60,13 @@ resource "aws_iam_role_policy" "dlm" {
   policy = data.aws_iam_policy_document.dlm.json
 }
 
-# Persistent data volume mounted at /home/agent (label agent-host-data).
-# EBS volumes cannot shrink in place, so #53 added this smaller volume beside
-# the original one, which Terraform forgets (removed blocks below) without
-# destroying it. /dev/sdf stays with the old volume until a human detaches it.
-# With enable_volume_parking Terraform stops creating it (count 0); the
-# activation step (#64) forgets the live volume with removed blocks.
-resource "aws_ebs_volume" "data_v2" {
+# Persistent data volume of a deployment with live volumes
+# (enable_volume_parking = false), mounted at /home/agent (label
+# agent-host-data) on /dev/sdg. With volume parking the Step Function owns the
+# data volume (modules/parking) and Terraform creates none (count 0).
+# Activating a deployment that still manages this volume needs Terraform to
+# forget it first (docs/volume-parking-activation.md).
+resource "aws_ebs_volume" "data_live" {
   count = var.enable_volume_parking ? 0 : 1
 
   availability_zone = var.availability_zone
@@ -85,28 +85,38 @@ resource "aws_ebs_volume" "data_v2" {
   }
 }
 
-resource "aws_volume_attachment" "data_v2" {
+resource "aws_volume_attachment" "data_live" {
   count = var.enable_volume_parking ? 0 : 1
 
   device_name = local.data_device_name
-  volume_id   = aws_ebs_volume.data_v2[0].id
+  volume_id   = aws_ebs_volume.data_live[0].id
   instance_id = aws_instance.host.id
 
-  # Flipping enable_volume_parking without the activation step (#64) must fail
-  # instead of detaching the live data volume.
+  # Turning enable_volume_parking on while this volume is still managed must
+  # fail instead of detaching the live data volume.
   lifecycle {
     prevent_destroy = true
   }
 }
 
-moved {
+# The managed data volume of #53 (data_v2) and its attachment, from before
+# volume parking was activated in prod (#64). Forget both without destroying
+# or detaching: the volume keeps serving /home/agent until the first park,
+# which snapshots, verifies and deletes it (modules/parking).
+removed {
   from = aws_ebs_volume.data_v2
-  to   = aws_ebs_volume.data_v2[0]
+
+  lifecycle {
+    destroy = false
+  }
 }
 
-moved {
+removed {
   from = aws_volume_attachment.data_v2
-  to   = aws_volume_attachment.data_v2[0]
+
+  lifecycle {
+    destroy = false
+  }
 }
 
 # The original 100 GiB data volume and its attachment (#53). Forget them

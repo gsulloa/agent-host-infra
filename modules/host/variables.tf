@@ -187,7 +187,7 @@ variable "security_group_id" {
 }
 
 variable "enable_volume_parking" {
-  description = "Volume parking (#58). false keeps the Terraform-managed data volume. true stops creating it and publishes the cycle sizes in SSM; an existing managed volume makes the plan fail on prevent_destroy until the activation step forgets it with removed blocks."
+  description = "Volume parking (#58). false: Terraform manages the data volume (data_live). true: Terraform creates no data volume and publishes the cycle sizes in SSM for modules/parking. Turning it on for a deployment that still manages data_live fails on prevent_destroy until Terraform forgets that volume (docs/volume-parking-activation.md)."
   type        = bool
   default     = false
 }

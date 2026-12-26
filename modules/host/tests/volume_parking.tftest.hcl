@@ -35,19 +35,19 @@ variables {
   security_group_id = "sg-0123456789abcdef0"
 }
 
-run "flag_off_keeps_the_managed_data_volume" {
+run "flag_off_manages_data_live" {
   command = plan
 
   assert {
-    condition     = length(aws_ebs_volume.data_v2) == 1 && length(aws_volume_attachment.data_v2) == 1
+    condition     = length(aws_ebs_volume.data_live) == 1 && length(aws_volume_attachment.data_live) == 1
     error_message = "With the flag off the data volume and its attachment stay managed."
   }
   assert {
-    condition     = aws_ebs_volume.data_v2[0].size == 30 && aws_ebs_volume.data_v2[0].encrypted && aws_ebs_volume.data_v2[0].kms_key_id == var.kms_key_arn
+    condition     = aws_ebs_volume.data_live[0].size == 30 && aws_ebs_volume.data_live[0].encrypted && aws_ebs_volume.data_live[0].kms_key_id == var.kms_key_arn
     error_message = "The managed data volume keeps 30 GiB and the CMK."
   }
   assert {
-    condition     = aws_ebs_volume.data_v2[0].tags["Snapshot"] == "daily" && aws_volume_attachment.data_v2[0].device_name == "/dev/sdg"
+    condition     = aws_ebs_volume.data_live[0].tags["Snapshot"] == "daily" && aws_volume_attachment.data_live[0].device_name == "/dev/sdg"
     error_message = "DLM tag and /dev/sdg are unchanged."
   }
   assert {
@@ -86,7 +86,7 @@ run "flag_on_stops_creating_the_data_volume" {
   }
 
   assert {
-    condition     = length(aws_ebs_volume.data_v2) == 0 && length(aws_volume_attachment.data_v2) == 0
+    condition     = length(aws_ebs_volume.data_live) == 0 && length(aws_volume_attachment.data_live) == 0
     error_message = "With the flag on Terraform creates no data volume or attachment."
   }
   assert {
