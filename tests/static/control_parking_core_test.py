@@ -133,12 +133,12 @@ def history(outcome="started", **durations):
 
 class HistoryAndEtaTest(unittest.TestCase):
     def test_medians_odd_even_and_filters(self):
-        items = [history(**{"restore:creating": 10}), history(**{"restore:creating": 30}),
+        items = [history(**{"restore:creating": 10}), history(**{"restore:creating": 90}),
                  history(**{"restore:creating": 20}), history("failed", **{"restore:creating": 9999}),
                  {"outcome": "started"}, "junk"]
         self.assertEqual(parking.history_medians(items, "restore")["restore:creating"], (20, 3))
-        items.append(history(**{"restore:creating": 40}))
-        self.assertEqual(parking.history_medians(items, "restore")["restore:creating"], (25, 4))
+        items.append(history(**{"restore:creating": 200}))
+        self.assertEqual(parking.history_medians(items, "restore")["restore:creating"], (55, 4))
 
     def test_medians_limit_and_bad_values(self):
         items = [history(**{"restore:creating": 10}) for _ in range(10)]

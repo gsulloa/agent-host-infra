@@ -375,6 +375,15 @@
     if (app.host && app.host.health === "unhealthy" && s.phase === "runtime_starting") {
       detail.push("El runtime todavía no responde.");
     }
+    if (
+      rich() &&
+      s.instance &&
+      s.instance.state === "running" &&
+      (vp().step === "booting" || vp().step === "waiting_host") &&
+      s.ssm.ping !== "Online"
+    ) {
+      detail.push("Host encendido, esperando que SSM responda. Puedes apagarlo si tarda demasiado.");
+    }
     text("phase-detail", detail.join(" "));
     text("uptime", fmtDuration(s.instance.uptime_seconds));
     text("cost", fmtMoney(s.cost.session_usd));
@@ -412,13 +421,16 @@
     const button = el("primary-btn");
     const canAct = !app.busy;
     const step = rich() ? vp().step : null;
+    const hostRunning = s.instance && s.instance.state === "running";
     if (wantsStart()) {
       button.textContent = "Encender";
       button.disabled = !canAct;
+    } else if (hostRunning && (step === "booting" || step === "waiting_host")) {
+      // The instance bills while running: stopping stays available even if SSM never
+      // answers (stopHost falls back to a confirmed forced stop), as on main.
+      button.textContent = "Apagar";
+      button.disabled = !canAct;
     } else if (step === "restoring" || step === "attaching" || step === "booting") {
-      button.textContent = "Encendiendo…";
-      button.disabled = true;
-    } else if (step === "waiting_host" && s.ssm.ping !== "Online") {
       button.textContent = "Encendiendo…";
       button.disabled = true;
     } else if (

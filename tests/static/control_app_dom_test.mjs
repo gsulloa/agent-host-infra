@@ -170,6 +170,14 @@ async function boot({
     } else if (key === "POST /api/start") {
       status = 202;
       data = { state: "stopped", phase: "restore:requested", restore: "started" };
+    } else if (key === "POST /api/stop") {
+      if (body && body.force) {
+        status = 202;
+        data = { state: "stopping" };
+      } else {
+        status = 409;
+        data = { status: "ssm_offline", hint: "force" };
+      }
     } else if (key === "PUT /api/schedule") {
       status = server.scheduleReply.status;
       data = server.scheduleReply.data;
@@ -535,6 +543,64 @@ test("failed cycle shows the clear error and the right actions", async () => {
   env.getElement("reconcile-btn").dispatch("click");
   await flush();
   assert.deepEqual(env.callsTo("POST", "/api/reconcile").map((c) => c[2]), [{}]);
+});
+
+const runningOffline = (ping) => ({
+  phase: "booting",
+  ssm: { ping },
+  instance: { id: "i-0123456789abcdef0", state: "running", launch_time: 1, uptime_seconds: 60 },
+});
+
+test("a running host that SSM cannot reach can still be stopped (waiting_host)", async () => {
+  const env = await boot({
+    status: runningOffline("Offline"),
+    parking: block({ phase: "started", step: "waiting_host", flow: "start", can_start: false }),
+    parkingInfo: info(),
+  });
+  assert.equal(env.getElement("primary-btn").textContent, "Apagar");
+  assert.equal(env.getElement("primary-btn").disabled, false);
+  assert.ok(env.getElement("phase-detail").textContent.includes("SSM"), env.getElement("phase-detail").textContent);
+  env.getElement("primary-btn").dispatch("click");
+  await flush();
+  assert.deepEqual(env.callsTo("POST", "/api/stop").map((c) => c[2]), [{ force: false }, { force: true }]);
+});
+
+test("a running host still tagged restore:starting can be stopped", async () => {
+  const env = await boot({
+    status: runningOffline("Offline"),
+    parking: block({ phase: "restore:starting", step: "booting", flow: "start", can_start: false }),
+    parkingInfo: info(),
+  });
+  assert.equal(env.getElement("primary-btn").textContent, "Apagar");
+  assert.equal(env.getElement("primary-btn").disabled, false);
+});
+
+test("a pending instance cannot be stopped while booting", async () => {
+  const env = await boot({
+    status: { ...runningOffline("unknown"), instance: { id: "i-0123456789abcdef0", state: "pending", launch_time: 1, uptime_seconds: 0 } },
+    parking: block({ phase: "restore:starting", step: "booting", flow: "start", can_start: false }),
+    parkingInfo: info(),
+  });
+  assert.equal(env.getElement("primary-btn").textContent, "Encendiendo…");
+  assert.equal(env.getElement("primary-btn").disabled, true);
+});
+
+test("reconcile stays hidden when the error does not offer it", async () => {
+  for (const actions of [["retry_start"], []]) {
+    const env = await boot({
+      status: stopped,
+      parking: block({
+        phase: "failed",
+        step: "failed",
+        flow: "failed",
+        error: { code: "x", at: "restore:creating", title: "Falló", detail: "d", actions },
+      }),
+      parkingInfo: info(),
+    });
+    assert.equal(env.getElement("parking-error").hidden, false);
+    assert.equal(env.getElement("reconcile-btn").hidden, true);
+    assert.equal(env.getElement("retry-start").hidden, actions.length === 0);
+  }
 });
 
 test("polling follows the server hint and backs off when nothing changes", async () => {

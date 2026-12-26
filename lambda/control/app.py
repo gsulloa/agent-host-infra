@@ -476,7 +476,9 @@ def _start(cfg, ctx, event):
             phase = (inst.get("data_state") or {}).get("phase") or ""
             if restore == "started" or not phase.startswith("restore:"):
                 phase = "restore:requested"
-            return 202, {"state": state, "phase": phase, "restore": restore, "fast": fast}, None
+            # An execution already in flight keeps its own rate: do not claim fast applied.
+            return 202, {"state": state, "phase": phase, "restore": restore,
+                         "fast": fast and restore == "started"}, None
         raise Reply(409, {"status": "unavailable"})
     if state == "stopped":
         ops.start_direct()

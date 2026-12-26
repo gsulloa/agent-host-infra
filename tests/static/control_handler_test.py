@@ -541,6 +541,19 @@ class ControlTest(unittest.TestCase):
         self.sfn.start_error = client_error("ExecutionAlreadyExists", "StartExecution")
         self.assertEqual(self.body(self.call(event("POST", "/api/start", cookie=c)))["restore"], "in_progress")
 
+    def test_parking_start_in_progress_does_not_claim_fast(self):
+        self.parking()
+        c = good_cookie()
+        self.ec2.state = "stopped"
+        self.sfn.running = [{"name": "restore-cli-x"}]
+        response = self.call(event("POST", "/api/start", cookie=c, body={"fast": True}))
+        self.assertEqual(self.body(response)["restore"], "in_progress")
+        self.assertIs(self.body(response)["fast"], False)
+        self.sfn.running = []
+        response = self.call(event("POST", "/api/start", cookie=c, body={"fast": True}))
+        self.assertEqual(self.body(response)["restore"], "started")
+        self.assertIs(self.body(response)["fast"], True)
+
     def test_parking_start_other_states_409(self):
         self.parking()
         c = good_cookie()
