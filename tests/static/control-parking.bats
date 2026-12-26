@@ -1,0 +1,181 @@
+#!/usr/bin/env bats
+# Volume parking 4/6 (#62): the dashboard experience. Guards for the pure Python
+# helpers, the one-shot schedule, the scoped IAM of the control app and of the
+# Scheduler role, the flag gating and the PWA and host pieces. Negatives mutate a
+# copy of the file in $BATS_TEST_TMPDIR and always prove the mutation applied.
+
+bats_require_minimum_version 1.5.0
+
+setup() {
+	REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/../.." && pwd)
+	cd "$REPO_ROOT"
+	export PYTHONDONTWRITEBYTECODE=1
+	SCHED_TF="modules/control_app/scheduler.tf"
+}
+
+# Replaces the first occurrence of the literal $2 in the copy $1 with $3.
+mutate() {
+	python3 -I - "$1" "$2" "$3" <<'PY'
+import sys
+path, old, new = sys.argv[1:4]
+text = open(path).read()
+if old not in text:
+    sys.exit("mutation not applied: " + old)
+open(path, "w").write(text.replace(old, new, 1))
+PY
+}
+
+# Prints the top-level block of file $1 whose first line starts with $2.
+tf_block() {
+	awk -v hdr="$2" 'index($0, hdr) == 1 { f = 1 } f { print } f && /^}/ { exit }' "$1"
+}
+
+@test "parking core and endpoint tests pass without bytecode" {
+	run python3 tests/static/control_parking_core_test.py
+	[ "$status" -eq 0 ]
+	run python3 tests/static/control_parking_test.py
+	[ "$status" -eq 0 ]
+	[ ! -d lambda/control/__pycache__ ]
+	[ ! -d tests/static/__pycache__ ]
+}
+
+@test "parking.py stays pure" {
+	run ! grep -nE '^\s*(import|from)\s+(boto3|botocore)' lambda/control/parking.py
+	run ! grep -nE '\bopen\(|os\.environ|urllib|socket|subprocess' lambda/control/parking.py
+}
+
+# The schedule is one-shot, UTC, self-deleting and built from fixed fields.
+sched_ok() {
+	local ops=$1 parking=$2
+	grep -qF 'ScheduleExpressionTimezone="UTC"' "$ops" || return 1
+	grep -qF 'ActionAfterCompletion="DELETE"' "$ops" || return 1
+	grep -qF 'FlexibleTimeWindow={"Mode": "OFF"}' "$ops" || return 1
+	grep -qF 'Name=parking.SCHEDULE_NAME' "$ops" || return 1
+	grep -qF 'SCHEDULE_NAME = "start-once"' "$parking" || return 1
+	! grep -nE 'rate\(|cron\(' "$ops" >/dev/null || return 1
+}
+
+@test "schedules are one-shot, UTC, self-deleting and fixed" {
+	local ops=lambda/control/ops.py parking=lambda/control/parking.py
+	sched_ok "$ops" "$parking"
+	run ! grep -nE 'rate\(|cron\(' "$ops"
+
+	cp "$ops" "$BATS_TEST_TMPDIR/ops.py"
+	mutate "$BATS_TEST_TMPDIR/ops.py" 'ActionAfterCompletion="DELETE"' 'ActionAfterCompletion="NONE"'
+	run ! sched_ok "$BATS_TEST_TMPDIR/ops.py" "$parking"
+
+	cp "$ops" "$BATS_TEST_TMPDIR/ops.py"
+	mutate "$BATS_TEST_TMPDIR/ops.py" 'ScheduleExpressionTimezone="UTC"' 'ScheduleExpressionTimezone=body'
+	run ! sched_ok "$BATS_TEST_TMPDIR/ops.py" "$parking"
+
+	cp "$ops" "$BATS_TEST_TMPDIR/ops.py"
+	mutate "$BATS_TEST_TMPDIR/ops.py" 'FlexibleTimeWindow={"Mode": "OFF"}' 'FlexibleTimeWindow={"Mode": "FLEXIBLE", "MaximumWindowInMinutes": 60}'
+	run ! sched_ok "$BATS_TEST_TMPDIR/ops.py" "$parking"
+}
+
+@test "schedule and reconcile inputs are fixed" {
+	grep -q '"requested_by": "schedule"' lambda/control/ops.py
+	grep -qF 'RECONCILE_INPUT = json.dumps({"action": "reconcile", "trigger": "manual"}' lambda/control/ops.py
+	run ! grep -nE '(create_schedule|start_execution)\([^)]*(body|event|_parse_body)' lambda/control/*.py
+	# The request body never reaches the Scheduler or Step Functions input.
+	run ! grep -nE 'Input=.*(body|event)' lambda/control/ops.py
+}
+
+# The Scheduler role may only start the parking state machine.
+role_ok() {
+	local file=$1 policy trust
+	policy=$(tf_block "$file" 'resource "aws_iam_role_policy" "scheduler"')
+	trust=$(tf_block "$file" 'resource "aws_iam_role" "scheduler"')
+	grep -qF '"states:StartExecution"' <<<"$policy" || return 1
+	grep -qF 'Resource = var.parking_state_machine_arn' <<<"$policy" || return 1
+	! grep -qE 'states:\*|"\*"|ec2:|iam:' <<<"$policy" || return 1
+	grep -qF 'scheduler.amazonaws.com' <<<"$trust" || return 1
+	grep -qF 'aws:SourceAccount' <<<"$trust" || return 1
+	grep -qF 'aws:SourceArn' <<<"$trust" || return 1
+}
+
+@test "the scheduler role can only start the parking state machine" {
+	role_ok "$SCHED_TF"
+
+	cp "$SCHED_TF" "$BATS_TEST_TMPDIR/s.tf"
+	mutate "$BATS_TEST_TMPDIR/s.tf" 'Resource = var.parking_state_machine_arn' 'Resource = "*"'
+	run ! role_ok "$BATS_TEST_TMPDIR/s.tf"
+
+	cp "$SCHED_TF" "$BATS_TEST_TMPDIR/s.tf"
+	mutate "$BATS_TEST_TMPDIR/s.tf" 'ArnLike      = { "aws:SourceArn" = local.schedule_arns_in_grp }' ''
+	run ! role_ok "$BATS_TEST_TMPDIR/s.tf"
+
+	cp "$SCHED_TF" "$BATS_TEST_TMPDIR/s.tf"
+	mutate "$BATS_TEST_TMPDIR/s.tf" 'Action   = ["states:StartExecution"]' 'Action   = ["states:StartExecution", "ec2:StartInstances"]'
+	run ! role_ok "$BATS_TEST_TMPDIR/s.tf"
+}
+
+# The control app policy of the parking UX stays scoped.
+ux_ok() {
+	local ux
+	ux=$(tf_block "$1" 'resource "aws_iam_role_policy" "parking_ux"')
+	[[ -n "$ux" ]] || return 1
+	grep -qF 'dynamodb:LeadingKeys' <<<"$ux" || return 1
+	grep -qF 'iam:PassedToService' <<<"$ux" || return 1
+	grep -qF 'Resource = local.schedule_arn_prefix' <<<"$ux" || return 1
+	grep -qF '"scheduler:CreateSchedule", "scheduler:GetSchedule", "scheduler:DeleteSchedule"' <<<"$ux" || return 1
+	! grep -qE 'scheduler:\*|dynamodb:\*|dynamodb:(PutItem|UpdateItem|DeleteItem|Scan)|ec2:(Create|Delete|Modify|Run|Start)|iam:(Create|Put|Attach)' <<<"$ux" || return 1
+}
+
+@test "the control app parking policy is scoped" {
+	ux_ok "$SCHED_TF"
+
+	cp "$SCHED_TF" "$BATS_TEST_TMPDIR/s.tf"
+	mutate "$BATS_TEST_TMPDIR/s.tf" 'Condition = { StringEquals = { "iam:PassedToService" = "scheduler.amazonaws.com" } }' ''
+	run ! ux_ok "$BATS_TEST_TMPDIR/s.tf"
+
+	cp "$SCHED_TF" "$BATS_TEST_TMPDIR/s.tf"
+	mutate "$BATS_TEST_TMPDIR/s.tf" 'Resource = local.schedule_arn_prefix' 'Resource = "*"'
+	run ! ux_ok "$BATS_TEST_TMPDIR/s.tf"
+
+	cp "$SCHED_TF" "$BATS_TEST_TMPDIR/s.tf"
+	mutate "$BATS_TEST_TMPDIR/s.tf" '"dynamodb:GetItem", "dynamodb:Query"' '"dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem"'
+	run ! ux_ok "$BATS_TEST_TMPDIR/s.tf"
+
+	cp "$SCHED_TF" "$BATS_TEST_TMPDIR/s.tf"
+	mutate "$BATS_TEST_TMPDIR/s.tf" 'Action    = ["iam:PassRole"]' 'Action    = ["iam:PassRole", "iam:CreateRole"]'
+	run ! ux_ok "$BATS_TEST_TMPDIR/s.tf"
+}
+
+# Every resource of scheduler.tf and the environment merge are behind the flag.
+flag_ok() {
+	local sched=$1 main=$2 name
+	for name in 'resource "aws_scheduler_schedule_group" "parking"' 'resource "aws_iam_role" "scheduler"' \
+		'resource "aws_iam_role_policy" "scheduler"' 'resource "aws_iam_role_policy" "parking_ux"'; do
+		tf_block "$sched" "$name" | grep -qF 'count = var.volume_parking_enabled ? 1 : 0' || return 1
+	done
+	[[ $(grep -c '^resource ' "$sched") -eq 4 ]] || return 1
+	grep -qF 'var.volume_parking_enabled ? local.parking_ux_env : {},' "$main" || return 1
+	grep -qF 'aws_iam_role_policy.parking_ux,' "$main" || return 1
+}
+
+@test "every parking UX resource and env key is behind the flag" {
+	flag_ok "$SCHED_TF" modules/control_app/main.tf
+
+	cp "$SCHED_TF" "$BATS_TEST_TMPDIR/s.tf"
+	mutate "$BATS_TEST_TMPDIR/s.tf" 'count = var.volume_parking_enabled ? 1 : 0' 'count = 1'
+	run ! flag_ok "$BATS_TEST_TMPDIR/s.tf" modules/control_app/main.tf
+
+	cp modules/control_app/main.tf "$BATS_TEST_TMPDIR/main.tf"
+	mutate "$BATS_TEST_TMPDIR/main.tf" 'var.volume_parking_enabled ? local.parking_ux_env : {},' 'local.parking_ux_env,'
+	run ! flag_ok "$SCHED_TF" "$BATS_TEST_TMPDIR/main.tf"
+
+	cp "$SCHED_TF" "$BATS_TEST_TMPDIR/s.tf"
+	printf '\nresource "aws_scheduler_schedule" "extra" {\n  name = "x"\n}\n' >>"$BATS_TEST_TMPDIR/s.tf"
+	run ! flag_ok "$BATS_TEST_TMPDIR/s.tf" modules/control_app/main.tf
+}
+
+@test "prod wires the parking UX" {
+	local block
+	block=$(tf_block envs/prod/main.tf 'module "control_app"')
+	grep -qF 'parking_table_name        = one(module.parking[*].table_name)' <<<"$block"
+	grep -qF 'parking_table_arn         = one(module.parking[*].table_arn)' <<<"$block"
+	grep -qF 'ready_email_enabled       = var.alert_email != null' <<<"$block"
+	run ! grep -E '^\s*volume_init_usd_per_gib' envs/prod/terraform.tfvars
+	grep -q 'default     = null' <(tf_block envs/prod/variables.tf 'variable "volume_init_usd_per_gib"')
+}

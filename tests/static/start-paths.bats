@@ -66,8 +66,8 @@ tf_block() {
 	run ! check_tree
 
 	copy_tree
-	tree_mutate lambda/control/ops.py '        sfn.start_execution(stateMachineArn=arn, name=name, input=RESTORE_INPUT)
-    except ClientError as error:' '        sfn.start_execution(stateMachineArn=arn, name=name, input=RESTORE_INPUT)
+	tree_mutate lambda/control/ops.py '        sfn.start_execution(stateMachineArn=arn, name=name, input=payload)
+    except ClientError as error:' '        sfn.start_execution(stateMachineArn=arn, name=name, input=payload)
     except ClientError as error:
         start_direct()'
 	run ! check_tree

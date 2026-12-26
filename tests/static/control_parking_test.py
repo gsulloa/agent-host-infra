@@ -451,6 +451,127 @@ class ParkingTest(unittest.TestCase):
         self.assertEqual(self.ec2.started, 0)
         self.assertNotIn("ec2.start_instances", CALLS)
 
+    # --- scheduled start (7-11) ---------------------------------------------------------
+    def put(self, body, **kwargs):
+        return self.call(event("PUT", "/api/schedule", cookie=self.cookie, body=body, **kwargs))
+
+    def future(self, seconds=3600):
+        at = int(time.time()) + seconds
+        return at - at % 60 + 60
+
+    # 7
+    def test_schedule_create_validates_and_uses_fixed_fields(self):
+        at = self.future()
+        response = self.put({"at": at, "tz": "America/Santiago"})
+        self.assertEqual(response["statusCode"], 201)
+        self.assertEqual(self.body(response), {"schedule": {"at": at, "tz": "America/Santiago", "fast": False}})
+        kw = self.scheduler.created[0]
+        stamp = datetime.fromtimestamp(at, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        self.assertEqual(kw["Name"], "start-once")
+        self.assertEqual(kw["GroupName"], PARKING_ENV["SCHEDULE_GROUP"])
+        self.assertEqual(kw["ScheduleExpression"], "at(%s)" % stamp)
+        self.assertEqual(kw["ScheduleExpressionTimezone"], "UTC")
+        self.assertEqual(kw["ActionAfterCompletion"], "DELETE")
+        self.assertEqual(kw["FlexibleTimeWindow"], {"Mode": "OFF"})
+        self.assertEqual(kw["State"], "ENABLED")
+        self.assertEqual(kw["Target"]["Arn"], ARN)
+        self.assertEqual(kw["Target"]["RoleArn"], PARKING_ENV["SCHEDULER_ROLE_ARN"])
+        self.assertEqual(kw["Target"]["Input"], '{"action":"restore","requested_by":"schedule"}')
+        self.assertIn("tz=America/Santiago", kw["Description"])
+        self.scheduler.schedule = None
+        self.scheduler.created.clear()
+        self.assertEqual(self.put({"at": at, "tz": "UTC", "fast": True})["statusCode"], 201)
+        self.assertEqual(
+            self.scheduler.created[0]["Target"]["Input"],
+            '{"action":"restore","requested_by":"schedule","volume_initialization_rate_mibps":300}')
+
+    # 8
+    def test_schedule_rejects_bad_dates(self):
+        now = int(time.time())
+        cases = [
+            ({"at": now - 3600, "tz": "UTC"}, "at_past"),
+            ({"at": now + 60, "tz": "UTC"}, "at_past"),
+            ({"at": now + 8 * 86400, "tz": "UTC"}, "at_too_far"),
+            ({"at": True, "tz": "UTC"}, "at_type"),
+            ({"at": float(now + 3600), "tz": "UTC"}, "at_type"),
+            ({"at": str(now + 3600), "tz": "UTC"}, "at_type"),
+            ({"at": now + 3600, "tz": "../../etc"}, "tz"),
+            ({"at": now + 3600, "tz": "$(touch x)"}, "tz"),
+            ({"at": now + 3600, "tz": "UTC", "fast": "yes"}, "fast"),
+            ({"at": now + 3600, "tz": "UTC", "extra": 1}, "keys"),
+            ({"tz": "UTC"}, "keys"),
+        ]
+        for body, reason in cases:
+            with self.subTest(body=body):
+                response = self.put(body)
+                self.assertEqual((response["statusCode"], self.body(response)),
+                                 (400, {"status": "bad_request", "reason": reason}))
+        self.assertEqual(self.put(None, raw_body="{not json")["statusCode"], 400)
+        self.assertEqual(self.put(None, raw_body='["x"]')["statusCode"], 400)
+        self.assertEqual(self.put({"at": self.future(), "tz": "UTC", "pad": "x" * 2000})["statusCode"], 400)
+        self.assertFalse([c for c in CALLS if c.startswith("scheduler")])
+
+    # 9
+    def test_schedule_only_one(self):
+        body = {"at": self.future(), "tz": "UTC"}
+        self.assertEqual(self.put(body)["statusCode"], 201)
+        response = self.put(body)
+        self.assertEqual((response["statusCode"], self.body(response)), (409, {"status": "schedule_exists"}))
+        self.assertEqual(len(self.scheduler.created), 1)
+
+    def test_schedule_other_aws_errors_are_502(self):
+        self.scheduler.create_schedule = lambda **kw: (_ for _ in ()).throw(client_error("AccessDeniedException"))
+        response = self.put({"at": self.future(), "tz": "UTC"})
+        self.assertEqual((response["statusCode"], self.body(response)), (502, {"status": "aws_error"}))
+
+    # 10
+    def test_schedule_delete_is_idempotent(self):
+        def delete():
+            return self.call(event("DELETE", "/api/schedule", cookie=self.cookie))
+
+        for _ in range(2):
+            response = delete()
+            self.assertEqual((response["statusCode"], self.body(response)), (200, {"schedule": None}))
+        self.assertEqual(self.put({"at": self.future(), "tz": "UTC"})["statusCode"], 201)
+        response = delete()
+        self.assertEqual((response["statusCode"], self.body(response)), (200, {"schedule": None}))
+        self.assertIsNone(self.scheduler.schedule)
+        self.assertEqual(self.scheduler.deleted, 1)
+
+    # 11
+    def test_schedule_csrf(self):
+        body = {"at": self.future(), "tz": "UTC"}
+        variants = ({"origin": "https://evil.example"}, {"x-agent-host": ""}, {"content-type": "text/plain"})
+        for method in ("PUT", "DELETE"):
+            for headers in variants:
+                with self.subTest(method=method, headers=headers):
+                    CALLS.clear()
+                    ev = event(method, "/api/schedule", cookie=self.cookie, body=body, headers=headers)
+                    self.assertEqual(self.call(ev)["statusCode"], 403)
+                    self.assertEqual(CALLS, [])
+            CALLS.clear()
+            ev = event(method, "/api/schedule", cookie=self.cookie, body=body, csrf=False)
+            self.assertEqual(self.call(ev)["statusCode"], 403)
+            self.assertEqual(CALLS, [])
+        self.assertEqual(self.call(event("PUT", "/api/schedule", body=body))["statusCode"], 401)
+        self.assertEqual(self.call(event("DELETE", "/api/schedule"))["statusCode"], 401)
+
+    def test_schedule_logs_keep_to_the_allowlist(self):
+        at = self.future()
+        self.put({"at": at, "tz": "America/Santiago", "fast": True})
+        self.put({"at": at, "tz": "America/Santiago"})
+        self.put({"at": 1, "tz": "America/Santiago"})
+        self.call(event("DELETE", "/api/schedule", cookie=self.cookie))
+        output = self.out.getvalue()
+        lines = self.log_lines()
+        for line in lines:
+            self.assertLessEqual(set(line), base.LOG_ALLOWLIST)
+        self.assertEqual({line["schedule"] for line in lines if "schedule" in line},
+                         {"created", "exists", "invalid", "deleted"})
+        for secret in ("America", str(at), "123456789012", "agent-host-parking", "start-once"):
+            self.assertNotIn(secret, output)
+
+
     def test_state_since_comes_from_the_transition_reason(self):
         self.ec2.state = "stopping"
         self.ec2.tags = tag("started", 100)

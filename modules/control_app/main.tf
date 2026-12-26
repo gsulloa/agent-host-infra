@@ -65,6 +65,7 @@ resource "aws_lambda_function" "control" {
         HOST_ALIAS             = var.name
       },
       var.volume_parking_enabled ? { PARKING_STATE_MACHINE_ARN = var.parking_state_machine_arn } : {},
+      var.volume_parking_enabled ? local.parking_ux_env : {},
     )
   }
 
@@ -72,6 +73,7 @@ resource "aws_lambda_function" "control" {
     aws_cloudwatch_log_group.control,
     aws_iam_role_policy.control,
     aws_iam_role_policy.parking,
+    aws_iam_role_policy.parking_ux,
   ]
 
   lifecycle {
