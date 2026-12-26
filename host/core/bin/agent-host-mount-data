@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
 # Discover the persistent filesystem without guessing an NVMe device number.
 # Block identities and ancestry must be known before any mount/format operation.
+# Grows a restored, larger volume online (#61); --grow-only never mounts or formats.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck disable=SC1091
 # shellcheck source=../lib/common.sh
 source "${script_dir}/../lib/common.sh"
+
+mode=mount
+case "${1:-}" in
+'') ;;
+--grow-only) mode=grow ;;
+*) die 'usage: agent-host-mount-data [--grow-only]' ;;
+esac
+(($# <= 1)) || die 'usage: agent-host-mount-data [--grow-only]'
+GROW_MIN_BYTES=$((512 * 1024 * 1024))
 
 AGENT_HOST_DATA_VOLUME_GB=${AGENT_HOST_DATA_VOLUME_GB:-}
 AGENT_HOST_DATA_ATTEMPTS=${AGENT_HOST_DATA_ATTEMPTS:-25}
@@ -29,6 +39,8 @@ interval=$((10#$AGENT_HOST_DATA_INTERVAL))
 expected=$((10#$AGENT_HOST_DATA_VOLUME_GB))
 ((attempts >= 1 && attempts <= 1000 && interval <= 300 && expected >= 1)) ||
 	die 'data attempts must be 1..1000, interval 0..300 seconds, and size positive'
+# Boot-time grow takes one snapshot: the disk is already mounted, so never wait.
+[[ "$mode" != grow ]] || attempts=1
 
 # Probe all signatures, including partition tables, not only filesystem TYPE.
 probe() {
@@ -134,6 +146,44 @@ validate_fstab() {
 	fi
 }
 
+# Grow the mounted data ext4 online to fill its disk: volume parking restores a
+# smaller snapshot onto a larger volume (#58). Never shrinks or formats, keeps
+# label and UUID, and stops on any doubt.
+grow_data_fs() {
+	local size dump blocks bsize fs_bytes after mounted
+	size=$(jq -r --arg dev "$device" 'first(.[] | select(.node.name == $dev) | .node.size) // ""' <<<"$nodes")
+	[[ "$size" =~ ^[0-9]{1,18}$ ]] || die "invalid size for $device"
+	dump=$(dumpe2fs -h "$device" 2>/dev/null) || die "cannot read the ext4 superblock of $device"
+	blocks=$(awk -F': *' '$1 == "Block count" { print $2; exit }' <<<"$dump")
+	bsize=$(awk -F': *' '$1 == "Block size" { print $2; exit }' <<<"$dump")
+	[[ "$blocks" =~ ^[0-9]{1,12}$ && "$bsize" =~ ^(1024|2048|4096|65536)$ ]] ||
+		die "unexpected ext4 superblock on $device"
+	fs_bytes=$((blocks * bsize))
+	((fs_bytes <= size)) || die "data filesystem is larger than its disk ($device); inspect manually"
+	if ((size - fs_bytes < GROW_MIN_BYTES)); then
+		log info "data filesystem already fills $device"
+		return 0
+	fi
+	if [[ "$AGENT_HOST_DRY_RUN" == 1 || "$AGENT_HOST_DRY_RUN" == true ]]; then
+		log info "dry-run: would grow the data filesystem on $device from ${fs_bytes} to ${size} bytes"
+		return 0
+	fi
+	mounted=$(findmnt -rn -o MAJ:MIN --mountpoint "$mountpoint") || die 'refusing to grow an unmounted data filesystem'
+	[[ "$mounted" == "$selected_id" ]] || die 'refusing to grow a filesystem that is not the selected data disk'
+	log info "growing the data filesystem on $device from $((fs_bytes / 1073741824)) GiB to $((size / 1073741824)) GiB (online)"
+	resize2fs "$device" || die "resize2fs failed on $device; the filesystem stays valid at its previous size; inspect manually"
+	probe "$device"
+	if ! { grep -qx 'TYPE=ext4' <<<"$signature" && grep -qx "LABEL=$label" <<<"$signature" &&
+		grep -qx "UUID=$uuid" <<<"$signature"; }; then
+		die "label or UUID changed after resize on $device; inspect manually"
+	fi
+	dump=$(dumpe2fs -h "$device" 2>/dev/null) || die "cannot re-read the ext4 superblock of $device"
+	after=$(awk -F': *' '$1 == "Block count" { print $2; exit }' <<<"$dump")
+	[[ "$after" =~ ^[0-9]{1,12}$ ]] || die "unexpected ext4 superblock on $device after resize"
+	((after * bsize > fs_bytes)) || die "data filesystem on $device did not grow"
+	log info "grew the data filesystem on $device"
+}
+
 for ((attempt = 1; attempt <= attempts; attempt++)); do
 	discover
 	[[ -z "$device" ]] || break
@@ -143,6 +193,15 @@ done
 
 already_mounted=0
 selected_id=$(jq -r --arg dev "$device" '.[] | select(.node.name == $dev) | .node["maj:min"]' <<<"$nodes" | sort -u)
+if [[ "$mode" == grow ]]; then
+	# Boot-time grow (agent-host-data-grow.service): only an already mounted,
+	# labeled data filesystem; never mounts, formats or writes fstab/state.
+	[[ "$needs_format" == 0 ]] || die 'grow-only refuses a blank disk; run make provision'
+	mountpoint -q "$mountpoint" || die "grow-only: $mountpoint is not mounted"
+	validate_fstab
+	grow_data_fs
+	exit 0
+fi
 if mountpoint -q "$mountpoint"; then
 	mounted_id=$(findmnt -rn -o MAJ:MIN --mountpoint "$mountpoint") || die 'cannot identify existing data mount'
 	[[ "$needs_format" == 0 && "$mounted_id" == "$selected_id" ]] || die 'unexpected filesystem at data mountpoint; refusing root/bind mount'
@@ -183,5 +242,8 @@ printf 'DATA_DEVICE=%s\nDATA_UUID=%s\n' "$device" "$uuid" >"${state_file}.tmp.$$
 mv "${state_file}.tmp.$$" "$state_file"
 if [[ -n "$AGENT_HOST_RUN_AS" ]] && id -u "$AGENT_HOST_RUN_AS" >/dev/null 2>&1; then
 	chown "$AGENT_HOST_RUN_AS:$AGENT_HOST_RUN_AS" "$mountpoint"
+fi
+if [[ "$needs_format" == 0 ]]; then
+	grow_data_fs
 fi
 log info "mounted $device on $mountpoint"

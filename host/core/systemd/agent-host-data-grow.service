@@ -1,0 +1,14 @@
+[Unit]
+Description=Grow the persistent data filesystem to fill its volume
+After=home-agent.mount
+RequiresMountsFor=/home/agent
+ConditionPathIsMountPoint=/home/agent
+
+[Service]
+Type=oneshot
+ExecStart=/opt/agent-host/core/bin/agent-host-mount-data --grow-only
+TimeoutStartSec=15min
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

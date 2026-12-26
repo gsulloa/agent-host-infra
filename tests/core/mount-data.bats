@@ -9,9 +9,10 @@ setup() {
  export AGENT_HOST_DATA_VOLUME_GB=100 AGENT_HOST_RUN_AS=no-such-agent AGENT_HOST_DRY_RUN=0 DISK_SCENARIO=blank
  mkdir -p "$TEST_TMP/bin" "$AGENT_HOST_ETC"
  : > "$AGENT_HOST_DATA_FSTAB"
- for cmd in lsblk findmnt blkid sleep mkfs.ext4 mount mountpoint systemctl chown id; do
+ for cmd in lsblk findmnt blkid sleep mkfs.ext4 mount mountpoint systemctl chown id dumpe2fs resize2fs; do
   ln -s "$REPO_ROOT/tests/fixtures/bin/mount-discovery-fake.py" "$TEST_TMP/bin/$cmd"
  done
+ unset FAKE_FS_GB RESIZE_SCENARIO
  export PATH="$TEST_TMP/bin:$PATH"
 }
 
@@ -207,5 +208,123 @@ no_effects() {
  export DISK_SCENARIO=mounted AGENT_HOST_DRY_RUN=true
  run "$HELPER"
  [ "$status" -eq 0 ]
+ no_effects
+}
+
+journal_index() {
+ jq -es --arg c "$1" 'map(.[0] == $c) | index(true) // -1' "$TEST_TMP/journal"
+}
+
+@test "a restored labeled disk larger than its filesystem grows online keeping label and UUID" {
+ export DISK_SCENARIO=label FAKE_FS_GB=30
+ run "$HELPER"
+ [ "$status" -eq 0 ]
+ [[ "$output" == *'growing the data filesystem'* ]]
+ jq -es '[.[] | select(. == ["resize2fs", "/dev/data"])] | length == 1' "$TEST_TMP/journal"
+ ! grep -q '"mkfs.ext4"' "$TEST_TMP/journal"
+ [ "$(journal_index mount)" -ge 0 ]
+ [ "$(journal_index mount)" -lt "$(journal_index resize2fs)" ]
+}
+
+@test "no resize when the filesystem already fills the disk" {
+ export DISK_SCENARIO=label FAKE_FS_GB=100
+ run "$HELPER"
+ [ "$status" -eq 0 ]
+ ! grep -q '"resize2fs"' "$TEST_TMP/journal"
+}
+
+@test "a filesystem larger than its disk is refused" {
+ export DISK_SCENARIO=label FAKE_FS_GB=120
+ run "$HELPER"
+ [ "$status" -ne 0 ]
+ ! grep -q '"resize2fs"' "$TEST_TMP/journal"
+}
+
+@test "resize failure stops with a clear error" {
+ export DISK_SCENARIO=label FAKE_FS_GB=30 RESIZE_SCENARIO=fail
+ run "$HELPER"
+ [ "$status" -ne 0 ]
+ [[ "$output" == *'resize2fs failed'* ]]
+}
+
+@test "a label or UUID change after resize is reported" {
+ export DISK_SCENARIO=label FAKE_FS_GB=30 RESIZE_SCENARIO=uuid-change
+ run "$HELPER"
+ [ "$status" -ne 0 ]
+ [[ "$output" == *'label or UUID changed'* ]]
+}
+
+@test "a resize that does not grow is reported" {
+ export DISK_SCENARIO=label FAKE_FS_GB=30 RESIZE_SCENARIO=no-grow
+ run "$HELPER"
+ [ "$status" -ne 0 ]
+ [[ "$output" == *'did not grow'* ]]
+}
+
+@test "an unreadable superblock aborts before resize" {
+ export DISK_SCENARIO=label FAKE_FS_GB=30 RESIZE_SCENARIO=bad-dump
+ run "$HELPER"
+ [ "$status" -ne 0 ]
+ ! grep -q '"resize2fs"' "$TEST_TMP/journal"
+}
+
+@test "grow-only grows a mounted volume without touching fstab or state" {
+ export DISK_SCENARIO=mounted FAKE_FS_GB=30
+ run "$HELPER" --grow-only
+ [ "$status" -eq 0 ]
+ [ "$(grep -c '"resize2fs"' "$TEST_TMP/journal")" -eq 1 ]
+ ! grep -q '"mount"' "$TEST_TMP/journal"
+ [ ! -s "$AGENT_HOST_DATA_FSTAB" ]
+ [ ! -f "$AGENT_HOST_ETC/data-volume.env" ]
+ [ ! -f "$TEST_TMP/sleeps" ]
+}
+
+@test "grow-only never formats or mounts" {
+ for DISK_SCENARIO in blank missing signature children; do
+  export DISK_SCENARIO
+  rm -f "$TEST_TMP/journal" "$TEST_TMP/sleeps"
+  run "$HELPER" --grow-only
+  [ "$status" -ne 0 ]
+  no_effects
+  ! grep -q '"resize2fs"' "$TEST_TMP/journal"
+  [ ! -f "$TEST_TMP/sleeps" ]
+ done
+}
+
+@test "grow-only refuses an unmounted labeled disk" {
+ export DISK_SCENARIO=label FAKE_FS_GB=30
+ run "$HELPER" --grow-only
+ [ "$status" -ne 0 ]
+ ! grep -q '"mount"' "$TEST_TMP/journal"
+ ! grep -q '"resize2fs"' "$TEST_TMP/journal"
+}
+
+@test "grow-only dry run reports without resizing" {
+ export DISK_SCENARIO=mounted FAKE_FS_GB=30 AGENT_HOST_DRY_RUN=1
+ run "$HELPER" --grow-only
+ [ "$status" -eq 0 ]
+ [[ "$output" == *'dry-run: would grow'* ]]
+ ! grep -q '"resize2fs"' "$TEST_TMP/journal"
+}
+
+@test "labeled disks are accepted whatever the configured size" {
+ export AGENT_HOST_DATA_VOLUME_GB=30 DISK_SCENARIO=label FAKE_FS_GB=30
+ run "$HELPER"
+ [ "$status" -eq 0 ]
+ grep -q '"mount"' "$TEST_TMP/journal"
+ grep -q '"resize2fs"' "$TEST_TMP/journal"
+}
+
+@test "the blank-disk tolerance is not widened" {
+ export AGENT_HOST_DATA_VOLUME_GB=30 DISK_SCENARIO=blank
+ run "$HELPER"
+ [ "$status" -ne 0 ]
+ [[ "$output" == *'data disk wait exhausted'* ]]
+ ! grep -q '"mkfs.ext4"' "$TEST_TMP/journal"
+}
+
+@test "unknown arguments stop before effects" {
+ run "$HELPER" --format
+ [ "$status" -ne 0 ]
  no_effects
 }
