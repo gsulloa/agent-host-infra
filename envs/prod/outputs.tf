@@ -23,6 +23,16 @@ output "volume_parking" {
   value       = module.host.volume_parking
 }
 
+output "volume_parking_state_machine_arn" {
+  description = "ARN of the volume parking Step Function (#60; null while enable_volume_parking = false)."
+  value       = one(module.parking[*].state_machine_arn)
+}
+
+output "volume_parking_table_name" {
+  description = "Name of the volume parking DynamoDB table (#60; null while enable_volume_parking = false)."
+  value       = one(module.parking[*].table_name)
+}
+
 output "ssm_session_command" {
   description = "SSM Session Manager command to open a shell on the host."
   value       = module.host.ssm_session_command

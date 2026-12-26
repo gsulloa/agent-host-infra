@@ -2,7 +2,7 @@
 """Synthetic Terraform state of the stopped host instance (#59).
 
 Usage: stopped_instance_state.py SCENARIO > terraform.tfstate
-Scenarios: stale empty resized otherkey datadev ebsoptfalse. Fake ids only.
+Scenarios: stale empty resized otherkey datadev datastate ebsoptfalse. Fake ids only.
 """
 import copy
 import json
@@ -50,6 +50,11 @@ elif scenario == "datadev":  # data volume attached by the Step Function on /dev
     attrs["ebs_block_device"] = [{"delete_on_termination": False, "device_name": "/dev/sdg", "encrypted": True,
         "iops": 3000, "kms_key_id": KMS, "snapshot_id": "snap-0ccccccccccccccc3", "tags": {}, "tags_all": {},
         "throughput": 125, "volume_id": "vol-0ddddddddddddddd4", "volume_size": 100, "volume_type": "gp3"}]
+elif scenario == "datastate":  # the volume parking Step Function tags the instance (#60)
+    state_tag = ("v=1 phase=parked progress=100 since=2026-12-26T10:00:00Z "
+                 "updated=2026-12-26T10:30:00Z cycle=p-20261226T100000Z-1a2b3c")
+    attrs["tags"] = {**attrs["tags"], "DataState": state_tag}
+    attrs["tags_all"] = {**attrs["tags_all"], "DataState": state_tag}
 elif scenario == "ebsoptfalse":
     attrs["ebs_optimized"] = False
 else:

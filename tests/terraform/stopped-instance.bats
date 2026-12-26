@@ -105,7 +105,7 @@ plan_scenario() {
 @test "a parked instance without root or data volumes plans no changes" {
 	local s
 	fixture modules/host/compute.tf "$BATS_TEST_TMPDIR/f"
-	for s in stale empty resized otherkey datadev; do
+	for s in stale empty resized otherkey datadev datastate; do
 		run plan_scenario "$BATS_TEST_TMPDIR/f" "$s"
 		[ "$status" -eq 0 ] || { echo "$s: $output" >&2; return 1; }
 		[[ "$output" == *"No changes."* ]]
@@ -120,6 +120,15 @@ plan_scenario() {
 	[ "$status" -eq 1 ]
 	[[ "$output" == *"must be replaced"* && "$output" == *"cannot be destroyed"* ]]
 	run plan_scenario "$BATS_TEST_TMPDIR/n" resized
+	[ "$status" -eq 2 ]
+	[[ "$output" == *"update in-place"* ]]
+}
+
+@test "without tags[\"DataState\"] in ignore_changes the parking tag would show as a change" {
+	sed -E 's/ tags\["DataState"\],//' modules/host/compute.tf >"$BATS_TEST_TMPDIR/compute.tf"
+	! cmp -s modules/host/compute.tf "$BATS_TEST_TMPDIR/compute.tf"
+	fixture "$BATS_TEST_TMPDIR/compute.tf" "$BATS_TEST_TMPDIR/d"
+	run plan_scenario "$BATS_TEST_TMPDIR/d" datastate
 	[ "$status" -eq 2 ]
 	[[ "$output" == *"update in-place"* ]]
 }

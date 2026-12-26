@@ -176,3 +176,14 @@ module "control_app" {
   runtime_local_ports = module.host.runtime_local_ports
   tags                = local.common_tags
 }
+
+module "parking" {
+  source = "../../modules/parking"
+  count  = var.enable_volume_parking ? 1 : 0
+
+  name             = var.name
+  region           = var.region
+  volume_parking   = module.host.volume_parking
+  alerts_topic_arn = module.host.alerts_topic_arn
+  tags             = local.common_tags
+}
