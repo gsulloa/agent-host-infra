@@ -11,7 +11,7 @@ setup() {
  export PATH="$TEST_TMP/bin:$PATH"
  CLI="$REPO_ROOT/bin/agent-host"
  PTY="$REPO_ROOT/tests/fixtures/setup/pty.py"
- unset SETUP_AWS_MODE SETUP_INSTANCE_STATE SETUP_SESSION_RC SETUP_REMOTE_RC SETUP_RESULT_MODE SETUP_SESSION_CANARY SETUP_SIGNAL_LOCAL SETUP_AWS_ERROR_FORMAT SETUP_SSM_PING SETUP_SEND_MODE SETUP_EC2_MODE
+ unset SETUP_AWS_MODE SETUP_INSTANCE_STATE SETUP_SESSION_RC SETUP_REMOTE_RC SETUP_RESULT_MODE SETUP_SESSION_CANARY SETUP_SIGNAL_LOCAL SETUP_AWS_ERROR_FORMAT SETUP_SSM_PING SETUP_SEND_MODE SETUP_EC2_MODE SETUP_PARKING SETUP_RESTORE_RUNNING SETUP_SFN_START SETUP_SFN_LIST SETUP_SFN_POLLS SETUP_SFN_STATUS SETUP_SFN_OUTCOME SETUP_DATA_STATES SETUP_DATA_STATE_RAW
 }
 teardown() { rm -rf "$TEST_TMP"; }
 
@@ -39,6 +39,14 @@ teardown() { rm -rf "$TEST_TMP"; }
  [ "$status" -eq 130 ]
  rg 'start-instances' "$AWS_CALLS"
  rg 'instance-running' "$AWS_CALLS"
+}
+
+@test "setup with volume parking restores through the state machine" {
+ export SETUP_INSTANCE_STATE=stopped SETUP_PARKING=on
+ run python3 "$PTY" "$CLI" setup
+ [ "$status" -eq 0 ]
+ ! rg 'start-instances' "$AWS_CALLS"
+ rg 'start-execution' "$AWS_CALLS"
 }
 
 @test "recorded unknown denied and malformed preferences fail closed before startup" {

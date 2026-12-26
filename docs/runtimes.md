@@ -99,6 +99,7 @@ Runtimes may pin package integrity next to the manifest (Paseo:
   `PrivateTmp`.
 - Bind to `127.0.0.1`; the host has no ingress. Remote access is relay or SSM.
 - Do not store secrets in the unit; they come from `/run` (tmpfs).
+- Do not depend on or order against `agent-host-data-grow.service`: the core grows the data filesystem at boot without blocking the runtime.
 
 ## Eligibility
 

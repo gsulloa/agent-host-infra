@@ -10,9 +10,10 @@ data "aws_iam_policy_document" "assume" {
 }
 
 data "aws_iam_policy_document" "control" {
+  # With volume parking starts go through the restore state machine (#61).
   statement {
     sid       = "StartStopInstance"
-    actions   = ["ec2:StartInstances", "ec2:StopInstances"]
+    actions   = var.volume_parking_enabled ? ["ec2:StopInstances"] : ["ec2:StartInstances", "ec2:StopInstances"]
     resources = [var.instance_arn]
   }
 
@@ -91,22 +92,27 @@ data "aws_iam_policy_document" "control" {
   }
 
   # StartInstances with CMK-encrypted volumes may require a grant from the
-  # caller. Confirm in the human acceptance; remove if not needed.
-  statement {
-    sid       = "StartEncryptedVolumes"
-    actions   = ["kms:CreateGrant"]
-    resources = [var.kms_key_arn]
+  # caller. Confirm in the human acceptance; remove if not needed. With volume
+  # parking the app no longer starts instances (#61).
+  dynamic "statement" {
+    for_each = var.volume_parking_enabled ? [] : [1]
 
-    condition {
-      test     = "Bool"
-      variable = "kms:GrantIsForAWSResource"
-      values   = ["true"]
-    }
+    content {
+      sid       = "StartEncryptedVolumes"
+      actions   = ["kms:CreateGrant"]
+      resources = [var.kms_key_arn]
 
-    condition {
-      test     = "StringEquals"
-      variable = "kms:ViaService"
-      values   = ["ec2.${var.region}.amazonaws.com"]
+      condition {
+        test     = "Bool"
+        variable = "kms:GrantIsForAWSResource"
+        values   = ["true"]
+      }
+
+      condition {
+        test     = "StringEquals"
+        variable = "kms:ViaService"
+        values   = ["ec2.${var.region}.amazonaws.com"]
+      }
     }
   }
 
@@ -127,4 +133,23 @@ resource "aws_iam_role_policy" "control" {
   name   = "${var.name}-control"
   role   = aws_iam_role.control.id
   policy = data.aws_iam_policy_document.control.json
+}
+
+# Volume parking (#61): the app may only start and list restore executions of
+# the parking state machine. Separate from the policy above so that with the flag
+# off no existing policy changes.
+resource "aws_iam_role_policy" "parking" {
+  count = var.volume_parking_enabled ? 1 : 0
+
+  name = "${var.name}-control-parking"
+  role = aws_iam_role.control.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "StartRestoreExecution"
+      Effect   = "Allow"
+      Action   = ["states:ListExecutions", "states:StartExecution"]
+      Resource = var.parking_state_machine_arn
+    }]
+  })
 }

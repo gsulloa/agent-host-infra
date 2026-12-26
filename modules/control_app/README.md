@@ -31,3 +31,14 @@ documents; read of its own two parameters; decrypt through SSM and Lambda only.
 No `TerminateInstances`, `DeleteTags`, `PutParameter`, `AWS-RunShellScript`,
 `iam:*`. `Describe*` and `GetCommandInvocation` use `*` because they have no
 resource-level permissions. No security group, VPC, NAT or EIP is involved.
+
+## Volume parking (#61)
+
+With `volume_parking_enabled = true` and `parking_state_machine_arn` (set from
+`envs/prod` behind `enable_volume_parking`) `/api/start` starts a
+`restore-control_app-*` execution of the parking state machine instead of calling
+`StartInstances`, and `/api/status` adds `volume_parking {phase, progress}`.
+The role loses `ec2:StartInstances` and `kms:CreateGrant` and gets a separate
+inline policy (`<name>-control-parking`) with only `states:ListExecutions` and
+`states:StartExecution` on that state machine. With the flag off the role, policies
+and environment are unchanged.

@@ -79,7 +79,8 @@ elif cmd == 'blkid':
     if scenario == 'probe-error':
         sys.exit(4)
     if scenario in ('label', 'mounted', 'wrong-mount', 'duplicate-label', 'mount-failure', 'wrong-result') or marker.exists():
-        print('data-uuid' if 'UUID' in args else 'DEVNAME=/dev/data\nTYPE=ext4\nLABEL=agent-host-data\nUUID=data-uuid')
+        uuid = 'other-uuid' if (base / 'resized').exists() and os.environ.get('RESIZE_SCENARIO') == 'uuid-change' else 'data-uuid'
+        print(uuid if 'UUID' in args else 'DEVNAME=/dev/data\nTYPE=ext4\nLABEL=agent-host-data\nUUID=' + uuid)
     elif scenario == 'hidden-signature':
         print('PTTYPE=gpt')
     else:
@@ -87,6 +88,19 @@ elif cmd == 'blkid':
 elif cmd == 'sleep':
     path = base / 'sleeps'
     path.write_text(str(int(path.read_text()) + 1 if path.exists() else 1))
+elif cmd == 'dumpe2fs':
+    resize = os.environ.get('RESIZE_SCENARIO', '')
+    if resize == 'bad-dump':
+        print('garbage')
+    else:
+        gb = 100 if (base / 'resized').exists() else int(os.environ.get('FAKE_FS_GB', '100'))
+        print('Filesystem volume name:   agent-host-data\nBlock count:              %d\nBlock size:               4096' % (gb * 262144))
+elif cmd == 'resize2fs':
+    resize = os.environ.get('RESIZE_SCENARIO', '')
+    if resize == 'fail':
+        sys.exit(1)
+    if resize != 'no-grow':
+        (base / 'resized').touch()
 elif cmd == 'mkfs.ext4':
     marker.touch()
 elif cmd == 'mount' and scenario == 'mount-failure':

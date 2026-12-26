@@ -10,13 +10,20 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd "${SCRIPT_DIR}/.." && pwd)
 CONFIG_FILE="${AGENT_HOST_CONFIG:-${REPO_ROOT}/.agent-host.env}"
 
+PARKING_FLAG_PARAM=/agent-host/config/volume_parking
+PARKING_ARN_PARAM=/agent-host/config/parking_state_machine_arn
+SFN_ARN_RE='^arn:aws[a-z-]*:states:[a-z0-9-]{1,32}:[0-9]{12}:stateMachine:[A-Za-z0-9_-]{1,80}$'
+DATA_STATE_RE='^v=1 [A-Za-z0-9 +=._:/@-]{1,252}$'
+RESTORE_INPUT='{"action":"restore","requested_by":"cli"}'
+PARKING_ARN=''
+
 usage() {
 	cat <<'EOF'
 Usage: agent-host <command> [options]
 
 Commands:
   refresh-config          Cache terraform outputs in .agent-host.env
-  start | up              Start the instance, wait for SSM and health
+  start | up              Start the instance (restoring parked volumes when enabled), wait for SSM and health
   stop | down [--force]   Pre-stop the runtime (unless --force) and stop
   status                  EC2 state, runtime, health, watcher state and cost
   ssh                     Open an SSM shell and print the ~/.ssh snippet
@@ -58,7 +65,7 @@ load_config() {
 	if [[ -r "$CONFIG_FILE" ]]; then
 		while IFS='=' read -r key value || [[ -n "$key" ]]; do
 			case "$key" in
-			AWS_REGION | INSTANCE_ID | RUNTIME | LOCAL_PORTS | HOURLY_PRICE | REMOTE_START_URL | SSH_CONFIG_SNIPPET | SSM_ONLINE_TIMEOUT | HEALTH_RETRIES | HEALTH_INTERVAL)
+			AWS_REGION | INSTANCE_ID | RUNTIME | LOCAL_PORTS | HOURLY_PRICE | REMOTE_START_URL | SSH_CONFIG_SNIPPET | SSM_ONLINE_TIMEOUT | HEALTH_RETRIES | HEALTH_INTERVAL | RESTORE_TIMEOUT | RESTORE_POLL_INTERVAL)
 				# Presence, rather than a nonempty value, preserves explicit empty env.
 				if [[ -z "${!key+x}" ]]; then
 					export "$key=$value"
@@ -77,9 +84,13 @@ load_config() {
 	SSM_ONLINE_TIMEOUT=${SSM_ONLINE_TIMEOUT:-180}
 	HEALTH_RETRIES=${HEALTH_RETRIES:-60}
 	HEALTH_INTERVAL=${HEALTH_INTERVAL:-5}
+	RESTORE_TIMEOUT=${RESTORE_TIMEOUT:-2700}
+	RESTORE_POLL_INTERVAL=${RESTORE_POLL_INTERVAL:-10}
 	normalize_timing SSM_ONLINE_TIMEOUT 86400
 	normalize_timing HEALTH_RETRIES 1000
 	normalize_timing HEALTH_INTERVAL 300
+	normalize_timing RESTORE_TIMEOUT 86400
+	normalize_timing RESTORE_POLL_INTERVAL 300
 }
 
 aws_cli() {
@@ -217,6 +228,194 @@ wait_health() {
 	return 1
 }
 
+# Volume parking (#58) is deployed when its SSM flag exists, whatever its value
+# (a value other than "enabled" only pauses park/reconcile, #60). Sets
+# PARKING_ARN, or leaves it empty for the direct start. Any doubt stops here:
+# a direct StartInstances must never bypass the restore state machine.
+resolve_start_mode() {
+	local json rc=0 err code flag arn
+	PARKING_ARN=''
+	err=$(mktemp)
+	chmod 0600 "$err"
+	json=$(aws_cli ssm get-parameters --names "$PARKING_FLAG_PARAM" "$PARKING_ARN_PARAM" \
+		--output json 2>"$err") || rc=$?
+	if ((rc != 0)); then
+		code=$(aws_error_code "$err" GetParameters)
+		rm -f "$err"
+		die "could not read the volume parking mode from SSM ($(aws_error_class "$code" "$rc")); nothing was started"
+	fi
+	rm -f "$err"
+	jq -e '(.Parameters | type == "array") and ((.InvalidParameters // []) | type == "array")' \
+		>/dev/null 2>&1 <<<"$json" ||
+		die 'unexpected answer while reading the volume parking mode; nothing was started'
+	flag=$(jq -r --arg n "$PARKING_FLAG_PARAM" 'first(.Parameters[] | select(.Name == $n) | .Value) // ""' <<<"$json")
+	arn=$(jq -r --arg n "$PARKING_ARN_PARAM" 'first(.Parameters[] | select(.Name == $n) | .Value) // ""' <<<"$json")
+	[[ -n "$flag" ]] || return 0
+	[[ "$arn" =~ $SFN_ARN_RE ]] ||
+		die 'volume parking is deployed but the restore state machine ARN in SSM is missing or invalid; nothing was started'
+	PARKING_ARN=$arn
+}
+
+# The only direct StartInstances in the CLI. cmd_start reaches it only when
+# volume parking is not deployed (tests/static/start-paths.bats).
+start_instance_direct() {
+	log "starting ${INSTANCE_ID} (was $1)"
+	aws_cli ec2 start-instances --instance-ids "$INSTANCE_ID" >/dev/null
+	aws_cli ec2 wait instance-running --instance-ids "$INSTANCE_ID"
+}
+
+# Print the DataState tag (#60, v1) when it is well formed; nothing otherwise.
+read_data_state() {
+	local value
+	value=$(aws_cli ec2 describe-instances --instance-ids "$INSTANCE_ID" \
+		--query "Reservations[0].Instances[0].Tags[?Key=='DataState'].Value | [0]" \
+		--output text 2>/dev/null) || return 0
+	[[ "$value" =~ $DATA_STATE_RE ]] || return 0
+	printf '%s\n' "$value"
+}
+
+# Print field $2 (phase, progress, at, err) of DataState $1 when it matches its
+# grammar; nothing otherwise.
+data_state_field() {
+	local ds=" $1 " key=$2 value pattern
+	pattern=" ${key}=([^ ]{1,64}) "
+	[[ "$ds" =~ $pattern ]] || return 0
+	value=${BASH_REMATCH[1]}
+	case "$key" in
+	phase | at) [[ "$value" =~ ^[a-z]{1,16}(:[a-z]{1,16})?$ ]] || return 0 ;;
+	progress) [[ "$value" =~ ^[0-9]{1,3}$ ]] || return 0 ;;
+	err) [[ "$value" =~ ^[a-z_]{1,32}$ ]] || return 0 ;;
+	*) return 0 ;;
+	esac
+	printf '%s\n' "$value"
+}
+
+# Succeeds when $1 is an execution of the configured restore state machine.
+valid_execution_arn() {
+	local prefix="${PARKING_ARN/:stateMachine:/:execution:}:"
+	[[ "$1" == "$prefix"* && "${1#"$prefix"}" =~ ^[A-Za-z0-9_-]{1,80}$ ]]
+}
+
+# Print the ARN of a RUNNING restore-* execution, or nothing.
+running_restore() {
+	local json rc=0 err code arn
+	err=$(mktemp)
+	chmod 0600 "$err"
+	json=$(aws_cli stepfunctions list-executions --state-machine-arn "$PARKING_ARN" \
+		--status-filter RUNNING --max-results 20 --output json 2>"$err") || rc=$?
+	if ((rc != 0)); then
+		code=$(aws_error_code "$err" ListExecutions)
+		rm -f "$err"
+		die "could not list restore executions ($(aws_error_class "$code" "$rc")); nothing was started"
+	fi
+	rm -f "$err"
+	arn=$(jq -r 'first(.executions[]? | select((.name // "") | startswith("restore-")) | .executionArn) // ""' <<<"$json" 2>/dev/null) || arn=''
+	[[ -z "$arn" ]] || valid_execution_arn "$arn" || die 'unexpected restore execution ARN; nothing was started'
+	printf '%s\n' "$arn"
+}
+
+start_restore_execution() {
+	local suffix name arn rc=0 err code
+	suffix=$(LC_ALL=C od -An -N2 -tx1 /dev/urandom | tr -d ' \n') || die 'could not create a restore name'
+	[[ "$suffix" =~ ^[0-9a-f]{4}$ ]] || die 'could not create a restore name'
+	name="restore-cli-$(date -u +%Y%m%dT%H%M%SZ)-${suffix}"
+	err=$(mktemp)
+	chmod 0600 "$err"
+	arn=$(aws_cli stepfunctions start-execution --state-machine-arn "$PARKING_ARN" \
+		--name "$name" --input "$RESTORE_INPUT" --query executionArn --output text 2>"$err") || rc=$?
+	if ((rc != 0)); then
+		code=$(aws_error_code "$err" StartExecution)
+		rm -f "$err"
+		die "could not start the restore ($(aws_error_class "$code" "$rc")); nothing was started"
+	fi
+	rm -f "$err"
+	valid_execution_arn "$arn" || die 'unexpected restore execution ARN'
+	printf '%s\n' "$arn"
+}
+
+restore_failed() {
+	local status at err
+	status=$(printf '%s' "$1" | tr 'A-Z_' 'a-z ')
+	at=$(data_state_field "$2" at)
+	err=$(data_state_field "$2" err)
+	die "restore ${status}${at:+ at ${at}}${err:+ (${err})}; volumes were left in place and an SNS alert was sent; see docs/operations.md"
+}
+
+# Follow restore execution $1 printing DataState phases until it ends. Returns
+# when the instance was started; follows the owner of a restore already in
+# progress once ($2 = depth). Never stops the execution.
+follow_restore() {
+	local arn=$1 depth=${2:-0} begin=$SECONDS json status ds phase progress last='' note outcome owner
+	note=$((SECONDS + 60))
+	while :; do
+		json=$(aws_cli stepfunctions describe-execution --execution-arn "$arn" --output json 2>/dev/null) || json='{}'
+		status=$(jq -r '.status // ""' <<<"$json" 2>/dev/null) || status=''
+		ds=$(read_data_state)
+		phase=$(data_state_field "$ds" phase)
+		progress=$(data_state_field "$ds" progress)
+		if [[ -n "$phase" && "$phase" != "$last" ]]; then
+			if [[ -n "$progress" && "$progress" != 0 && "$progress" != 100 ]]; then
+				log "restore: ${phase} ${progress}%"
+			else
+				log "restore: ${phase}"
+			fi
+			last=$phase
+		fi
+		case "$status" in
+		SUCCEEDED) break ;;
+		FAILED | TIMED_OUT | ABORTED) restore_failed "$status" "$ds" ;;
+		esac
+		((SECONDS - begin < RESTORE_TIMEOUT)) ||
+			die "restore still running after ${RESTORE_TIMEOUT}s; it continues in AWS: check 'make status' and run 'make up' again"
+		if ((SECONDS >= note)); then
+			log "restore: still ${last:-waiting} ($((SECONDS - begin))s)"
+			note=$((SECONDS + 60))
+		fi
+		sleep "$RESTORE_POLL_INTERVAL"
+	done
+	outcome=$(jq -r '(.output // "{}") | fromjson | .outcome // ""' <<<"$json" 2>/dev/null) || outcome=''
+	[[ "$outcome" =~ ^[a-z_]{1,32}$ ]] || outcome=unknown
+	case "$outcome" in
+	started | already_running) return 0 ;;
+	already_in_progress)
+		owner=$(jq -r '(.output // "{}") | fromjson | .owner_execution // ""' <<<"$json" 2>/dev/null) || owner=''
+		if ((depth != 0)) || ! valid_execution_arn "$owner"; then
+			die 'a restore is already in progress but its execution is unknown; retry make up'
+		fi
+		log 'restore: following the restore already in progress'
+		follow_restore "$owner" 1
+		;;
+	*) die "restore ended with outcome ${outcome}; the host was not started" ;;
+	esac
+}
+
+start_via_restore() {
+	local state=$1 arn
+	[[ "$state" =~ ^[a-z-]{1,32}$ ]] || state=unknown
+	case "$state" in
+	running)
+		log 'instance already running'
+		return 0
+		;;
+	pending)
+		log 'instance is already starting'
+		aws_cli ec2 wait instance-running --instance-ids "$INSTANCE_ID"
+		return 0
+		;;
+	stopped | stopping) ;;
+	*) die "instance ${INSTANCE_ID} is ${state}; cannot restore it" ;;
+	esac
+	arn=$(running_restore) || exit 1
+	if [[ -n "$arn" ]]; then
+		log 'restore: following the restore already in progress'
+	else
+		arn=$(start_restore_execution) || exit 1
+		log 'restore: requested (volumes are recreated from snapshots; this takes a few minutes)'
+	fi
+	follow_restore "$arn" 0
+	aws_cli ec2 wait instance-running --instance-ids "$INSTANCE_ID"
+}
+
 # --quiet skips the connection info, so no pairing material is printed.
 cmd_start() {
 	local quiet=${1:-}
@@ -224,11 +423,12 @@ cmd_start() {
 	require_cmd jq
 	require_instance
 	local started=$SECONDS state
+	resolve_start_mode
 	state=$(instance_state)
-	if [[ "$state" != "running" ]]; then
-		log "starting ${INSTANCE_ID} (was ${state})"
-		aws_cli ec2 start-instances --instance-ids "$INSTANCE_ID" >/dev/null
-		aws_cli ec2 wait instance-running --instance-ids "$INSTANCE_ID"
+	if [[ -n "$PARKING_ARN" ]]; then
+		start_via_restore "$state"
+	elif [[ "$state" != "running" ]]; then
+		start_instance_direct "$state"
 	else
 		log "instance already running"
 	fi
@@ -259,6 +459,13 @@ cmd_status() {
 	printf 'instance: %s\n' "$INSTANCE_ID"
 	printf 'state:    %s\n' "$state"
 	printf 'runtime:  %s\n' "${RUNTIME:-unknown}"
+	local ds phase progress
+	ds=$(read_data_state)
+	phase=$(data_state_field "$ds" phase)
+	if [[ -n "$phase" ]]; then
+		progress=$(data_state_field "$ds" progress)
+		printf 'data:     %s%s\n' "$phase" "${progress:+ (${progress}%)}"
+	fi
 	if [[ "$state" == "running" ]]; then
 		output=$(ssm_run 30 'sudo -u agent /opt/agent-host/runtime/health.sh >/dev/null 2>&1 && echo healthy || echo unhealthy; cat /var/lib/agent-host/state.json 2>/dev/null || true' 2>/dev/null || true)
 		printf '%s\n' "$output"

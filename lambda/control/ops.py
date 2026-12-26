@@ -1,11 +1,14 @@
 """AWS operations of the control app.
 
-Only fixed calls on the single configured instance and three fixed SSM
-documents. Nothing here accepts a command string.
+Only fixed calls on the single configured instance, three fixed SSM documents
+and, with volume parking (#58), a fixed restore input to one state machine.
+Nothing here accepts a command string.
 """
 
 import json
 import os
+import re
+import secrets
 import time
 from datetime import datetime, timezone
 
@@ -23,9 +26,16 @@ TERMINAL_STATUSES = {
 POLL_INTERVAL_SECONDS = 0.5
 MAX_STDOUT_BYTES = 4096
 
+SFN_ARN_RE = re.compile(r"^arn:aws[a-z-]*:states:[a-z0-9-]{1,32}:[0-9]{12}:stateMachine:[A-Za-z0-9_-]{1,80}$")
+DATA_STATE_RE = re.compile(r"^v=1 [A-Za-z0-9 +\-=._:/@]{1,252}$")
+PHASE_RE = re.compile(r"^[a-z]{1,16}(:[a-z]{1,16})?$")
+RESTORE_INPUT = json.dumps({"action": "restore", "requested_by": "control_app"}, separators=(",", ":"))
+
 # Replaceable in tests.
 sleep = time.sleep
 monotonic = time.monotonic
+gmtime = time.gmtime
+token_hex = secrets.token_hex
 
 _clients = {}
 
@@ -44,6 +54,28 @@ def _client(name):
     return _clients[name]
 
 
+def parking_arn():
+    return os.environ.get("PARKING_STATE_MACHINE_ARN", "")
+
+
+def data_state(tags):
+    """{"phase", "progress"} from the DataState tag (#60 v1), or None."""
+    for tag in tags or []:
+        if tag.get("Key") != "DataState":
+            continue
+        value = tag.get("Value")
+        if not isinstance(value, str) or not DATA_STATE_RE.match(value):
+            return None
+        fields = dict(part.split("=", 1) for part in value.split(" ") if "=" in part)
+        phase = fields.get("phase", "")
+        if not PHASE_RE.match(phase):
+            return None
+        progress = fields.get("progress", "")
+        progress = int(progress) if progress.isdigit() and len(progress) <= 3 and int(progress) <= 100 else None
+        return {"phase": phase, "progress": progress}
+    return None
+
+
 def get_parameter(name):
     response = _client("ssm").get_parameter(Name=name, WithDecryption=True)
     return response["Parameter"]["Value"]
@@ -55,7 +87,7 @@ def describe():
     reservations = response.get("Reservations") or []
     if not reservations or not reservations[0].get("Instances"):
         return {"id": instance_id, "state": "unknown", "launch_time": None,
-                "uptime_seconds": None, "pinned": False}
+                "uptime_seconds": None, "pinned": False, "data_state": None}
     instance = reservations[0]["Instances"][0]
     state = instance.get("State", {}).get("Name", "unknown")
     launch = instance.get("LaunchTime")
@@ -72,7 +104,8 @@ def describe():
         for tag in instance.get("Tags") or []
     )
     return {"id": instance_id, "state": state, "launch_time": launch_iso,
-            "uptime_seconds": uptime, "pinned": pinned}
+            "uptime_seconds": uptime, "pinned": pinned,
+            "data_state": data_state(instance.get("Tags"))}
 
 
 def ssm_ping():
@@ -88,8 +121,26 @@ def ssm_ping():
     return "unknown"
 
 
-def start():
+def start_direct():
+    # The only direct StartInstances; app._start reaches it only without volume parking.
     _client("ec2").start_instances(InstanceIds=[_env("INSTANCE_ID")])
+
+
+def start_restore():
+    """Start a restore execution unless one is RUNNING. "started" | "in_progress"."""
+    arn = parking_arn()
+    sfn = _client("stepfunctions")
+    running = sfn.list_executions(stateMachineArn=arn, statusFilter="RUNNING", maxResults=20)
+    if any(str(e.get("name", "")).startswith("restore-") for e in running.get("executions") or []):
+        return "in_progress"
+    name = "restore-control_app-%s-%s" % (time.strftime("%Y%m%dT%H%M%SZ", gmtime()), token_hex(2))
+    try:
+        sfn.start_execution(stateMachineArn=arn, name=name, input=RESTORE_INPUT)
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == "ExecutionAlreadyExists":
+            return "in_progress"
+        raise
+    return "started"
 
 
 def stop_force():

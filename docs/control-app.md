@@ -11,6 +11,7 @@ Phone (PWA, cookie __Host-ahs)
   -> Lambda Function URL (https, auth type NONE; the handler enforces the session)
      -> agent-host-control Lambda (python3.12, arm64, reserved concurrency 2)
         -> EC2: DescribeInstances, StartInstances, StopInstances, CreateTags (IdleShutdown)
+        -> with volume parking: Step Functions StartExecution/ListExecutions (restore) instead of StartInstances
         -> SSM: DescribeInstanceInformation, SendCommand with 3 fixed documents
              -> host: /opt/agent-host/core/bin/agent-host-remote status|hold|stop
         -> SSM SecureStrings: /agent-host/control/token, /agent-host/control/session_key
@@ -342,6 +343,16 @@ The CMK already exists, so there is no extra key cost. With
   `CommandId` values it created.
 - The remote-start token gets the same host-side denies (SSM read and KMS
   decrypt by `PARAMETER_ARN`); see [remote-start.md](remote-start.md#security).
+- With volume parking (#58) `/api/start` does not call `StartInstances`: on a
+  `stopped` or `stopping` host it starts a `restore-control_app-*` execution of the
+  parking state machine (unless a `restore-*` one is already running) and answers
+  `202 {"state","phase","restore"}` (`restore` is `started` or `in_progress`, `phase`
+  is `restore:requested` or the current `restore:*` phase); `running`/`pending`
+  answer `200`, other states `409`. The role loses `ec2:StartInstances` and
+  `kms:CreateGrant` and gains `states:ListExecutions`/`states:StartExecution` on that
+  state machine only (separate inline policy). `/api/status` adds
+  `volume_parking: {phase, progress}` from the `DataState` tag, the base for the
+  phase UI of #62; without parking the key is absent.
 - The `kms:CreateGrant` statement may be unnecessary; confirm after the first
   start from the app and remove it if so.
 

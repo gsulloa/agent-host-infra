@@ -22,6 +22,9 @@ and `HEALTH_INTERVAL` is 0..300 seconds. Leading zeroes are normalized as decima
 make that startup wait fail; zero interval removes its delay. Empty explicit values use the defaults
 180/60/5. Invalid syntax or excessive values stop the CLI before any AWS call;
 shell or arithmetic expressions are never accepted as timing settings.
+`RESTORE_TIMEOUT` (0..86400 seconds, default 2700) and `RESTORE_POLL_INTERVAL`
+(0..300 seconds, default 10) follow the same rules and only matter with volume
+parking (see Start and stop).
 
 ## Start and stop
 
@@ -34,6 +37,26 @@ make status        # EC2 state, runtime, health, watcher state, cost
 
 `up` is idempotent. SSM `Online` is waited up to 180 s and health up to 60
 attempts of 5 s. A stopped instance still bills EBS and snapshots.
+
+With volume parking (#58) deployed, `up` (and `setup` and `handoff`, which start
+the host the same way) does not call `StartInstances`. On every start the CLI reads
+`/agent-host/config/volume_parking` and
+`/agent-host/config/parking_state_machine_arn` from SSM. If the first parameter
+exists, whatever its value (a value other than `enabled` only pauses park and
+reconcile, #60), the CLI starts a `restore-cli-*` execution of the parking state
+machine, or follows a `restore-*` execution already running, prints the `DataState`
+phases (`restore:creating`, `restore:attaching`, ...) as they change, and then
+waits for SSM and health as usual. If the mode cannot be read or the ARN is
+invalid, nothing is started. The wait is bounded by `RESTORE_TIMEOUT` (2700 s covers
+the worst case of #60); on expiry the execution keeps running in AWS and a new
+`make up` follows it. A failed restore reports its phase and code, leaves the
+volumes in place and sends an SNS alert. `make status` prints a `data:` line with
+the current phase when the tag is present. A host started from the console skips the
+state machine and has no data volume: see Recovery.
+
+Operator permissions with parking: `ssm:GetParameters` on both parameters,
+`states:StartExecution` and `states:ListExecutions` on the state machine,
+`states:DescribeExecution` on its executions and `ec2:DescribeInstances`.
 
 ## Idle shutdown
 
@@ -266,6 +289,36 @@ At reboot, systemd requires the fstab mount before starting the runtime. Missing
 mounts skip/fail runtime startup; losing `home-agent.mount` also stops it. The
 watcher and its shutdown limits remain enabled. No boot unit formats data.
 
+`nofail` on the data fstab entry is deliberate: without it a boot without the
+data disk lands in emergency mode, the SSM agent never starts, nobody can fix it
+remotely and the watcher does not run, so the instance would stay on and bill.
+With `nofail` systemd waits for the device (90 s by default), marks
+`home-agent.mount` failed and carries on. The runtime does not start on the root
+disk (`RequiresMountsFor`, `ConditionPathIsMountPoint`, `BindsTo`), nothing writes
+into `/home/agent` on the root, and the watcher powers the host off after
+`boot_grace + idle_minutes`.
+
+With volume parking (#58) a restored data volume can be larger than the ext4 on
+it (a snapshot of 30 GiB restored onto 100 GiB). `agent-host-mount-data` grows the
+mounted ext4 online with `resize2fs` when the disk is at least 512 MiB larger
+than the filesystem, keeps its label and UUID, and refuses to continue if the
+filesystem is larger than its disk, the superblock is unreadable, the resize
+fails, or label/UUID changed afterwards. It never shrinks and never formats a disk
+with a signature. `make provision` grows as part of the normal run, and
+`agent-host-data-grow.service` runs `agent-host-mount-data --grow-only` on every
+boot once `/home/agent` is mounted (it is skipped without the mount). `--grow-only`
+never mounts, formats or writes fstab/state. The unit does not order or block the
+runtime: a slow resize (lazy loading of a restored volume) does not delay
+`make up`, and a failed resize leaves a valid filesystem at its previous size.
+Run `make provision` once after applying #61 and before the first parking cycle so
+the unit is installed.
+
+Root disk: the cloud-config does not define `growpart` or `resize_rootfs`, so the
+Ubuntu defaults apply (cloud-init runs both on every boot) and a larger restored
+root is extended automatically; a test keeps it that way. This cannot be proven
+offline. After the first real restore, check on the host `lsblk`, `df -h /` and
+`grep -E 'growpart|resize' /var/log/cloud-init.log`.
+
 ## Recovery
 
 | Symptom | Action |
@@ -275,6 +328,7 @@ watcher and its shutdown limits remain enabled. No boot unit formats data.
 | `run 'make up' first` or `InvalidInstanceId` | The host is stopped or not yet in SSM: `make up`, then retry |
 | Watcher never stops | Check `state.json`, the `IdleShutdown` tag, and hold file |
 | Secrets missing | Check SSM paths and `journalctl -u agent-host-secrets` |
+| The runtime is down, the host is running and `/home/agent` is not mounted | With volume parking the host was started outside the restore state machine (console). Stop it with `make down`; once the data state is `parked`, run `make up` |
 | Runtime adapter unknown | Check the CLI, `~/.paseo/daemon.log` and the owner socket under `/run/agent-host-runtime/paseo/`; restart the unit |
 
 ### Recover a failed data mount (human)

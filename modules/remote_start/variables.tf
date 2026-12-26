@@ -38,3 +38,26 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "volume_parking_enabled" {
+  description = "Volume parking (#58): POST starts the restore state machine instead of StartInstances."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.volume_parking_enabled || var.parking_state_machine_arn != null
+    error_message = "volume_parking_enabled requires parking_state_machine_arn."
+  }
+}
+
+variable "parking_state_machine_arn" {
+  description = "ARN of the volume parking state machine (#60), or null while parking is off."
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.parking_state_machine_arn == null || can(regex("^arn:aws[a-zA-Z-]*:states:[a-z0-9-]+:[0-9]{12}:stateMachine:[A-Za-z0-9_-]{1,80}$", var.parking_state_machine_arn))
+    error_message = "parking_state_machine_arn must be a Step Functions state machine ARN."
+  }
+}

@@ -10,7 +10,9 @@ setup() {
 import json, os, sys
 with open(os.environ['AWS_CALLS'], 'a') as f:
     f.write(json.dumps(sys.argv[1:]) + '\n')
-if os.environ.get('CLI_AWS_MODE') == 'health-fail':
+if 'get-parameters' in sys.argv:
+    print('{"Parameters":[],"InvalidParameters":["/agent-host/config/volume_parking","/agent-host/config/parking_state_machine_arn"]}')
+elif os.environ.get('CLI_AWS_MODE') == 'health-fail':
     if 'describe-instances' in sys.argv:
         print('running')
     elif 'describe-instance-information' in sys.argv:
@@ -34,7 +36,7 @@ FAKE
  export CLI_SLEEP_CALLS="$TEST_TMP/sleeps"
  unset CLI_AWS_MODE CLI_INSTANCE_STATE
  export PATH="$TEST_TMP/bin:$PATH"
- unset AWS_REGION INSTANCE_ID RUNTIME LOCAL_PORTS HOURLY_PRICE REMOTE_START_URL SSH_CONFIG_SNIPPET SSM_ONLINE_TIMEOUT HEALTH_RETRIES HEALTH_INTERVAL
+ unset AWS_REGION INSTANCE_ID RUNTIME LOCAL_PORTS HOURLY_PRICE REMOTE_START_URL SSH_CONFIG_SNIPPET SSM_ONLINE_TIMEOUT HEALTH_RETRIES HEALTH_INTERVAL RESTORE_TIMEOUT RESTORE_POLL_INTERVAL
  CLI="$REPO_ROOT/bin/agent-host"
 }
 
@@ -123,7 +125,8 @@ CONFIG
  run timeout 3 "$CLI" start
  [ "$status" -ne 0 ]
  [[ "$output" == *'SSM did not become Online in time'* ]]
- [ "$(wc -l < "$AWS_CALLS" | tr -d ' ')" -eq 3 ]
+ [ "$(wc -l < "$AWS_CALLS" | tr -d ' ')" -eq 4 ]
+ jq -es '.[0] | index("get-parameters") != null' "$AWS_CALLS"
 }
 
 @test "health timing file values and environment overrides reach polling loop" {
@@ -175,11 +178,13 @@ assert_rejected_before_aws() {
 
 @test "timing values reject invalid syntax and excessive ranges before AWS" {
  local key value max source
- for key in SSM_ONLINE_TIMEOUT HEALTH_RETRIES HEALTH_INTERVAL; do
+ for key in SSM_ONLINE_TIMEOUT HEALTH_RETRIES HEALTH_INTERVAL RESTORE_TIMEOUT RESTORE_POLL_INTERVAL; do
   case "$key" in
    SSM_ONLINE_TIMEOUT) max=86401 ;;
    HEALTH_RETRIES) max=1001 ;;
    HEALTH_INTERVAL) max=301 ;;
+   RESTORE_TIMEOUT) max=86401 ;;
+   RESTORE_POLL_INTERVAL) max=301 ;;
   esac
   for value in nope -1 1+1 1.5 999999999999999999999999 "$max"; do
    for source in file env; do

@@ -329,3 +329,22 @@ PY
 	run grep -nE 'innerHTML|outerHTML|insertAdjacentHTML|document\.write' lambda/control/static/app.js
 	[ "$status" -eq 1 ]
 }
+
+@test "control app start permissions only exist without volume parking" {
+	grep -qF 'actions   = var.volume_parking_enabled ? ["ec2:StopInstances"] : ["ec2:StartInstances", "ec2:StopInstances"]' modules/control_app/iam.tf
+	[ "$(grep -c 'ec2:StartInstances' modules/control_app/iam.tf)" -eq 1 ]
+	local block
+	block=$(awk '/dynamic "statement" \{/ { f = 1 } f { print } f && /^  \}$/ { exit }' modules/control_app/iam.tf)
+	grep -qF 'for_each = var.volume_parking_enabled ? [] : [1]' <<<"$block"
+	grep -qF 'kms:CreateGrant' <<<"$block"
+	[ "$(grep -c 'kms:CreateGrant' modules/control_app/iam.tf)" -eq 1 ]
+}
+
+@test "control app parking policy is scoped to the state machine" {
+	local block
+	block=$(awk 'index($0, "resource \"aws_iam_role_policy\" \"parking\" {") == 1 { f = 1 } f { print } f && /^}/ { exit }' modules/control_app/iam.tf)
+	grep -qF 'count = var.volume_parking_enabled ? 1 : 0' <<<"$block"
+	grep -qF '"states:ListExecutions", "states:StartExecution"' <<<"$block"
+	grep -qF 'Resource = var.parking_state_machine_arn' <<<"$block"
+	run ! grep -E 'states:\*|"\*"|DescribeExecution|StopExecution|ec2:' <<<"$block"
+}

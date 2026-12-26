@@ -10,6 +10,7 @@ import io
 import json
 import os
 import sys
+import time
 import types
 import unittest
 from pathlib import Path
@@ -18,6 +19,9 @@ TOKEN = "t" * 40  # >= 32 characters, clearly fictitious
 SSM = {"value": TOKEN, "error": None}
 CALLS = []
 CLIENT_ERROR = None
+EC2 = {"state": "running", "tags": []}
+SFN = {"running": [], "start_error": None, "list_error": None}
+ARN = "arn:aws:states:us-east-1:123456789012:stateMachine:agent-host-parking"
 
 
 class FakeSSM:
@@ -34,16 +38,31 @@ class FakeEC2:
 
     def describe_instances(self, InstanceIds):  # noqa: N803 - boto3 shape
         CALLS.append(("ec2.describe_instances", tuple(InstanceIds)))
-        return {
-            "Reservations": [
-                {"Instances": [{"State": {"Name": "running"}}]},
-            ]
-        }
+        instance = {"State": {"Name": EC2["state"]}}
+        if EC2["tags"] is not None:
+            instance["Tags"] = EC2["tags"]
+        return {"Reservations": [{"Instances": [instance]}]}
+
+
+class FakeSFN:
+    def list_executions(self, **kwargs):
+        CALLS.append(("sfn.list_executions", kwargs))
+        if SFN["list_error"] is not None:
+            raise SFN["list_error"]
+        return {"executions": SFN["running"]}
+
+    def start_execution(self, **kwargs):
+        CALLS.append(("sfn.start_execution", kwargs))
+        if SFN["start_error"] is not None:
+            raise SFN["start_error"]
+        return {"executionArn": "unused"}
 
 
 def fake_client(name, region_name=None):
     CALLS.append(("client", name, region_name))
-    return FakeSSM() if name == "ssm" else FakeEC2()
+    if name == "ssm":
+        return FakeSSM()
+    return FakeSFN() if name == "stepfunctions" else FakeEC2()
 
 
 def load_handler():
@@ -60,7 +79,9 @@ def load_handler():
         pass
 
     class ClientError(Exception):
-        pass
+        def __init__(self, message="", response=None):
+            super().__init__(message)
+            self.response = response or {}
 
     global CLIENT_ERROR
     CLIENT_ERROR = ClientError
@@ -94,6 +115,11 @@ class StartHandlerTest(unittest.TestCase):
     def setUp(self):
         CALLS.clear()
         SSM.update(value=TOKEN, error=None)
+        EC2.update(state="running", tags=[])
+        SFN.update(running=[], start_error=None, list_error=None)
+        os.environ.pop("PARKING_STATE_MACHINE_ARN", None)
+        self.module.gmtime = lambda: time.gmtime(0)
+        self.module.token_hex = lambda n: "ab12"
         self.module._clear_token_cache()
         self.now = [1000.0]
         self.module.monotonic = lambda: self.now[0]
@@ -219,6 +245,152 @@ class StartHandlerTest(unittest.TestCase):
     def test_presented_token_is_not_trimmed(self):
         response = self.call("POST", "Bearer " + TOKEN + " ")
         self.assertEqual(response["statusCode"], 401)
+
+    # --- volume parking (#61) -------------------------------------------------
+
+    def parking(self):
+        os.environ["PARKING_STATE_MACHINE_ARN"] = ARN
+
+    def sfn_calls(self, name):
+        return [call[1] for call in CALLS if call[0] == name]
+
+    def test_parking_post_stopped_starts_one_restore(self):
+        self.parking()
+        EC2["state"] = "stopped"
+        response = self.call("POST", "Bearer " + TOKEN)
+        self.assertEqual(response["statusCode"], 202)
+        self.assertEqual(
+            self.body(response),
+            {
+                "status": "accepted",
+                "instance_id": "i-test",
+                "state": "stopped",
+                "phase": "restore:requested",
+                "restore": "started",
+            },
+        )
+        self.assertEqual(
+            self.sfn_calls("sfn.start_execution"),
+            [
+                {
+                    "stateMachineArn": ARN,
+                    "name": "restore-remote_start-19700101T000000Z-ab12",
+                    "input": '{"action":"restore","requested_by":"remote_start"}',
+                }
+            ],
+        )
+        self.assertNotIn("ec2.start_instances", self.names())
+
+    def test_parking_post_stopping_also_restores(self):
+        self.parking()
+        EC2["state"] = "stopping"
+        response = self.call("POST", "Bearer " + TOKEN)
+        self.assertEqual(response["statusCode"], 202)
+        self.assertEqual(self.body(response)["state"], "stopping")
+        self.assertEqual(len(self.sfn_calls("sfn.start_execution")), 1)
+
+    def test_parking_post_running_or_pending_does_not_start(self):
+        self.parking()
+        for state in ("running", "pending"):
+            with self.subTest(state=state):
+                CALLS.clear()
+                EC2["state"] = state
+                response = self.call("POST", "Bearer " + TOKEN)
+                self.assertEqual(response["statusCode"], 200)
+                self.assertEqual(self.body(response)["state"], state)
+                self.assertNotIn("sfn.start_execution", self.names())
+                self.assertNotIn("sfn.list_executions", self.names())
+                self.assertNotIn("ec2.start_instances", self.names())
+
+    def test_parking_running_restore_is_not_duplicated(self):
+        self.parking()
+        EC2["state"] = "stopped"
+        SFN["running"] = [{"name": "restore-cli-x"}]
+        response = self.call("POST", "Bearer " + TOKEN)
+        self.assertEqual(response["statusCode"], 202)
+        self.assertEqual(self.body(response)["restore"], "in_progress")
+        self.assertEqual(self.body(response)["phase"], "restore:requested")
+        self.assertNotIn("sfn.start_execution", self.names())
+        EC2["tags"] = [{"Key": "DataState", "Value": "v=1 phase=restore:creating progress=10 since=2026-12-26T10:00:00Z updated=2026-12-26T10:00:00Z cycle=r-1"}]
+        response = self.call("POST", "Bearer " + TOKEN)
+        self.assertEqual(self.body(response)["phase"], "restore:creating")
+
+    def test_parking_other_running_executions_do_not_count(self):
+        self.parking()
+        EC2["state"] = "stopped"
+        SFN["running"] = [{"name": "park-x"}]
+        response = self.call("POST", "Bearer " + TOKEN)
+        self.assertEqual(self.body(response)["restore"], "started")
+        self.assertEqual(len(self.sfn_calls("sfn.start_execution")), 1)
+
+    def test_parking_execution_already_exists_is_in_progress(self):
+        self.parking()
+        EC2["state"] = "stopped"
+        SFN["start_error"] = CLIENT_ERROR("exists", {"Error": {"Code": "ExecutionAlreadyExists"}})
+        response = self.call("POST", "Bearer " + TOKEN)
+        self.assertEqual(response["statusCode"], 202)
+        self.assertEqual(self.body(response)["restore"], "in_progress")
+
+    def test_parking_sfn_errors_are_502_without_ec2_start(self):
+        self.parking()
+        EC2["state"] = "stopped"
+        for key in ("start_error", "list_error"):
+            with self.subTest(key=key):
+                SFN.update(start_error=None, list_error=None)
+                SFN[key] = CLIENT_ERROR("boom", {"Error": {"Code": "AccessDeniedException"}})
+                CALLS.clear()
+                response = self.call("POST", "Bearer " + TOKEN)
+                self.assertEqual(response["statusCode"], 502)
+                self.assertEqual(self.body(response), {"status": "aws_error"})
+                self.assertNotIn("ec2.start_instances", self.names())
+
+    def test_parking_unavailable_states_are_409(self):
+        self.parking()
+        for state in ("shutting-down", "terminated", "unknown"):
+            with self.subTest(state=state):
+                CALLS.clear()
+                EC2["state"] = state
+                response = self.call("POST", "Bearer " + TOKEN)
+                self.assertEqual(response["statusCode"], 409)
+                self.assertNotIn("sfn.start_execution", self.names())
+                self.assertNotIn("ec2.start_instances", self.names())
+
+    def test_parking_get_reports_phase(self):
+        self.parking()
+        EC2["state"] = "stopped"
+        good = "v=1 phase=parked progress=100 since=2026-12-26T10:00:00Z updated=2026-12-26T10:00:00Z cycle=r-1"
+        EC2["tags"] = [{"Key": "DataState", "Value": good}]
+        response = self.call("GET", "Bearer " + TOKEN)
+        self.assertEqual(response["statusCode"], 200)
+        self.assertEqual(self.body(response)["phase"], "parked")
+        self.assertNotIn("sfn.start_execution", self.names())
+        for bad in ("v=2 phase=parked", "v=1 phase=$(touch x)", "v=1 phase=PARKED", "v=1 phase=" + "a" * 40, 5):
+            with self.subTest(bad=bad):
+                EC2["tags"] = [{"Key": "DataState", "Value": bad}]
+                self.assertIsNone(self.body(self.call("GET", "Bearer " + TOKEN))["phase"])
+
+    def test_parking_never_calls_start_instances(self):
+        self.parking()
+        for state in ("pending", "running", "shutting-down", "terminated", "stopping", "stopped", "unknown"):
+            for method in ("GET", "POST"):
+                with self.subTest(state=state, method=method):
+                    CALLS.clear()
+                    EC2["state"] = state
+                    self.call(method, "Bearer " + TOKEN)
+                    self.assertNotIn("ec2.start_instances", self.names())
+
+    def test_parking_invalid_arn_is_500_before_auth(self):
+        os.environ["PARKING_STATE_MACHINE_ARN"] = "arn:aws:states:us-east-1:123456789012:execution:agent-host-parking:x"
+        response = self.call("POST", "Bearer " + TOKEN)
+        self.assertEqual(response["statusCode"], 500)
+        self.assertEqual(CALLS, [])
+
+    def test_parking_unauthorized_creates_no_clients(self):
+        self.parking()
+        response = self.call("POST", "Bearer wrong")
+        self.assertEqual(response["statusCode"], 401)
+        self.assertNotIn(("client", "ec2", "us-east-1"), CALLS)
+        self.assertNotIn(("client", "stepfunctions", "us-east-1"), CALLS)
 
     def test_token_usable_semantics(self):
         usable = self.module._token_usable
