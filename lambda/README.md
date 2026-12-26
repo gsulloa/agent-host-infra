@@ -41,3 +41,8 @@ as the action of the composite heartbeat alarm. It stops the instance in
 `INSTANCE_ID` only when the event comes from `aws.cloudwatch`, matches
 `ALARM_ARN` and the new state is `ALARM`; otherwise it returns
 `{"stopped": false}`. Tested by `tests/static/heartbeat-stop.bats`.
+
+## lambda/parking/
+
+Handlers of the volume parking Step Function (`modules/parking`, #60); see
+[parking/README.md](parking/README.md).
