@@ -2,7 +2,10 @@
 """Synthetic Terraform state of the stopped host instance (#59).
 
 Usage: stopped_instance_state.py SCENARIO > terraform.tfstate
-Scenarios: stale empty resized otherkey datadev datastate ebsoptfalse. Fake ids only.
+Scenarios: stale empty resized otherkey datadev datastate ebsoptfalse activation
+activation-unmoved. Fake ids only. The activation scenarios (#64) add the data_v2
+volume and attachment of prod before volume parking: indexed [0] after the #59
+moves, or without index when Apply 1 was skipped.
 """
 import copy
 import json
@@ -57,11 +60,29 @@ elif scenario == "datastate":  # the volume parking Step Function tags the insta
     attrs["tags_all"] = {**attrs["tags_all"], "DataState": state_tag}
 elif scenario == "ebsoptfalse":
     attrs["ebs_optimized"] = False
+elif scenario in ("activation", "activation-unmoved"):
+    pass  # the instance of "stale" plus the managed data volume and attachment
 else:
     sys.exit("unknown scenario")
-state = {"version": 4, "serial": 1, "lineage": "spike59-" + scenario,
-  "outputs": {}, "resources": [{"mode": "managed", "type": "aws_instance", "name": "host",
+resources = [{"mode": "managed", "type": "aws_instance", "name": "host",
   "provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
-  "instances": [{"schema_version": 2, "attributes": attrs, "sensitive_attributes": [], "private": None}]}],
-  "check_results": None}
+  "instances": [{"schema_version": 2, "attributes": attrs, "sensitive_attributes": [], "private": None}]}]
+if scenario in ("activation", "activation-unmoved"):
+    VOL = "vol-0eeeeeeeeeeeeeee5"
+    volume = {"id": VOL, "arn": "arn:aws:ec2:us-east-1:123456789012:volume/" + VOL,
+        "availability_zone": "us-east-1a", "encrypted": True, "kms_key_id": KMS, "size": 30,
+        "type": "gp3", "iops": 3000, "throughput": 125, "multi_attach_enabled": False,
+        "final_snapshot": False, "region": "us-east-1",
+        "tags": {"Name": "agent-host-data", "Snapshot": "daily"},
+        "tags_all": {"Name": "agent-host-data", "Snapshot": "daily"}}
+    attachment = {"id": "vai-1234567890", "device_name": "/dev/sdg", "volume_id": VOL,
+        "instance_id": "i-0123456789abcdef0", "region": "us-east-1"}
+    for rtype, attributes in (("aws_ebs_volume", volume), ("aws_volume_attachment", attachment)):
+        instance = {"schema_version": 0, "attributes": attributes, "sensitive_attributes": [], "private": None}
+        if scenario == "activation":
+            instance["index_key"] = 0
+        resources.append({"mode": "managed", "type": rtype, "name": "data_v2",
+            "provider": "provider[\"registry.terraform.io/hashicorp/aws\"]", "instances": [instance]})
+state = {"version": 4, "serial": 1, "lineage": "spike59-" + scenario,
+  "outputs": {}, "resources": resources, "check_results": None}
 json.dump(state, sys.stdout, indent=1)
