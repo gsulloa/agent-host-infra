@@ -15,6 +15,8 @@ from tests.parking import asl_lint
 import guard
 import ops
 import parking_core as core
+import retention
+import retention_core
 
 ASL = pathlib.Path(__file__).resolve().parents[2] / "modules" / "parking" / "state_machine.asl.json"
 ARN_PREFIX = "arn:aws:states:us-east-1:123456789012:execution:agent-host-parking:"
@@ -267,13 +269,20 @@ class Execution:
     # --- task backends -------------------------------------------------------------
     def _invoke(self, state, params):
         resource, world = state["Resource"], self.sim.world
-        if resource in (self.sim.ops_arn, self.sim.guard_arn):
-            handler = ops.handler if resource == self.sim.ops_arn else guard.handler
+        lambdas = {self.sim.ops_arn: ("ops", ops.handler), self.sim.guard_arn: ("guard", guard.handler),
+                   self.sim.retention_arn: ("retention", retention.handler)}
+        if resource in lambdas:
+            label, handler = lambdas[resource]
+            world.current_lambda = label
             try:
                 result = handler(json.loads(json.dumps(params)))
-            except (core.ParkingError, core.GuardRejected, core.TransientAwsError, core.LockLost) as exc:
+            except (core.ParkingError, core.GuardRejected, core.TransientAwsError, core.LockLost,
+                    retention.RetentionRejected, retention.RetentionIncomplete,
+                    retention_core.RetentionInvariantError) as exc:
                 name = type(exc).__name__
                 raise SfnError(name, json.dumps({"errorMessage": str(exc), "errorType": name})) from None
+            finally:
+                world.current_lambda = None
             return json.loads(json.dumps(result, default=str))
         if resource.startswith("arn:aws:states:::aws-sdk:ec2:"):
             method = snake(resource.rsplit(":", 1)[1])
@@ -299,6 +308,7 @@ class Sim:
         text = asl_lint.render(pathlib.Path(asl_path).read_text())
         self.doc = json.loads(text)
         self.ops_arn, self.guard_arn = asl_lint.OPS_ARN, asl_lint.GUARD_ARN
+        self.retention_arn = asl_lint.RETENTION_ARN
         self.executions = []
         self.checked = 0
 
@@ -332,8 +342,16 @@ class Sim:
     def violations(self):
         out = list(self.world.violations)
         for execution in self.executions:
+            retention_alerts = [m for m in self.world.sns if m["exec"] == execution.id and "retention" in m["Subject"]]
             if execution.status == "FAILED":
-                alerts = [m for m in self.world.sns if m["exec"] == execution.id]
+                alerts = [m for m in self.world.sns if m["exec"] == execution.id and m not in retention_alerts]
                 if len(alerts) != 1:
                     out.append(f"I5: failed execution {execution.name} published {len(alerts)} alerts")
+            if "RetainAlert" in execution.trace:
+                # A retention failure alerts once and never fails the cycle by itself; a later,
+                # unrelated failure (for example DynamoDB down for Finish) fails it on its own account.
+                after = execution.trace[execution.trace.index("RetainAlert"):]
+                if len(retention_alerts) != 1 or (execution.status != "SUCCEEDED" and "Failure" not in after):
+                    out.append(f"I10: retention failure in {execution.name} gave {len(retention_alerts)} "
+                               f"retention alerts and ended {execution.status}")
         return out

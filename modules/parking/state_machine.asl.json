@@ -1,5 +1,5 @@
 {
-  "Comment": "Volume parking: park, restore and reconcile the host volumes (#60)",
+  "Comment": "Volume parking: park, restore and reconcile the host volumes (#60); snapshot retention in the reconcile (#63)",
   "StartAt": "Init",
   "TimeoutSeconds": 43200,
   "States": {
@@ -142,7 +142,7 @@
         {
           "Variable": "$.plan.next",
           "StringEquals": "noop",
-          "Next": "Finish"
+          "Next": "RetainChoice"
         }
       ],
       "Default": "Failure"
@@ -571,7 +571,7 @@
           "Next": "Failure"
         }
       ],
-      "Next": "Finish"
+      "Next": "RetainChoice"
     },
     "ParkAbort": {
       "Type": "Task",
@@ -835,7 +835,7 @@
           "Next": "RestoreStart"
         }
       ],
-      "Default": "Finish"
+      "Default": "RetainChoice"
     },
     "RestoreStart": {
       "Type": "Task",
@@ -924,10 +924,88 @@
         {
           "Variable": "$.loop.done",
           "BooleanEquals": true,
-          "Next": "Finish"
+          "Next": "RetainChoice"
         }
       ],
       "Default": "RestoreWaitRun"
+    },
+    "RetainChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.lock.action",
+          "StringEquals": "reconcile",
+          "Next": "Retain"
+        }
+      ],
+      "Default": "Finish"
+    },
+    "Retain": {
+      "Type": "Task",
+      "Resource": "${retention_function_arn}",
+      "Parameters": {
+        "op": "retain",
+        "cycle_id.$": "$.lock.cycle_id",
+        "execution_id.$": "$$.Execution.Id"
+      },
+      "ResultPath": "$.retention",
+      "TimeoutSeconds": 150,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "TransientAwsError"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 4,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.retention_error",
+          "Next": "RetainAlert"
+        }
+      ],
+      "Next": "Finish"
+    },
+    "RetainAlert": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${alerts_topic_arn}",
+        "Subject": "agent-host snapshot retention needs attention",
+        "Message.$": "$.retention_error.Cause"
+      },
+      "ResultPath": null,
+      "TimeoutSeconds": 30,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": null,
+          "Next": "Finish"
+        }
+      ],
+      "Next": "Finish"
     },
     "Finish": {
       "Type": "Task",

@@ -22,7 +22,8 @@ class AslLintTest(unittest.TestCase):
 
     def test_template_placeholders_are_whole_string_values(self):
         text = ASL.read_text()
-        for name in ("ops_function_arn", "guard_function_arn", "alerts_topic_arn", "instance_id"):
+        for name in ("ops_function_arn", "guard_function_arn", "retention_function_arn", "alerts_topic_arn",
+                     "instance_id"):
             self.assertIn("${" + name + "}", text)
         json.loads(text)  # valid JSON even before rendering
 
@@ -83,13 +84,39 @@ class AslLintTest(unittest.TestCase):
         def rule12(s):
             s["ParkAbort"]["Next"] = "Failed"
 
-        cases = {1: None, 2: rule2, 3: rule3, 4: rule4, 5: rule5, 6: rule6, "6b": rule6b, "7a": rule7a,
+        def rule13a(s):
+            s["RetainChoice"]["Default"] = "Retain"
+
+        def rule13b(s):
+            s["RetainTwice"] = {"Type": "Task", "Resource": s["Retain"]["Resource"], "TimeoutSeconds": 5,
+                                "Next": "Finish", "Catch": s["Retain"]["Catch"]}
+            s["RetainChoice"]["Choices"].append({"Variable": "$.lock.action", "StringEquals": "park",
+                                                 "Next": "RetainTwice"})
+
+        def rule13c(s):
+            s["Retain"]["Catch"][0]["Next"] = "Failure"
+
+        def rule13d(s):
+            s["RetainChoice"]["Choices"][0]["StringEquals"] = "park"
+
+        def rule14(s):
+            s["ParkGuard"]["Next"] = "Finish"
+
+        def rule15(s):
+            s["Retain"]["Retry"][0]["ErrorEquals"].append("States.ALL")
+
+        def rule5b(s):
+            s["Orphan"] = {"Type": "Task", "Resource": "arn:aws:states:::aws-sdk:ec2:deleteSnapshot",
+                           "TimeoutSeconds": 5, "End": True}
+
+        cases = {"13a": rule13a, "13b": rule13b, "13c": rule13c, "13d": rule13d, 14: rule14, 15: rule15,
+                 "5b": rule5b, 1: None, 2: rule2, 3: rule3, 4: rule4, 5: rule5, 6: rule6, "6b": rule6b, "7a": rule7a,
                  "7b": rule7b, "7c": rule7c, 8: rule8, 9: rule9, "9b": rule9b, 10: rule10, 11: rule11, 12: rule12}
         for key, fn in cases.items():
             if fn is None:
                 continue
             with self.subTest(str(key)):
-                self.assert_rule(int(str(key).rstrip("abc")), mutated(fn))
+                self.assert_rule(int(str(key).rstrip("abcd")), mutated(fn))
 
     def test_rule_1_unknown_placeholder_and_bad_json(self):
         text = ASL.read_text().replace("${instance_id}", "${instance_idd}", 1)
@@ -108,6 +135,14 @@ class AslLintTest(unittest.TestCase):
         guard = load()["States"]["ParkGuard"]["ItemProcessor"]["States"]["GuardOne"]
         self.assertEqual(set(guard["Parameters"]), {"op.$", "cycle_id.$", "role.$", "execution_id.$"})
         self.assertEqual(guard["Parameters"]["execution_id.$"], "$$.Execution.Id")
+
+    def test_the_retention_receives_only_the_cycle_and_the_execution(self):
+        retain = load()["States"]["Retain"]
+        self.assertEqual(set(retain["Parameters"]), {"op", "cycle_id.$", "execution_id.$"})
+        self.assertEqual(retain["Parameters"]["execution_id.$"], "$$.Execution.Id")
+        self.assertEqual(retain["Parameters"]["cycle_id.$"], "$.lock.cycle_id")
+        self.assertEqual(retain["Catch"][0]["Next"], "RetainAlert")
+        self.assertEqual(load()["States"]["RetainAlert"]["Catch"][0]["Next"], "Finish")
 
     def test_only_acquire_reads_the_execution_input(self):
         text = json.dumps(load())

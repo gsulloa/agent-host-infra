@@ -206,6 +206,7 @@ class FakeWorld:
         self.enforce_retention_iam = True
         self.page_size = 0
         self.current_lambda = None
+        self.always = {}  # method -> error code that every call of the method raises
         self.executions = {}
         self.current_execution = None
         self.ssm = {"/agent-host/config/root_volume_gb": "30", "/agent-host/config/data_volume_gb": "100",
@@ -270,6 +271,8 @@ class FakeWorld:
                 cb["fn"](self)
             if cb["method"] == method:
                 cb["seen"] += 1
+        if method in self.always:
+            raise err(self.always[method], method)
         for inj in list(self.injections):
             if inj.get("index") is not None:
                 if inj["index"] == index:

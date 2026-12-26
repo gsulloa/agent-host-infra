@@ -13,17 +13,23 @@ import sys
 
 OPS_ARN = "arn:aws:lambda:us-east-1:123456789012:function:agent-host-parking-ops"
 GUARD_ARN = "arn:aws:lambda:us-east-1:123456789012:function:agent-host-parking-guard"
-DUMMY = {"ops_function_arn": OPS_ARN, "guard_function_arn": GUARD_ARN,
+RETENTION_ARN = "arn:aws:lambda:us-east-1:123456789012:function:agent-host-parking-retention"
+DUMMY = {"ops_function_arn": OPS_ARN, "guard_function_arn": GUARD_ARN, "retention_function_arn": RETENTION_ARN,
          "alerts_topic_arn": "arn:aws:sns:us-east-1:123456789012:agent-host-alerts",
          "instance_id": "i-0123456789abcdef0"}
 ALLOWED_RESOURCES = {
-    OPS_ARN, GUARD_ARN, "arn:aws:states:::aws-sdk:ec2:detachVolume", "arn:aws:states:::aws-sdk:ec2:createSnapshot",
+    OPS_ARN, GUARD_ARN, RETENTION_ARN, "arn:aws:states:::aws-sdk:ec2:detachVolume", "arn:aws:states:::aws-sdk:ec2:createSnapshot",
     "arn:aws:states:::aws-sdk:ec2:attachVolume", "arn:aws:states:::aws-sdk:ec2:startInstances",
     "arn:aws:states:::sns:publish",
 }
 FAILURE_CHAIN = {"Failure", "NotifyFailure", "NotifyFallback"}
 # state -> where its Catch must go instead of Failure (the poll is the source of truth)
-CATCH_EXCEPTIONS = {"ParkDetachRoot": "ParkInitRootLoop", "ParkDetachData": "ParkInitDataLoop", "NotifyInfo": "Done"}
+# The retention never fails the data cycle: it alerts and finishes (#63).
+CATCH_EXCEPTIONS = {"ParkDetachRoot": "ParkInitRootLoop", "ParkDetachData": "ParkInitDataLoop", "NotifyInfo": "Done",
+                    "Retain": "RetainAlert", "RetainAlert": "Finish"}
+CONTINUES_ELSEWHERE = {"NotifyInfo", "Retain", "RetainAlert"}
+FINISH_PREDECESSORS = {"RetainChoice", "Retain", "RetainAlert"}
+RETENTION_NEVER_RETRIES = {"States.ALL", "States.TaskFailed", "RetentionInvariantError", "RetentionRejected"}
 BOUNDING_OPS = {"acquire", "inspect"}
 
 
@@ -71,6 +77,8 @@ def lint(text):
     errors = []
     if re.search(r"deletevolume", text, re.I):
         errors.append("rule 5: deleteVolume must not appear anywhere in the state machine")
+    if re.search(r"deletesnapshot", text, re.I):
+        errors.append("rule 5: deleteSnapshot must not appear anywhere in the state machine")
     try:
         doc = json.loads(render(text))
     except KeyError as exc:
@@ -119,7 +127,7 @@ def lint(text):
         want = CATCH_EXCEPTIONS.get(name, "Failure")
         if not any(c["Next"] == want for c in catches):
             errors.append(f"rule 7: {name} must catch States.ALL and go to {want}")
-        if name in CATCH_EXCEPTIONS and name != "NotifyInfo" and state.get("Next") != want:
+        if name in CATCH_EXCEPTIONS and name not in CONTINUES_ELSEWHERE and state.get("Next") != want:
             errors.append(f"rule 7: {name} must continue to the poll Init {want}")
     for scope, name, state in all_states:
         if name == "GuardOne":
@@ -159,6 +167,33 @@ def lint(text):
     for name, state in top.items():
         if name != "Failed" and "Failed" in edges(state) and name not in FAILURE_CHAIN:
             errors.append(f"rule 12: {name} must not reach Failed")
+    errors += retention_rules(top, all_states)
+    return errors
+
+
+def retention_rules(top, all_states):
+    """Rules 13-15: the retention runs only from the reconcile branch and never fails the cycle."""
+    errors = []
+    holders = [(scope, name) for scope, name, st in all_states if st.get("Resource") == RETENTION_ARN]
+    if holders != [("root", "Retain")]:
+        errors.append(f"rule 13: the retention Lambda may only be the Retain state, found {holders}")
+    retain = top.get("Retain")
+    if retain is not None:
+        preds = [n for n, st in top.items() if "Retain" in edges(st)]
+        choice = top.get("RetainChoice") or {}
+        rules = [c for c in choice.get("Choices", []) if c.get("Next") == "Retain"]
+        if preds != ["RetainChoice"] or choice.get("Default") == "Retain" or len(rules) != 1 \
+                or rules[0].get("Variable") != "$.lock.action" or rules[0].get("StringEquals") != "reconcile":
+            errors.append("rule 13: Retain must be reached only from RetainChoice when $.lock.action is reconcile")
+        if any(c.get("Next") in FAILURE_CHAIN or c.get("Next") == "Failed" for c in retain.get("Catch", [])):
+            errors.append("rule 13: a retention failure must not go to the failure chain")
+        for retry in retain.get("Retry", []):
+            bad = RETENTION_NEVER_RETRIES & set(retry["ErrorEquals"])
+            if bad:
+                errors.append(f"rule 15: Retain must not retry {sorted(bad)}")
+    finish_preds = {n for n, st in top.items() if "Finish" in edges(st)}
+    if finish_preds != FINISH_PREDECESSORS:
+        errors.append(f"rule 14: Finish must be reached only from {sorted(FINISH_PREDECESSORS)}, found {sorted(finish_preds)}")
     return errors
 
 
