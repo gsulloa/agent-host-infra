@@ -30,7 +30,7 @@ def role_tags(role, **extra):
 
 
 def volume(role, vid=None, *, attached=True, size=None, state=None, kms=KMS, encrypted=True, tags=None):
-    vid = vid or f"vol-{role}000000000001"
+    vid = vid or "vol-%s000000000001" % role
     atts = [{"InstanceId": INSTANCE, "Device": DEVICES[role], "State": "attached", "VolumeId": vid}] if attached else []
     return {"VolumeId": vid, "Size": size or (30 if role == "root" else 100),
             "State": state or ("in-use" if attached else "available"), "Attachments": atts,
@@ -49,7 +49,7 @@ def snapshot(role, sid=None, *, vid=None, start=None, state="completed", progres
     extra = {"AgentHostCycle": cycle}
     if verified:
         extra["AgentHostVerified"] = verified
-    return {"SnapshotId": sid or f"snap-{role}0000000001", "VolumeId": vid or f"vol-{role}000000000001",
+    return {"SnapshotId": sid or f"snap-{role}0000000001", "VolumeId": vid or "vol-%s000000000001" % role,
             "State": state, "Progress": progress, "StartTime": start or (T0 + timedelta(minutes=5)),
             "VolumeSize": size or (30 if role == "root" else 100), "Encrypted": encrypted, "KmsKeyId": kms,
             "Tags": role_tags(role, **extra) if tags is None else tags}

@@ -193,7 +193,7 @@ PY
 		counts=$(awk '
 			/^resource "aws_cloudwatch_log_group"/ { inblock = 1; total++; next }
 			inblock && /^}/ { inblock = 0 }
-			inblock && /kms_key_id *= *var\.kms_key_arn/ { covered++ }
+			inblock && /kms_key_id *= *var\.(volume_parking\.)?kms_key_arn/ { covered++ }
 			END { print total + 0, covered + 0 }' "$f")
 		total=$((total + ${counts% *}))
 		covered=$((covered + ${counts#* }))

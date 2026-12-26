@@ -57,7 +57,7 @@ resource "aws_cloudwatch_log_group" "ops" {
   #checkov:skip=CKV_AWS_338:14-day retention is an intentional cost control
   name              = "/aws/lambda/${local.ops_name}"
   retention_in_days = 14
-  kms_key_id        = local.vp.kms_key_arn
+  kms_key_id        = var.volume_parking.kms_key_arn
   tags              = var.tags
 }
 
@@ -65,7 +65,7 @@ resource "aws_cloudwatch_log_group" "guard" {
   #checkov:skip=CKV_AWS_338:14-day retention is an intentional cost control
   name              = "/aws/lambda/${local.guard_name}"
   retention_in_days = 14
-  kms_key_id        = local.vp.kms_key_arn
+  kms_key_id        = var.volume_parking.kms_key_arn
   tags              = var.tags
 }
 

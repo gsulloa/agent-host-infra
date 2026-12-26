@@ -208,7 +208,7 @@ class FakeWorld:
                          "mappings": {}, "Tags": [], "transition": None}
         if with_volumes:
             for role in core.ROLES:
-                vid = f"vol-{role}000000000001"
+                vid = "vol-%s000000000001" % role
                 self._add_volume(vid, role, 30 if role == "root" else 100, attach=True)
 
     # --- plumbing ---------------------------------------------------------
@@ -538,7 +538,7 @@ class FakeWorld:
     def park_manually(self):
         """A previous successful park: verified snapshots, no volumes, stopped instance."""
         for role in core.ROLES:
-            vid = f"vol-{role}000000000001"
+            vid = "vol-%s000000000001" % role
             sid = self._next_id("snap")
             self.snapshots[sid] = {
                 "SnapshotId": sid, "VolumeId": vid, "State": "completed", "Progress": "100%",
