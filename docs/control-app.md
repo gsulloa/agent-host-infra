@@ -11,7 +11,10 @@ Phone (PWA, cookie __Host-ahs)
   -> Lambda Function URL (https, auth type NONE; the handler enforces the session)
      -> agent-host-control Lambda (python3.12, arm64, reserved concurrency 2)
         -> EC2: DescribeInstances, StartInstances, StopInstances, CreateTags (IdleShutdown)
-        -> with volume parking: Step Functions StartExecution/ListExecutions (restore) instead of StartInstances
+        -> with volume parking, instead of StartInstances:
+             Step Functions StartExecution (restore, reconcile) and ListExecutions
+             EventBridge Scheduler (one-shot restore) in the <name>-parking group
+             DynamoDB reads of the parking table and ec2:DescribeSnapshots for the phases
         -> SSM: DescribeInstanceInformation, SendCommand with 3 fixed documents
              -> host: /opt/agent-host/core/bin/agent-host-remote status|hold|stop
         -> SSM SecureStrings: /agent-host/control/token, /agent-host/control/session_key
@@ -332,11 +335,16 @@ the rate is not configured. Check the EBS pricing page before setting it.
 
 **Information and errors.** The *Respaldo y datos* card shows the data state, the
 last verified backup (time and size of data and system snapshots), the cost of the
-session and of the last cycle and the estimated parked cost. A failed or stalled
-cycle shows a fixed Spanish explanation per error code of #60 (never raw AWS
+session and of the last cycle and the estimated parked cost. The last backup is the
+newest verified snapshot, and the daily
+[snapshot retention](operations.md#snapshot-retention) never deletes it. A failed or
+stalled cycle shows a fixed Spanish explanation per error code of #60 (never raw AWS
 text) and the actions that apply: *Reintentar encendido* (`/api/start`) and
 *Reconciliar* (`/api/reconcile`, only when the cycle failed or has been stalled,
-with the fixed input `{"action":"reconcile","trigger":"manual"}`).
+with the fixed input `{"action":"reconcile","trigger":"manual"}`). Each code, what
+state the volumes are in and what a human does next are in
+[Volume parking error codes](operations.md#volume-parking-error-codes); the snapshot
+retention alerts are separate from this card and arrive by email only.
 
 **Ready email.** The host publishes once per boot to the alerts topic when the
 runtime answers healthy after a restore (see [operations](operations.md#ready-email-volume-parking)).
@@ -355,7 +363,10 @@ below. The new mutating routes use the same cookie, same-origin and
 (never the time, the zone, ARNs, execution names or snapshot ids).
 
 **Cost.** Fixed cost is 0 USD per month (group, roles and policies are free);
-Scheduler, DynamoDB reads and the extra Lambda invocations stay within cents.
+Scheduler, DynamoDB reads and the extra Lambda invocations stay within cents. The
+fast start is the only paid extra: the initialized GiB times `volume_init_usd_per_gib`,
+and only when the switch is on. The monthly picture of the whole parking model is in
+the [README](../README.md#volume-parking-enable_volume_parking--true-58).
 
 ### Manual acceptance on the phone (human, after #64 activates the flag)
 
@@ -432,7 +443,9 @@ About $0.10 to $0.45 per month with normal use (Lambda, logs for 14 days, one
 alarm). Abuse is bounded by concurrency 2 and visible in the alarm and budget.
 Polling and SSM commands do not count as activity for the watcher.
 The CMK already exists, so there is no extra key cost. With
-`enable_control_app = false` nothing is created.
+`enable_control_app = false` nothing is created. With volume parking the status
+polling adds DynamoDB reads and `DescribeSnapshots` calls (no charge for the API);
+see [Volume parking (#62)](#volume-parking-62).
 
 ## Residual risks
 

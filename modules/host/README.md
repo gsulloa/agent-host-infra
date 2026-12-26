@@ -27,9 +27,11 @@ SSM en cada arranque y la key cambia sin recrear `user_data`.
 ## Cifrado y borrado
 
 - Root y volumen de datos gp3 cifrados con la CMK `alias/agent-host`.
-- El volumen de datos (`aws_ebs_volume.data_v2`, 30 GiB por defecto, mínimo 20) se adjunta en `/dev/sdg` y usa tag `Snapshot=daily`. El volumen original de 100 GiB se olvida con `removed { lifecycle { destroy = false } }` y se borra a mano tras la migración (#53, `docs/operations.md`). Con `enable_volume_parking = true` Terraform no crea el volumen de datos (count 0) y publica `root_volume_gb`/`data_volume_gb`/`volume_parking` en `/agent-host/config/`. En un state existente el plan falla por `prevent_destroy` hasta la activación (#64), que lo olvida con `removed`.
+- El volumen de datos (`aws_ebs_volume.data_v2`, 30 GiB por defecto, mínimo 20) se adjunta en `/dev/sdg` y usa tag `Snapshot=daily`. El volumen original de 100 GiB se olvida con `removed { lifecycle { destroy = false } }` y se borra a mano tras la migración (#53, `docs/operations.md`). Con `enable_volume_parking = true` Terraform no crea el volumen de datos (count 0) y publica `root_volume_gb`/`data_volume_gb`/`volume_parking` en `/agent-host/config/`. En un state existente el plan falla por `prevent_destroy` hasta la activación (#64), que lo olvida con `removed` (el retiro de `data_v2` pertenece a #64).
 - DLM toma snapshots diarios (03:00) con retención de 7 y los cifra con la
-  misma CMK.
+  misma CMK. Solo corre con volúmenes vivos: con `enable_volume_parking` la
+  política queda `DISABLED` (#63; no se borra y conserva lo que ya tomó), porque
+  el ciclo de parking toma y rota sus propios snapshots (`modules/parking`).
 - `prevent_destroy` en instancia, volumen de datos y su attachment; los parámetros secretos están fuera de Terraform.
 - `disable_api_termination = true`; el humano lo desactiva antes de destruir.
 - `instance_initiated_shutdown_behavior = "stop"`: el apagado desde el SO se

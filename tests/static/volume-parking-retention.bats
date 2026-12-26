@@ -218,3 +218,30 @@ prod_vars_ok() {
 	mutate $f 'default     = true' 'default     = false' 'variable "volume_parking_triggers_enabled" {'
 	run ! prod_vars_ok "$BATS_TEST_TMPDIR/variables.tf"
 }
+
+@test "parking docs cover every error code, phase, runbook section and variable" {
+	run python3 -I tests/static/parking_docs_check.py .
+	[ "$status" -eq 0 ]
+	grep -v '`guard_rejected`' docs/operations.md >"$BATS_TEST_TMPDIR/ops.txt"
+	! cmp -s docs/operations.md "$BATS_TEST_TMPDIR/ops.txt"
+	local fake="$BATS_TEST_TMPDIR/repo"
+	mkdir -p "$fake/docs" "$fake/lambda" "$fake/envs"
+	cp -R lambda/parking lambda/control "$fake/lambda/"
+	cp -R envs/prod "$fake/envs/"
+	cp docs/deployment.md "$fake/docs/"
+	cp "$BATS_TEST_TMPDIR/ops.txt" "$fake/docs/operations.md"
+	run python3 -I tests/static/parking_docs_check.py "$fake"
+	[ "$status" -eq 1 ]
+	[[ "$output" == *guard_rejected* ]]
+	grep -v '^### Kill switch' docs/operations.md >"$fake/docs/operations.md"
+	run python3 -I tests/static/parking_docs_check.py "$fake"
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"Kill switch"* ]]
+}
+
+@test "docs never use --value and keep a single ssm put-parameter and the diagrams" {
+	[ "$(grep -c 'aws ssm put-parameter' docs/operations.md)" -eq 1 ]
+	run ! grep -n -- '--value' README.md docs/operations.md docs/control-app.md docs/deployment.md
+	grep -q '^```mermaid' README.md
+	[ "$(grep -c 'stateDiagram-v2' README.md)" -ge 2 ]
+}
