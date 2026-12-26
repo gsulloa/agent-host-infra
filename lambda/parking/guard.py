@@ -87,8 +87,11 @@ def _delete_verified_volume(event, cfg):
         raise GuardRejected(*failures)
     try:
         ec2.delete_volume(VolumeId=volume_id)
-    except Exception as exc:  # the volume is still alive: report, never retry blindly
+    except Exception as exc:  # the volume may be alive: report it
         code = getattr(exc, "response", {}).get("Error", {}).get("Code", "Unknown")
+        if code in core.TRANSIENT_CODES:
+            # Safe to retry: the next run rereads everything, or finds the volume gone and marked.
+            raise core.TransientAwsError(code) from None
         raise ParkingError("delete_failed", f"{volume_id}: {code}") from None
     _log(role=role, volume_id=volume_id, snapshot_id=snapshot_id, deleted=True)
     return {"deleted": True, "volume_id": volume_id, "snapshot_id": snapshot_id}

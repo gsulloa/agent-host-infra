@@ -1,0 +1,1109 @@
+{
+  "Comment": "Volume parking: park, restore and reconcile the host volumes (#60)",
+  "StartAt": "Init",
+  "TimeoutSeconds": 43200,
+  "States": {
+    "Init": {
+      "Type": "Pass",
+      "Result": {
+        "attempt": 0
+      },
+      "ResultPath": "$.lock",
+      "Next": "Acquire"
+    },
+    "Acquire": {
+      "Type": "Task",
+      "Resource": "${ops_function_arn}",
+      "Parameters": {
+        "op": "acquire",
+        "request.$": "$$.Execution.Input",
+        "execution_id.$": "$$.Execution.Id",
+        "execution_name.$": "$$.Execution.Name",
+        "execution_start.$": "$$.Execution.StartTime",
+        "attempt.$": "$.lock.attempt"
+      },
+      "ResultPath": "$.lock",
+      "TimeoutSeconds": 90,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "TransientAwsError"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 4,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Failure"
+        }
+      ],
+      "Next": "LockDecision"
+    },
+    "LockDecision": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.lock.acquired",
+          "BooleanEquals": true,
+          "Next": "Inspect"
+        },
+        {
+          "Variable": "$.lock.wait",
+          "BooleanEquals": true,
+          "Next": "WaitForLock"
+        }
+      ],
+      "Default": "Skipped"
+    },
+    "WaitForLock": {
+      "Type": "Wait",
+      "Seconds": 15,
+      "Next": "Acquire"
+    },
+    "Skipped": {
+      "Type": "Succeed",
+      "OutputPath": "$.lock.result"
+    },
+    "Inspect": {
+      "Type": "Task",
+      "Resource": "${ops_function_arn}",
+      "Parameters": {
+        "op": "inspect",
+        "cycle_id.$": "$.lock.cycle_id",
+        "execution_id.$": "$$.Execution.Id"
+      },
+      "ResultPath": "$.plan",
+      "TimeoutSeconds": 90,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "TransientAwsError"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 4,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Failure"
+        }
+      ],
+      "Next": "Dispatch"
+    },
+    "Dispatch": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.plan.next",
+          "StringEquals": "park",
+          "Next": "ParkCheckRoot"
+        },
+        {
+          "Variable": "$.plan.next",
+          "StringEquals": "seed",
+          "Next": "ParkSnapshot"
+        },
+        {
+          "Variable": "$.plan.next",
+          "StringEquals": "restore",
+          "Next": "RestoreCreate"
+        },
+        {
+          "Variable": "$.plan.next",
+          "StringEquals": "attach",
+          "Next": "RestoreCreate"
+        },
+        {
+          "Variable": "$.plan.next",
+          "StringEquals": "wait_stopped",
+          "Next": "WaitStopped"
+        },
+        {
+          "Variable": "$.plan.next",
+          "StringEquals": "noop",
+          "Next": "Finish"
+        }
+      ],
+      "Default": "Failure"
+    },
+    "WaitStopped": {
+      "Type": "Wait",
+      "Seconds": 10,
+      "Next": "Inspect"
+    },
+    "ParkCheckRoot": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.plan.detach_root",
+          "BooleanEquals": true,
+          "Next": "ParkDetachRoot"
+        }
+      ],
+      "Default": "ParkCheckData"
+    },
+    "ParkDetachRoot": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:ec2:detachVolume",
+      "Parameters": {
+        "VolumeId.$": "$.plan.root.volume_id",
+        "InstanceId": "${instance_id}",
+        "Device.$": "$.plan.root.device"
+      },
+      "ResultPath": null,
+      "TimeoutSeconds": 60,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.sdk_error",
+          "Next": "ParkInitRootLoop"
+        }
+      ],
+      "Next": "ParkInitRootLoop"
+    },
+    "ParkInitRootLoop": {
+      "Type": "Pass",
+      "Result": {
+        "attempt": 0
+      },
+      "ResultPath": "$.loop",
+      "Next": "ParkWaitRoot"
+    },
+    "ParkWaitRoot": {
+      "Type": "Wait",
+      "Seconds": 10,
+      "Next": "ParkPollRoot"
+    },
+    "ParkPollRoot": {
+      "Type": "Task",
+      "Resource": "${ops_function_arn}",
+      "Parameters": {
+        "op": "poll_detached",
+        "cycle_id.$": "$.lock.cycle_id",
+        "execution_id.$": "$$.Execution.Id",
+        "attempt.$": "$.loop.attempt",
+        "role": "root"
+      },
+      "ResultPath": "$.loop",
+      "TimeoutSeconds": 90,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "TransientAwsError"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 4,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Failure"
+        }
+      ],
+      "Next": "ParkRootReady"
+    },
+    "ParkRootReady": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.loop.preempted",
+          "BooleanEquals": true,
+          "Next": "ParkAbort"
+        },
+        {
+          "Variable": "$.loop.done",
+          "BooleanEquals": true,
+          "Next": "ParkCheckData"
+        }
+      ],
+      "Default": "ParkWaitRoot"
+    },
+    "ParkCheckData": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.plan.detach_data",
+          "BooleanEquals": true,
+          "Next": "ParkDetachData"
+        }
+      ],
+      "Default": "ParkSnapshot"
+    },
+    "ParkDetachData": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:ec2:detachVolume",
+      "Parameters": {
+        "VolumeId.$": "$.plan.data.volume_id",
+        "InstanceId": "${instance_id}",
+        "Device.$": "$.plan.data.device"
+      },
+      "ResultPath": null,
+      "TimeoutSeconds": 60,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.sdk_error",
+          "Next": "ParkInitDataLoop"
+        }
+      ],
+      "Next": "ParkInitDataLoop"
+    },
+    "ParkInitDataLoop": {
+      "Type": "Pass",
+      "Result": {
+        "attempt": 0
+      },
+      "ResultPath": "$.loop",
+      "Next": "ParkWaitData"
+    },
+    "ParkWaitData": {
+      "Type": "Wait",
+      "Seconds": 10,
+      "Next": "ParkPollData"
+    },
+    "ParkPollData": {
+      "Type": "Task",
+      "Resource": "${ops_function_arn}",
+      "Parameters": {
+        "op": "poll_detached",
+        "cycle_id.$": "$.lock.cycle_id",
+        "execution_id.$": "$$.Execution.Id",
+        "attempt.$": "$.loop.attempt",
+        "role": "data"
+      },
+      "ResultPath": "$.loop",
+      "TimeoutSeconds": 90,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "TransientAwsError"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 4,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Failure"
+        }
+      ],
+      "Next": "ParkDataReady"
+    },
+    "ParkDataReady": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.loop.preempted",
+          "BooleanEquals": true,
+          "Next": "ParkAbort"
+        },
+        {
+          "Variable": "$.loop.done",
+          "BooleanEquals": true,
+          "Next": "ParkSnapshot"
+        }
+      ],
+      "Default": "ParkWaitData"
+    },
+    "ParkSnapshot": {
+      "Type": "Map",
+      "ItemsPath": "$.plan.snapshot_requests",
+      "MaxConcurrency": 2,
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "SnapshotOne",
+        "States": {
+          "SnapshotOne": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::aws-sdk:ec2:createSnapshot",
+            "Parameters": {
+              "VolumeId.$": "$.request.VolumeId",
+              "Description.$": "$.request.Description",
+              "TagSpecifications.$": "$.request.TagSpecifications"
+            },
+            "ResultSelector": {
+              "snapshot_id.$": "$.SnapshotId",
+              "volume_id.$": "$.VolumeId"
+            },
+            "TimeoutSeconds": 60,
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "States.TaskFailed"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 2,
+                "BackoffRate": 2
+              }
+            ],
+            "End": true
+          }
+        }
+      },
+      "ResultPath": "$.snapshots",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Failure"
+        }
+      ],
+      "Next": "ParkRecordSnapshots"
+    },
+    "ParkRecordSnapshots": {
+      "Type": "Task",
+      "Resource": "${ops_function_arn}",
+      "Parameters": {
+        "op": "record_snapshots",
+        "cycle_id.$": "$.lock.cycle_id",
+        "execution_id.$": "$$.Execution.Id",
+        "snapshots.$": "$.snapshots"
+      },
+      "ResultPath": null,
+      "TimeoutSeconds": 90,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "TransientAwsError"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 4,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Failure"
+        }
+      ],
+      "Next": "ParkInitSnapLoop"
+    },
+    "ParkInitSnapLoop": {
+      "Type": "Pass",
+      "Result": {
+        "attempt": 0
+      },
+      "ResultPath": "$.loop",
+      "Next": "ParkWaitSnap"
+    },
+    "ParkWaitSnap": {
+      "Type": "Wait",
+      "Seconds": 60,
+      "Next": "ParkPollSnap"
+    },
+    "ParkPollSnap": {
+      "Type": "Task",
+      "Resource": "${ops_function_arn}",
+      "Parameters": {
+        "op": "poll_snapshots",
+        "cycle_id.$": "$.lock.cycle_id",
+        "execution_id.$": "$$.Execution.Id",
+        "attempt.$": "$.loop.attempt"
+      },
+      "ResultPath": "$.loop",
+      "TimeoutSeconds": 90,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "TransientAwsError"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 4,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Failure"
+        }
+      ],
+      "Next": "ParkSnapReady"
+    },
+    "ParkSnapReady": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.loop.preempted",
+          "BooleanEquals": true,
+          "Next": "ParkAbort"
+        },
+        {
+          "Variable": "$.loop.done",
+          "BooleanEquals": true,
+          "Next": "ParkGuard"
+        }
+      ],
+      "Default": "ParkWaitSnap"
+    },
+    "ParkGuard": {
+      "Type": "Map",
+      "ItemsPath": "$.plan.guard_items",
+      "MaxConcurrency": 1,
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "GuardOne",
+        "States": {
+          "GuardOne": {
+            "Type": "Task",
+            "Resource": "${guard_function_arn}",
+            "Parameters": {
+              "op.$": "$.op",
+              "cycle_id.$": "$.cycle_id",
+              "role.$": "$.role",
+              "execution_id.$": "$$.Execution.Id"
+            },
+            "TimeoutSeconds": 90,
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException",
+                  "TransientAwsError"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 4,
+                "BackoffRate": 2,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "End": true
+          }
+        }
+      },
+      "ResultPath": "$.guard",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Failure"
+        }
+      ],
+      "Next": "Finish"
+    },
+    "ParkAbort": {
+      "Type": "Task",
+      "Resource": "${ops_function_arn}",
+      "Parameters": {
+        "op": "abort",
+        "cycle_id.$": "$.lock.cycle_id",
+        "execution_id.$": "$$.Execution.Id"
+      },
+      "ResultPath": "$.result",
+      "TimeoutSeconds": 90,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "TransientAwsError"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 4,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Failure"
+        }
+      ],
+      "Next": "Done"
+    },
+    "RestoreCreate": {
+      "Type": "Task",
+      "Resource": "${ops_function_arn}",
+      "Parameters": {
+        "op": "create_volumes",
+        "cycle_id.$": "$.lock.cycle_id",
+        "execution_id.$": "$$.Execution.Id"
+      },
+      "ResultPath": "$.created",
+      "TimeoutSeconds": 90,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "TransientAwsError"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 4,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Failure"
+        }
+      ],
+      "Next": "RestoreInitAvail"
+    },
+    "RestoreInitAvail": {
+      "Type": "Pass",
+      "Result": {
+        "attempt": 0
+      },
+      "ResultPath": "$.loop",
+      "Next": "RestoreWaitAvail"
+    },
+    "RestoreWaitAvail": {
+      "Type": "Wait",
+      "Seconds": 5,
+      "Next": "RestorePollAvail"
+    },
+    "RestorePollAvail": {
+      "Type": "Task",
+      "Resource": "${ops_function_arn}",
+      "Parameters": {
+        "op": "poll_available",
+        "cycle_id.$": "$.lock.cycle_id",
+        "execution_id.$": "$$.Execution.Id",
+        "attempt.$": "$.loop.attempt"
+      },
+      "ResultPath": "$.loop",
+      "TimeoutSeconds": 90,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "TransientAwsError"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 4,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Failure"
+        }
+      ],
+      "Next": "RestoreAvailReady"
+    },
+    "RestoreAvailReady": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.loop.done",
+          "BooleanEquals": true,
+          "Next": "RestoreAttach"
+        }
+      ],
+      "Default": "RestoreWaitAvail"
+    },
+    "RestoreAttach": {
+      "Type": "Map",
+      "ItemsPath": "$.created.attach",
+      "MaxConcurrency": 1,
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "AttachOne",
+        "States": {
+          "AttachOne": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::aws-sdk:ec2:attachVolume",
+            "Parameters": {
+              "Device.$": "$.Device",
+              "InstanceId": "${instance_id}",
+              "VolumeId.$": "$.VolumeId"
+            },
+            "ResultPath": null,
+            "TimeoutSeconds": 60,
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "States.TaskFailed"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 2,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.sdk_error",
+                "Next": "AttachTolerated"
+              }
+            ],
+            "End": true
+          },
+          "AttachTolerated": {
+            "Type": "Pass",
+            "End": true
+          }
+        }
+      },
+      "ResultPath": null,
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Failure"
+        }
+      ],
+      "Next": "RestoreInitAttach"
+    },
+    "RestoreInitAttach": {
+      "Type": "Pass",
+      "Result": {
+        "attempt": 0
+      },
+      "ResultPath": "$.loop",
+      "Next": "RestoreWaitAttach"
+    },
+    "RestoreWaitAttach": {
+      "Type": "Wait",
+      "Seconds": 5,
+      "Next": "RestorePollAttach"
+    },
+    "RestorePollAttach": {
+      "Type": "Task",
+      "Resource": "${ops_function_arn}",
+      "Parameters": {
+        "op": "poll_attached",
+        "cycle_id.$": "$.lock.cycle_id",
+        "execution_id.$": "$$.Execution.Id",
+        "attempt.$": "$.loop.attempt"
+      },
+      "ResultPath": "$.loop",
+      "TimeoutSeconds": 90,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "TransientAwsError"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 4,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Failure"
+        }
+      ],
+      "Next": "RestoreAttachReady"
+    },
+    "RestoreAttachReady": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.loop.done",
+          "BooleanEquals": true,
+          "Next": "StartRequested"
+        }
+      ],
+      "Default": "RestoreWaitAttach"
+    },
+    "StartRequested": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.plan.start",
+          "BooleanEquals": true,
+          "Next": "RestoreStart"
+        }
+      ],
+      "Default": "Finish"
+    },
+    "RestoreStart": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:ec2:startInstances",
+      "Parameters": {
+        "InstanceIds": [
+          "${instance_id}"
+        ]
+      },
+      "ResultPath": null,
+      "TimeoutSeconds": 60,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 10,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Failure"
+        }
+      ],
+      "Next": "RestoreInitRun"
+    },
+    "RestoreInitRun": {
+      "Type": "Pass",
+      "Result": {
+        "attempt": 0
+      },
+      "ResultPath": "$.loop",
+      "Next": "RestoreWaitRun"
+    },
+    "RestoreWaitRun": {
+      "Type": "Wait",
+      "Seconds": 10,
+      "Next": "RestorePollRun"
+    },
+    "RestorePollRun": {
+      "Type": "Task",
+      "Resource": "${ops_function_arn}",
+      "Parameters": {
+        "op": "poll_running",
+        "cycle_id.$": "$.lock.cycle_id",
+        "execution_id.$": "$$.Execution.Id",
+        "attempt.$": "$.loop.attempt"
+      },
+      "ResultPath": "$.loop",
+      "TimeoutSeconds": 90,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "TransientAwsError"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 4,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Failure"
+        }
+      ],
+      "Next": "RestoreRunReady"
+    },
+    "RestoreRunReady": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.loop.done",
+          "BooleanEquals": true,
+          "Next": "Finish"
+        }
+      ],
+      "Default": "RestoreWaitRun"
+    },
+    "Finish": {
+      "Type": "Task",
+      "Resource": "${ops_function_arn}",
+      "Parameters": {
+        "op": "finish",
+        "cycle_id.$": "$.lock.cycle_id",
+        "execution_id.$": "$$.Execution.Id",
+        "state.$": "$"
+      },
+      "ResultPath": "$.result",
+      "TimeoutSeconds": 90,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "TransientAwsError"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 4,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Failure"
+        }
+      ],
+      "Next": "NotifyChoice"
+    },
+    "NotifyChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.result.notify",
+          "BooleanEquals": true,
+          "Next": "NotifyInfo"
+        }
+      ],
+      "Default": "Done"
+    },
+    "NotifyInfo": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${alerts_topic_arn}",
+        "Subject.$": "$.result.subject",
+        "Message.$": "$.result.message"
+      },
+      "ResultPath": null,
+      "TimeoutSeconds": 30,
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.notify_error",
+          "Next": "Done"
+        }
+      ],
+      "Next": "Done"
+    },
+    "Done": {
+      "Type": "Succeed",
+      "OutputPath": "$.result.output"
+    },
+    "Failure": {
+      "Type": "Task",
+      "Resource": "${ops_function_arn}",
+      "Parameters": {
+        "op": "fail",
+        "state.$": "$",
+        "execution_id.$": "$$.Execution.Id"
+      },
+      "ResultPath": "$.alert",
+      "TimeoutSeconds": 90,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "TransientAwsError"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 4,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.fail_error",
+          "Next": "NotifyFallback"
+        }
+      ],
+      "Next": "NotifyFailure"
+    },
+    "NotifyFailure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${alerts_topic_arn}",
+        "Subject.$": "$.alert.subject",
+        "Message.$": "$.alert.message"
+      },
+      "ResultPath": null,
+      "TimeoutSeconds": 30,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.notify_error",
+          "Next": "NotifyFallback"
+        }
+      ],
+      "Next": "Failed"
+    },
+    "NotifyFallback": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${alerts_topic_arn}",
+        "Subject": "agent-host volume parking FAILED (fallback alert)",
+        "Message.$": "$$.Execution.Id"
+      },
+      "ResultPath": null,
+      "TimeoutSeconds": 30,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.notify_error",
+          "Next": "Failed"
+        }
+      ],
+      "Next": "Failed"
+    },
+    "Failed": {
+      "Type": "Fail",
+      "Error": "VolumeParkingFailed",
+      "Cause": "Volumes were left in place; see the SNS alert and DataState"
+    }
+  }
+}

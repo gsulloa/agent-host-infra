@@ -373,6 +373,13 @@ class ReconcileTest(unittest.TestCase):
         self.assertEqual(self.decide(instance("running"), [root, data]), "noop")
         self.assertEqual(self.decide(instance("stopping"), [root, data]), "noop")
 
+    def test_an_extra_volume_next_to_an_attached_one_is_ambiguous(self):
+        stray = volume("data", "vol-stray", attached=False)
+        for decide in (lambda: self.decide(instance(), [volume("root"), volume("data")], [volume("root"), volume("data"), stray]),):
+            with self.assertRaises(core.ParkingError) as ctx:
+                decide()
+            self.assertEqual(ctx.exception.code, "ambiguous_volumes")
+
     def test_ambiguous_live_volumes_alert(self):
         spare = [volume("data", "vol-d1", attached=False), volume("data", "vol-d2", attached=False)]
         with self.assertRaises(core.ParkingError) as ctx:

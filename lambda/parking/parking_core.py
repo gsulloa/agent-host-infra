@@ -314,8 +314,8 @@ def _live_by_role(live, attached, config):
         if role is not None:
             found[role].append(volume)
     for role, items in found.items():
-        if len(items) > 1:
-            raise ParkingError("ambiguous_volumes", f"{len(items)} unattached {role} volumes")
+        if len(items) > 1 or (items and attached[role] is not None):
+            raise ParkingError("ambiguous_volumes", f"{len(items)} extra {role} volumes besides the attached one")
     return {role: (items[0] if items else None) for role, items in found.items()}
 
 

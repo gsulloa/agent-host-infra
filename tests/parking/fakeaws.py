@@ -257,8 +257,16 @@ class FakeWorld:
             if cb["method"] == method:
                 cb["seen"] += 1
         for inj in list(self.injections):
-            hit = inj.get("index") == index or (inj.get("method") == method and inj["seen"] == inj["nth"])
-            if inj.get("method") == method:
+            if inj.get("index") is not None:
+                if inj["index"] == index:
+                    inj["sticky_method"] = method
+                    inj["done"] = True
+                    raise err(inj["code"], method)
+                if inj["sticky"] and inj.get("sticky_method") == method:
+                    raise err(inj["code"], method)
+                continue
+            hit = inj["method"] == method and inj["seen"] == inj["nth"]
+            if inj["method"] == method:
                 inj["seen"] += 1
             if hit and not inj.get("done"):
                 inj["done"] = True
@@ -269,8 +277,9 @@ class FakeWorld:
     def inject(self, method, nth, code):
         self.injections.append({"method": method, "nth": nth, "seen": 0, "code": code})
 
-    def inject_at(self, index, code):
-        self.injections.append({"index": index, "code": code})
+    def inject_at(self, index, code, sticky=False):
+        """Fails the call at journal position index; sticky also fails later calls of that method."""
+        self.injections.append({"index": index, "code": code, "sticky": sticky, "method": None})
 
     def on_call(self, method, nth, fn):
         self.callbacks.append({"method": method, "nth": nth, "seen": 0, "fn": fn})
