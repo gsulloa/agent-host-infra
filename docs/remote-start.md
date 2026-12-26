@@ -45,6 +45,22 @@ idle; this only covers start.
 
 `GET` returns the current state, useful for a status shortcut.
 
+### With volume parking (#58)
+
+When `enable_volume_parking` is on, the data and root volumes do not exist while the
+host is stopped, so the function never calls `StartInstances`: it starts a restore
+of the parking state machine (the volumes are recreated from snapshots and the
+instance is started by the state machine). The contract changes only for a stopped
+host:
+
+- `POST` on `stopped` or `stopping` returns `202`
+  `{"status":"accepted","instance_id":"i-...","state":"stopped","phase":"restore:requested","restore":"started"}`.
+  `restore` is `in_progress` when a `restore-*` execution is already running (a second
+  tap does not create another one) and then `phase` is the current `restore:*` phase.
+- `running` and `pending` return `200` as before; any other state returns `409`.
+- `GET` adds `"phase"` (the `DataState` phase, or `null`).
+- A restore takes a few minutes; poll `GET` or run `make status` for the phase.
+
 ## Security
 
 - The Function URL is `AuthType=NONE`; the bearer token is the authentication.
@@ -53,7 +69,9 @@ idle; this only covers start.
   shorter than 32 characters, every request gets `401` and the function logs
   `{"event":"misconfigured"}` (no values). `--generate` produces 64 hex characters.
 - Tokens are compared as SHA-256 digests in constant time.
-- The role can only start/describe the one instance and read/decrypt the token.
+- The role can only start/describe the one instance and read/decrypt the token. With
+  volume parking it cannot start the instance: it can only list and start executions of
+  the parking state machine.
 - The host role explicitly denies `ssm:GetParameter*` on `/agent-host/remote-start*`
   and `kms:Decrypt` when the SSM encryption context `PARAMETER_ARN` points at it,
   so agents on the host cannot read the token through the instance profile.
@@ -82,5 +100,5 @@ workstation otherwise.
 | `401` | Header is exactly `Authorization: Bearer <token>`; token was rotated |
 | `401` with the right token | Token still `REPLACE_ME` or shorter than 32 characters; logs show `{"event":"misconfigured"}` |
 | `405` | Shortcut method is `POST` or `GET` |
-| `502` | Instance id, region and `ec2:StartInstances` permission |
+| `502` | Instance id, region and `ec2:StartInstances` permission (with volume parking, `states:StartExecution`/`states:ListExecutions`) |
 | `500` | `INSTANCE_ID` / `TOKEN_PARAM_NAME` environment variables |

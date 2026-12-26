@@ -46,3 +46,20 @@ setup() {
 	# Nothing request- or secret-derived is logged.
 	run ! grep -nE '(print|write)\(.*(presented|expected|header|event\))' lambda/start.py
 }
+
+@test "remote start StartInstances statement only exists without volume parking" {
+	awk '/dynamic "statement" \{/ { f = 1 } f { print } f && /^  \}$/ { exit }' modules/remote_start/main.tf >"$BATS_TEST_TMPDIR/dyn.tf"
+	grep -qF 'for_each = var.volume_parking_enabled ? [] : [1]' "$BATS_TEST_TMPDIR/dyn.tf"
+	grep -qF 'sid       = "StartInstance"' "$BATS_TEST_TMPDIR/dyn.tf"
+	grep -qF '"ec2:StartInstances"' "$BATS_TEST_TMPDIR/dyn.tf"
+	[ "$(grep -c 'ec2:StartInstances' modules/remote_start/main.tf)" -eq 1 ]
+}
+
+@test "remote start parking policy is scoped to the state machine" {
+	local block
+	block=$(awk 'index($0, "resource \"aws_iam_role_policy\" \"parking\" {") == 1 { f = 1 } f { print } f && /^}/ { exit }' modules/remote_start/main.tf)
+	grep -qF 'count = var.volume_parking_enabled ? 1 : 0' <<<"$block"
+	grep -qF '"states:ListExecutions", "states:StartExecution"' <<<"$block"
+	grep -qF 'Resource = var.parking_state_machine_arn' <<<"$block"
+	run ! grep -E 'states:\*|"\*"|DescribeExecution|StopExecution|ec2:' <<<"$block"
+}

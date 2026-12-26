@@ -22,10 +22,15 @@ data "aws_iam_policy_document" "assume" {
 }
 
 data "aws_iam_policy_document" "lambda" {
-  statement {
-    sid       = "StartInstance"
-    actions   = ["ec2:StartInstances"]
-    resources = [var.instance_arn]
+  # With volume parking every start goes through the restore state machine (#61).
+  dynamic "statement" {
+    for_each = var.volume_parking_enabled ? [] : [1]
+
+    content {
+      sid       = "StartInstance"
+      actions   = ["ec2:StartInstances"]
+      resources = [var.instance_arn]
+    }
   }
 
   # DescribeInstances does not support resource-level permissions.
@@ -92,6 +97,25 @@ resource "aws_iam_role_policy" "lambda" {
   policy = data.aws_iam_policy_document.lambda.json
 }
 
+# Volume parking (#61): the function may only start and list restore executions
+# of the parking state machine. Separate from the policy above so that with the
+# flag off no existing policy changes.
+resource "aws_iam_role_policy" "parking" {
+  count = var.volume_parking_enabled ? 1 : 0
+
+  name = "${var.name}-start-parking"
+  role = aws_iam_role.lambda.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "StartRestoreExecution"
+      Effect   = "Allow"
+      Action   = ["states:ListExecutions", "states:StartExecution"]
+      Resource = var.parking_state_machine_arn
+    }]
+  })
+}
+
 #trivy:ignore:AVD-AWS-0066:X-Ray tracing is an intentional cost control
 resource "aws_lambda_function" "start" {
   #checkov:skip=CKV_AWS_50:X-Ray tracing is an intentional cost control
@@ -113,15 +137,19 @@ resource "aws_lambda_function" "start" {
   tags                           = var.tags
 
   environment {
-    variables = {
-      INSTANCE_ID      = var.instance_id
-      TOKEN_PARAM_NAME = var.token_param_name
-    }
+    variables = merge(
+      {
+        INSTANCE_ID      = var.instance_id
+        TOKEN_PARAM_NAME = var.token_param_name
+      },
+      var.volume_parking_enabled ? { PARKING_STATE_MACHINE_ARN = var.parking_state_machine_arn } : {},
+    )
   }
 
   depends_on = [
     aws_cloudwatch_log_group.lambda,
     aws_iam_role_policy.lambda,
+    aws_iam_role_policy.parking,
   ]
 }
 
