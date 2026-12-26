@@ -10,12 +10,15 @@ import base64
 import json
 import math
 import os
+import re
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import auth
 import ops
+import parking
 from botocore.exceptions import BotoCoreError, ClientError
 
 APP_VERSION = "4"
@@ -68,12 +71,16 @@ API_METHODS = {
     "/api/hold": {"POST"},
     "/api/pin": {"PUT"},
     "/api/connect": {"GET"},
+    "/api/parking": {"GET"},
+    "/api/schedule": {"PUT", "DELETE"},
+    "/api/reconcile": {"POST"},
 }
+PARKING_ROUTES = ("/api/parking", "/api/schedule", "/api/reconcile")
 MUTATING = {"POST", "PUT", "DELETE"}
 
 LOG_KEYS = {
     "event", "action", "result", "http_status", "duration_ms", "source_ip",
-    "request_id", "hold_seconds", "pinned", "code", "restore",
+    "request_id", "hold_seconds", "pinned", "code", "restore", "fast", "schedule", "reconcile",
 }
 
 
@@ -157,6 +164,32 @@ def _int_in(name, low, high):
     return int(value)
 
 
+TABLE_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,255}$")
+GROUP_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+ROLE_ARN_RE = re.compile(r"^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]{1,64}$")
+
+
+def _load_parking_config(cfg):
+    """Volume parking UX settings (#62); only read with parking enabled. Raises ValueError."""
+    for key, name, pattern in (
+        ("table", "PARKING_TABLE_NAME", TABLE_NAME_RE),
+        ("schedule_group", "SCHEDULE_GROUP", GROUP_NAME_RE),
+        ("scheduler_role_arn", "SCHEDULER_ROLE_ARN", ROLE_ARN_RE),
+    ):
+        cfg[key] = os.environ[name]
+        if not pattern.match(cfg[key]):
+            raise ValueError(name)
+    cfg["schedule_max_days"] = _int_in("SCHEDULE_MAX_DAYS", 1, 14)
+    cfg["fast_rate"] = _int_in("FAST_START_RATE_MIBPS", 100, 300)
+    cfg["init_usd_per_gib"] = (
+        _positive_float("VOLUME_INIT_USD_PER_GIB", True) if os.environ["VOLUME_INIT_USD_PER_GIB"] else None
+    )
+    cfg["snapshot_gb_month_usd"] = _positive_float("SNAPSHOT_GB_MONTH_USD", True)
+    if os.environ["READY_EMAIL"] not in ("0", "1"):
+        raise ValueError("READY_EMAIL")
+    cfg["ready_email"] = os.environ["READY_EMAIL"] == "1"
+
+
 def load_config():
     """Validated environment, or None when misconfigured."""
     try:
@@ -175,8 +208,10 @@ def load_config():
             "ports": [p for p in os.environ.get("RUNTIME_LOCAL_PORTS", "").split(",") if p],
             "parking_arn": os.environ.get("PARKING_STATE_MACHINE_ARN", ""),
         }
-        if cfg["parking_arn"] and not ops.SFN_ARN_RE.match(cfg["parking_arn"]):
-            raise ValueError("PARKING_STATE_MACHINE_ARN")
+        if cfg["parking_arn"]:
+            if not ops.SFN_ARN_RE.match(cfg["parking_arn"]):
+                raise ValueError("PARKING_STATE_MACHINE_ARN")
+            _load_parking_config(cfg)
         for name in ("DOC_STATUS", "DOC_HOLD", "DOC_STOP"):
             if not os.environ[name]:
                 raise ValueError(name)
@@ -310,9 +345,37 @@ def _status(cfg, ctx):
         "server_now": int(time.time()),
     }
     if cfg["parking_arn"]:
-        ds = inst.get("data_state") or {}
-        body["volume_parking"] = {"phase": ds.get("phase"), "progress": ds.get("progress")}
+        body["volume_parking"] = _parking_view(inst, ping, ctx)
     return 200, body, None
+
+
+def _aws_failure(ctx, error):
+    ctx["extra"].append({"event": "aws_error", "code": _code(error)})
+
+
+def _parking_view(inst, ping, ctx):
+    """The volume_parking block: phase view with ETA from history and live backup progress."""
+    now = int(time.time())
+    ds = parking.parse_data_state(inst.get("data_state_raw"))
+    medians, live = {}, None
+    if ds is not None and ds["phase"] not in ("parked", "failed"):
+        stopping_side = inst["state"] in ("stopped", "stopping", "shutting-down") and not (
+            ds["phase"].startswith("restore:") or ds["phase"] == "aborted")
+        action = "park" if stopping_side else "restore"
+        try:
+            items = [parking.ddb_value({"M": item}) for item in ops.parking_history(action)]
+            medians = parking.history_medians(items, action)
+        except (BotoCoreError, ClientError) as error:
+            _aws_failure(ctx, error)
+        if ds["phase"] == "park:snapshotting" and ds["cycle"]:
+            try:
+                live = parking.snapshot_progress(ops.cycle_snapshots(ds["cycle"]))
+            except (BotoCoreError, ClientError) as error:
+                _aws_failure(ctx, error)
+    return parking.view(
+        ec2_state=inst["state"], state_since=inst.get("state_since"), data_state=ds, ssm_ping=ping,
+        now=now, medians=medians, live_progress=live, uptime_s=inst.get("uptime_seconds"),
+    )
 
 
 def _online(inst):
@@ -394,8 +457,13 @@ def _host(cfg, ctx):
     return 200, body, None
 
 
-def _start(cfg, ctx):
+def _start(cfg, ctx, event):
     ctx["action"] = "start"
+    body = _parse_body(event)
+    fast = body.get("fast", False)
+    if not set(body) <= {"fast"} or not isinstance(fast, bool) or (fast and not cfg["parking_arn"]):
+        raise Reply(400, {"status": "bad_request"})
+    ctx["fields"]["fast"] = fast
     inst = ops.describe()
     state = inst["state"]
     if cfg["parking_arn"]:
@@ -403,12 +471,12 @@ def _start(cfg, ctx):
         if state in ("pending", "running"):
             return 200, {"state": state}, None
         if state in ("stopped", "stopping"):
-            restore = ops.start_restore()
+            restore = ops.start_restore(cfg["fast_rate"] if fast else 0)
             ctx["fields"]["restore"] = restore
             phase = (inst.get("data_state") or {}).get("phase") or ""
             if restore == "started" or not phase.startswith("restore:"):
                 phase = "restore:requested"
-            return 202, {"state": state, "phase": phase, "restore": restore}, None
+            return 202, {"state": state, "phase": phase, "restore": restore, "fast": fast}, None
         raise Reply(409, {"status": "unavailable"})
     if state == "stopped":
         ops.start_direct()
@@ -418,6 +486,142 @@ def _start(cfg, ctx):
     if state in ("stopping", "shutting-down"):
         raise Reply(409, {"status": "stopping"})
     raise Reply(409, {"status": "unavailable"})
+
+
+def _epoch_of(value):
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return int(value.timestamp())
+    return parking.iso_to_epoch(value)
+
+
+def _parking_info(cfg, ctx):
+    ctx["action"] = "parking"
+    inst = ops.describe()
+    now = int(time.time())
+    reads = {"attempted": 0, "failed": 0}
+
+    def read(fetch):
+        reads["attempted"] += 1
+        try:
+            return fetch()
+        except (BotoCoreError, ClientError) as error:
+            reads["failed"] += 1
+            _aws_failure(ctx, error)
+            return None
+
+    state = read(lambda: parking.ddb_value({"M": ops.parking_state()})) or {}
+    ids = parking.verified_snapshot_ids(state.get("last_verified_snapshots"))
+    snapshots = None
+    if ids:
+        snapshots = read(lambda: ops.snapshots_by_id([snap_id for _, snap_id in ids]))
+    schedule = None
+    schedule_ok = False
+
+    def fetch_schedule():
+        nonlocal schedule, schedule_ok
+        found = ops.get_schedule()
+        schedule_ok = True
+        if found is None:
+            return None
+        schedule = parking.parse_schedule(found, cfg["schedule_group"], cfg["parking_arn"])
+        if schedule is None:
+            ctx["fields"]["schedule"] = "foreign"
+        return None
+
+    read(fetch_schedule)
+    restores = read(lambda: ops.parking_history("restore")) or []
+    if reads["attempted"] and reads["failed"] == reads["attempted"]:
+        raise Reply(502, {"status": "aws_error"})
+
+    ds = parking.parse_data_state(inst.get("data_state_raw"))
+    step = parking.view(ec2_state=inst["state"], state_since=inst.get("state_since"), data_state=ds,
+                        ssm_ping="unknown", now=now, medians={}, live_progress=None,
+                        uptime_s=inst.get("uptime_seconds"))["step"]
+
+    by_id = {s.get("SnapshotId"): s for s in snapshots or [] if isinstance(s, dict)}
+    picked = [(role, by_id[snap_id]) for role, snap_id in ids if snap_id in by_id]
+    last_backup = None
+    estimate = {"rate_mibps": cfg["fast_rate"], "snapshot_gib": None, "upper_bound": False,
+                "usd_per_gib": cfg["init_usd_per_gib"], "estimated_usd": None}
+    total_gib = None
+    if picked:
+        started = [e for e in (_epoch_of(s.get("StartTime")) for _, s in picked) if e is not None]
+        last_backup = {"at": max(started) if started else None}
+        for role in ("data", "root"):
+            snap = next((s for r, s in picked if r == role), None)
+            last_backup[role] = None if snap is None else {
+                "snapshot_gib": parking.snapshot_gib(snap), "volume_gb": snap.get("VolumeSize")}
+        estimate = parking.fast_start_estimate([s for _, s in picked], cfg["init_usd_per_gib"], cfg["fast_rate"])
+        total_gib = estimate["snapshot_gib"]
+
+    last_restore = next((parking.ddb_value({"M": i}) for i in restores[:1]), None) or {}
+    used_fast = bool(last_restore.get("volume_initialization_rate_mibps"))
+    fast_usd = estimate["estimated_usd"] if used_fast and inst["state"] == "running" else None
+    cost = parking.cost_view(
+        hourly_usd=cfg["hourly_usd"], ebs_gb=cfg["ebs_gb"], ebs_gb_month_usd=cfg["ebs_gb_month_usd"],
+        uptime_s=inst.get("uptime_seconds"), last_started_at=parking.iso_to_epoch(state.get("last_started_at")),
+        last_parked_at=parking.iso_to_epoch(state.get("last_parked_at")), now=now,
+        snapshot_gib_total=total_gib, snapshot_gb_month_usd=cfg["snapshot_gb_month_usd"], fast_usd=fast_usd,
+    )
+    body = {
+        "data_state": {"phase": ds["phase"] if ds else None, "label_key": step,
+                       "updated": ds["updated"] if ds else None},
+        "last_backup": last_backup,
+        "cost": cost,
+        "fast_start": estimate,
+        "schedule": schedule,
+        "schedule_limits": {"min_lead_s": parking.SCHEDULE_MIN_LEAD_S, "max_days": cfg["schedule_max_days"]},
+        "ready_email": cfg["ready_email"],
+    }
+    if reads["failed"]:
+        body["partial"] = True
+    return 200, body, None
+
+
+def _schedule_put(event, cfg, ctx):
+    ctx["action"] = "schedule"
+    body = _parse_body(event)
+    try:
+        spec = parking.validate_schedule(body, int(time.time()), cfg["schedule_max_days"])
+    except parking.ScheduleError as error:
+        ctx["fields"]["schedule"] = "invalid"
+        raise Reply(400, {"status": "bad_request", "reason": error.reason})
+    try:
+        ops.create_schedule(
+            spec["expression"], parking.schedule_description(spec["tz"], spec["fast"]),
+            cfg["fast_rate"] if spec["fast"] else 0,
+        )
+    except ClientError as error:
+        if _code(error) == "ConflictException":
+            ctx["fields"]["schedule"] = "exists"
+            raise Reply(409, {"status": "schedule_exists"})
+        raise
+    ctx["fields"]["schedule"] = "created"
+    return 201, {"schedule": {"at": spec["at"], "tz": spec["tz"], "fast": spec["fast"]}}, None
+
+
+def _schedule_delete(ctx):
+    ctx["action"] = "schedule_delete"
+    ctx["fields"]["schedule"] = "deleted" if ops.delete_schedule() else "none"
+    return 200, {"schedule": None}, None
+
+
+def _reconcile(event, cfg, ctx):
+    ctx["action"] = "reconcile"
+    if _parse_body(event):
+        raise Reply(400, {"status": "bad_request"})
+    inst = ops.describe()
+    ds = parking.parse_data_state(inst.get("data_state_raw"))
+    current = parking.view(ec2_state=inst["state"], state_since=inst.get("state_since"), data_state=ds,
+                           ssm_ping="unknown", now=int(time.time()), medians={}, live_progress=None,
+                           uptime_s=inst.get("uptime_seconds"))
+    if inst["state"] == "pending" or not (current["step"] == "failed" or current["stale"]):
+        raise Reply(409, {"status": "not_needed"})
+    result = ops.start_reconcile()
+    ctx["fields"]["reconcile"] = result
+    return 202, {"reconcile": result}, None
 
 
 def _stop(event, ctx):
@@ -515,19 +719,29 @@ def _api(event, method, path, ctx):
             return _login(event, cfg, ctx)
         return _logout(ctx)
     _require_session(event, cfg, ctx)
+    if path in PARKING_ROUTES and not cfg["parking_arn"]:
+        raise Reply(409, {"status": "parking_disabled"})
     if path == "/api/status":
         return _status(cfg, ctx)
     if path == "/api/host":
         return _host(cfg, ctx)
     if path == "/api/start":
-        return _start(cfg, ctx)
+        return _start(cfg, ctx, event)
     if path == "/api/stop":
         return _stop(event, ctx)
     if path == "/api/hold":
         return _hold(event, cfg, ctx)
     if path == "/api/pin":
         return _pin(event, ctx)
-    return _connect(cfg, ctx)
+    if path == "/api/connect":
+        return _connect(cfg, ctx)
+    if path == "/api/parking":
+        return _parking_info(cfg, ctx)
+    if path == "/api/schedule":
+        if method == "PUT":
+            return _schedule_put(event, cfg, ctx)
+        return _schedule_delete(ctx)
+    return _reconcile(event, cfg, ctx)
 
 
 def handler(event, context):

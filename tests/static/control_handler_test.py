@@ -39,10 +39,21 @@ ENV = {
     "HOST_ALIAS": "agent-host",
     "AWS_REGION": "us-east-1",
 }
+PARKING_ENV = {
+    "PARKING_STATE_MACHINE_ARN": "arn:aws:states:us-east-1:123456789012:stateMachine:agent-host-parking",
+    "PARKING_TABLE_NAME": "agent-host-parking",
+    "SCHEDULE_GROUP": "agent-host-parking",
+    "SCHEDULER_ROLE_ARN": "arn:aws:iam::123456789012:role/agent-host-parking-scheduler",
+    "SCHEDULE_MAX_DAYS": "7",
+    "FAST_START_RATE_MIBPS": "300",
+    "VOLUME_INIT_USD_PER_GIB": "",
+    "SNAPSHOT_GB_MONTH_USD": "0.05",
+    "READY_EMAIL": "1",
+}
 CALLS = []
 LOG_ALLOWLIST = {
     "event", "action", "result", "http_status", "duration_ms", "source_ip",
-    "request_id", "hold_seconds", "pinned", "code", "restore",
+    "request_id", "hold_seconds", "pinned", "code", "restore", "fast", "schedule", "reconcile",
 }
 ARN = "arn:aws:states:us-east-1:123456789012:stateMachine:agent-host-parking"
 GOOD_TAG = "v=1 phase=%s progress=%s since=2026-12-26T10:00:00Z updated=2026-12-26T10:00:00Z cycle=r-1"
@@ -160,6 +171,68 @@ class FakeSFN:
         return {"executionArn": "unused"}
 
 
+class FakeDynamoDB:
+    """get_item/query over in-memory items in DynamoDB JSON; counts calls."""
+
+    def __init__(self):
+        self.state_item = {}
+        self.history = {"history#restore": [], "history#park": []}
+        self.get_calls = []
+        self.query_calls = []
+        self.error = None
+
+    def get_item(self, **kwargs):
+        CALLS.append("dynamodb.get_item")
+        self.get_calls.append(kwargs)
+        if self.error:
+            raise self.error
+        assert kwargs["Key"] == {"pk": {"S": "state"}, "sk": {"S": "current"}}
+        return {"Item": self.state_item} if self.state_item else {}
+
+    def query(self, **kwargs):
+        CALLS.append("dynamodb.query")
+        self.query_calls.append(kwargs)
+        if self.error:
+            raise self.error
+        assert kwargs["KeyConditionExpression"] == "pk = :pk"
+        pk = kwargs["ExpressionAttributeValues"][":pk"]["S"]
+        assert pk in self.history, pk
+        return {"Items": list(self.history[pk])[: kwargs.get("Limit", 10)]}
+
+
+class FakeScheduler:
+    def __init__(self):
+        self.schedule = None
+        self.created = []
+        self.deleted = 0
+        self.get_error = None
+
+    def create_schedule(self, **kwargs):
+        CALLS.append("scheduler.create_schedule")
+        if self.schedule is not None:
+            raise client_error("ConflictException")
+        self.schedule = kwargs
+        self.created.append(kwargs)
+
+    def get_schedule(self, **kwargs):
+        CALLS.append("scheduler.get_schedule")
+        if self.get_error:
+            raise self.get_error
+        if self.schedule is None:
+            raise client_error("ResourceNotFoundException")
+        return {"GroupName": self.schedule["GroupName"], "Name": self.schedule["Name"],
+                "ScheduleExpression": self.schedule["ScheduleExpression"],
+                "ScheduleExpressionTimezone": self.schedule["ScheduleExpressionTimezone"],
+                "Description": self.schedule["Description"], "Target": self.schedule["Target"]}
+
+    def delete_schedule(self, **kwargs):
+        CALLS.append("scheduler.delete_schedule")
+        if self.schedule is None:
+            raise client_error("ResourceNotFoundException")
+        self.schedule = None
+        self.deleted += 1
+
+
 FAKES = {}
 
 
@@ -236,7 +309,10 @@ class ControlTest(unittest.TestCase):
         FAKES["ssm"] = FakeSSM()
         FAKES["ec2"] = FakeEC2()
         FAKES["stepfunctions"] = FakeSFN()
-        os.environ.pop("PARKING_STATE_MACHINE_ARN", None)
+        FAKES["dynamodb"] = FakeDynamoDB()
+        FAKES["scheduler"] = FakeScheduler()
+        for name in PARKING_ENV:
+            os.environ.pop(name, None)
         ops.gmtime = lambda: time.gmtime(0)
         ops.token_hex = lambda n: "ab12"
         ops.reset()
@@ -408,6 +484,7 @@ class ControlTest(unittest.TestCase):
     # --- volume parking (#61) ---------------------------------------------------
 
     def parking(self):
+        os.environ.update(PARKING_ENV)
         os.environ["PARKING_STATE_MACHINE_ARN"] = ARN
 
     @property
@@ -424,7 +501,7 @@ class ControlTest(unittest.TestCase):
             self.assertEqual(response["statusCode"], 202)
             self.assertEqual(
                 self.body(response),
-                {"state": state, "phase": "restore:requested", "restore": "started"},
+                {"state": state, "phase": "restore:requested", "restore": "started", "fast": False},
             )
             self.assertEqual(
                 self.sfn.started,
@@ -453,7 +530,7 @@ class ControlTest(unittest.TestCase):
         self.ec2.state = "stopped"
         self.sfn.running = [{"name": "restore-cli-x"}]
         response = self.call(event("POST", "/api/start", cookie=c))
-        self.assertEqual(self.body(response), {"state": "stopped", "phase": "restore:requested", "restore": "in_progress"})
+        self.assertEqual(self.body(response), {"state": "stopped", "phase": "restore:requested", "restore": "in_progress", "fast": False})
         self.ec2.tags = [{"Key": "DataState", "Value": GOOD_TAG % ("restore:creating", 10)}]
         response = self.call(event("POST", "/api/start", cookie=c))
         self.assertEqual(self.body(response)["phase"], "restore:creating")
@@ -500,17 +577,19 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(self.body(response), {"status": "misconfigured"})
         self.assertNotIn("sfn.start_execution", CALLS)
 
-    def test_parking_status_has_minimal_block(self):
+    def test_parking_status_keeps_the_basic_keys(self):
         self.parking()
         c = good_cookie()
         self.ec2.state = "stopped"
         self.ec2.tags = [{"Key": "DataState", "Value": GOOD_TAG % ("parked", 100)}]
         body = self.body(self.call(event("GET", "/api/status", cookie=c)))
-        self.assertEqual(body["volume_parking"], {"phase": "parked", "progress": 100})
+        self.assertEqual((body["volume_parking"]["phase"], body["volume_parking"]["progress"]), ("parked", 100))
+        self.assertEqual(body["volume_parking"]["step"], "parked")
         for bad in ("v=2 phase=parked", "v=1 phase=$(touch x) progress=1", "<script>", "v=1 phase=PARKED"):
             self.ec2.tags = [{"Key": "DataState", "Value": bad}]
             body = self.body(self.call(event("GET", "/api/status", cookie=c)))
-            self.assertEqual(body["volume_parking"], {"phase": None, "progress": None})
+            self.assertEqual((body["volume_parking"]["phase"], body["volume_parking"]["progress"]), (None, None))
+            self.assertEqual(body["volume_parking"]["step"], "legacy")
 
     def test_legacy_status_has_no_volume_parking_key(self):
         self.ec2.tags = [{"Key": "DataState", "Value": GOOD_TAG % ("parked", 100)}]
