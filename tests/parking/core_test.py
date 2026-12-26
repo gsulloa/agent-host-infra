@@ -120,6 +120,11 @@ class SelectSnapshotTest(unittest.TestCase):
                                  tags=tagset(Project="agent-host", ManagedBy="dlm", AgentHostParking="cycle",
                                              AgentHostInstance=INSTANCE, AgentHostRole="data"))
         self.assertEqual(self.select([verified, other_manager])["SnapshotId"], "snap-v")
+        # DLM copy_tags: every cycle tag but AgentHostParking, newer and never verified
+        dlm_copy = snapshot("data", "snap-copy", start=T0 + timedelta(hours=1),
+                            tags=tagset(Project="agent-host", ManagedBy="agent-host-parking",
+                                        AgentHostInstance=INSTANCE, AgentHostRole="data", AgentHostCycle="p-test"))
+        self.assertEqual(self.select([verified, dlm_copy])["SnapshotId"], "snap-v")
         ours = snapshot("data", "snap-new", start=T0 + timedelta(hours=1))
         with self.assertRaises(core.ParkingError) as ctx:
             self.select([verified, ours])

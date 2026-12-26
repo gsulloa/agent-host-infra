@@ -111,7 +111,7 @@ def _plan(cfg, event):
 
 
 def _heartbeat(lock, execution_id):
-    """Renews the lock (same phase) iff this execution still owns it."""
+    """Checks that this execution still owns the lock (a conditional rewrite of its own phase)."""
     try:
         call(awsio.table().update_item, Key=awsio.LOCK_KEY, UpdateExpression="SET #phase = :phase",
              ConditionExpression=core.COND_LOCK_OWNER,
@@ -167,10 +167,18 @@ def _entry(plan, role, sid):
     return {"role": role, "snapshot_id": sid, "start_time": core.iso(plan["starts"][sid])}
 
 
-def _retain(event, cfg):
+def _preempt_requested():
+    """A restore is waiting for the lock: retention can wait for the next run."""
+    return bool((get_item(awsio.LOCK_KEY) or {}).get("preempt_requested"))
+
+
+def _new_result(cfg):
+    return {"schema": core.SCHEMA, "dry_run": cfg["dry_run"], "deleted": [], "would_delete": [], "deferred": 0,
+            "kept": {}, "frozen": {}, "errors": []}
+
+
+def _retain(event, cfg, result):
     first, lock = _plan(cfg, event)
-    result = {"schema": core.SCHEMA, "dry_run": cfg["dry_run"], "deleted": [], "would_delete": [], "deferred": 0,
-              "kept": {}, "frozen": {}, "errors": []}
     if cfg["dry_run"]:
         result["would_delete"] = [_entry(first, r, s) for r, s in first["deletes"]]
         final = first
@@ -178,7 +186,11 @@ def _retain(event, cfg):
         second, lock = _plan(cfg, event)
         planned = [item for item in first["deletes"] if item in second["deletes"]]
         final = second
-        for role, sid in planned:
+        for done, (role, sid) in enumerate(planned):
+            if _preempt_requested():
+                _log(action="preempted", reasons=["restore_waiting"])
+                result["deferred"] += len(planned) - done
+                break
             try:
                 _heartbeat(lock, event["execution_id"])
             except LockLost:
@@ -191,7 +203,7 @@ def _retain(event, cfg):
                 result["deleted"].append(_entry(second, role, sid))
             elif outcome != "gone":
                 result["errors"].append(outcome)
-    result["deferred"] = final["deferred"]
+    result["deferred"] += final["deferred"]
     result["kept"] = {role: len(entry["keep"]) for role, entry in final["roles"].items()}
     result["frozen"] = {role: entry["frozen"] for role, entry in final["roles"].items() if entry["frozen"]}
     for role, entry in final["roles"].items():
@@ -213,8 +225,19 @@ def _summary(result):
 def handler(event, context=None):
     _validate(event)
     cfg = _config()
+    result = _new_result(cfg)
     try:
-        result = _retain(event, cfg)
+        try:
+            _retain(event, cfg, result)
+        except Exception as exc:
+            # Snapshots already deleted must show up in last_retention even if the run aborts.
+            if result["deleted"]:
+                result["errors"].append(_short(f"aborted:{exc.__class__.__name__}"))
+                try:
+                    _record(_summary(result))
+                except Exception:  # the original failure is the one to report
+                    pass
+            raise
         _record(_summary(result))
     except awsio.AwsCodeError as exc:
         raise RetentionIncomplete(_short(f"aws_error:{exc.aws_code}")) from None

@@ -297,6 +297,61 @@ class FailureTest(RetentionCase):
         self.assertEqual(set(RETENTION_IAM_TAGS) - {"AgentHostVerified", "AgentHostRetain"},
                          {"Project", "ManagedBy", "AgentHostParking", "AgentHostInstance", "AgentHostRole"})
 
+    def test_the_reread_rechecks_the_cycle_tags_and_completion(self):
+        for name, change in {
+                "cycle tag lost": lambda snap: snap.update(Tags=[t for t in snap["Tags"]
+                                                                 if t["Key"] != "AgentHostParking"]),
+                "not completed": lambda snap: snap.update(State="pending", duration=10 ** 9)}.items():
+            with self.subTest(name):
+                self.world.snapshots.clear()
+                self.world.journal.clear()
+                ids = self.series()
+                # calls 0 and 1 are the two plans; call 2 is the reread before the first delete
+                self.world.callbacks.clear()
+                self.world.on_call("describe_snapshots", 2, lambda world: change(world.snapshots[ids[0]]))
+                with self.assertRaises(retention.RetentionInvariantError):
+                    self.run_retain()
+                self.assertEqual(self.deleted_ids(), [])
+                self.assertIn(ids[0], self.world.snapshots)
+
+    def test_the_cycle_of_the_lock_is_protected(self):
+        self.series()
+        put_snapshot(self.world, "snap-lock-cycle", "data", 10, cycle=CYCLE)
+        self.run_retain()
+        self.assertIn("snap-lock-cycle", self.world.snapshots)
+        self.assertNotIn("snap-lock-cycle", self.deleted_ids())
+
+    def test_an_abort_after_deleting_still_records_last_retention(self):
+        ids = self.series()
+
+        def hold(world):
+            world.ec2_create_tags(Resources=[ids[1]], Tags=[{"Key": "AgentHostRetain", "Value": "hold"}])
+        self.world.on_call("delete_snapshot", 0, hold)
+        with self.assertRaises(retention.RetentionInvariantError):
+            self.run_retain()
+        last = self.last_retention()
+        self.assertEqual(last["deleted"], [ids[0]])
+        self.assertEqual(last["errors"], ["aborted:RetentionInvariantError"])
+
+    def test_an_abort_before_deleting_keeps_the_previous_record(self):
+        self.series()
+        self.world.inject("delete_snapshot", 0, "Throttling")
+        with self.assertRaises(core.TransientAwsError):
+            self.run_retain()
+        self.assertNotIn(("state", "current"), self.world.table.items)
+
+    def test_a_waiting_restore_stops_retention(self):
+        ids = self.series()
+
+        def preempt(world):
+            world.table.items[("lock", "lock")]["preempt_requested"] = True
+        self.world.on_call("delete_snapshot", 0, preempt)
+        result = self.run_retain()
+        self.assertEqual(self.deleted_ids(), [ids[0]])
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["deferred"], 3)
+        self.assertEqual(self.last_retention()["deferred"], 3)
+
     def test_a_hold_added_after_the_plan_stops_the_delete(self):
         ids = self.series()
 

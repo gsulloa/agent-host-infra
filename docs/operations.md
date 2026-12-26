@@ -513,7 +513,8 @@ tags `AgentHostParking=cycle`, `ManagedBy=agent-host-parking`, `Project` and
 `AgentHostInstance`: DLM snapshots, manual ones and other projects' are ignored by
 construction. A role with a snapshot newer than its latest verified one is frozen
 and alerts. At most 20 snapshots are deleted per run, oldest first. It plans twice
-with fresh reads, renews the lock before each delete and rereads each snapshot
+with fresh reads, checks it still owns the lock before each delete (it stops and
+leaves the rest for the next run if a restore is waiting) and rereads each snapshot
 right before deleting it. A reconcile that finds the lock busy skips it, and with
 the triggers off (kill switch) there is no daily retention.
 
@@ -522,7 +523,10 @@ of never deleting the latest verified snapshot does not depend on the Recycle Bi
 
 Dry run: `volume_parking_retention_dry_run = true` plans and records without
 deleting. The last result (what was deleted or would be, kept counts, frozen roles
-and errors) is in the state item:
+and errors) is in the state item. If a run aborts after deleting something, the
+item still records what was deleted, plus an `aborted:<error>` entry in `errors`;
+if it aborts before deleting anything, the item keeps the previous run and the SNS
+alert is the only signal:
 
 ```sh
 aws dynamodb get-item --table-name agent-host-parking --consistent-read --key '{"pk":{"S":"state"},"sk":{"S":"current"}}' --query Item.last_retention
