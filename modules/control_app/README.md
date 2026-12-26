@@ -29,7 +29,8 @@ Start/stop of one instance; `CreateTags` limited to `IdleShutdown` with
 `enabled`/`disabled`; `SendCommand` only on the instance and the three
 documents; read of its own two parameters; decrypt through SSM and Lambda only.
 No `TerminateInstances`, `DeleteTags`, `PutParameter`, `AWS-RunShellScript`,
-`iam:*`. `Describe*` and `GetCommandInvocation` use `*` because they have no
+`iam:*` (only `iam:PassRole` of the Scheduler role to `scheduler.amazonaws.com`,
+and only with volume parking, see #62). `Describe*` and `GetCommandInvocation` use `*` because they have no
 resource-level permissions. No security group, VPC, NAT or EIP is involved.
 
 ## Volume parking (#61)
@@ -42,3 +43,24 @@ The role loses `ec2:StartInstances` and `kms:CreateGrant` and gets a separate
 inline policy (`<name>-control-parking`) with only `states:ListExecutions` and
 `states:StartExecution` on that state machine. With the flag off the role, policies
 and environment are unchanged.
+
+## Volume parking UX (#62)
+
+Behind the same flag (`count`/`merge`, nothing changes with it off):
+
+- `aws_scheduler_schedule_group.parking` (`<name>-parking`): the app creates one
+  one-shot schedule `start-once` in it; no `aws_scheduler_schedule` exists in
+  Terraform.
+- `aws_iam_role.scheduler` and its policy: trust `scheduler.amazonaws.com` limited
+  to this account and the group's schedules; only `states:StartExecution` on the
+  parking state machine.
+- `aws_iam_role_policy.parking_ux` (`<name>-control-parking-ux`): read of the
+  `state`/`history#*` partitions of the parking table, `kms:Decrypt` via DynamoDB,
+  `ec2:DescribeSnapshots`, `scheduler:Create/Get/DeleteSchedule` on `start-*` in
+  the group, `iam:PassRole` of the Scheduler role to the Scheduler service.
+- Eight more Lambda environment keys (`PARKING_TABLE_NAME`, `SCHEDULE_GROUP`,
+  `SCHEDULER_ROLE_ARN`, `SCHEDULE_MAX_DAYS`, `FAST_START_RATE_MIBPS`,
+  `VOLUME_INIT_USD_PER_GIB`, `SNAPSHOT_GB_MONTH_USD`, `READY_EMAIL`).
+- Inputs: `parking_table_name`, `parking_table_arn`, `schedule_max_days`,
+  `fast_start_rate_mibps`, `volume_init_usd_per_gib` (null = price not configured),
+  `snapshot_gb_month_usd`, `ready_email_enabled`.

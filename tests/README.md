@@ -127,12 +127,23 @@ make runtime-check                 # contract tests only
   argv, leftovers by real path and `noclobber`.
 - `host/runtimes/paseo/tests`: fixture-driven activity and health/connect tests.
 
+- Volume parking UX (#62): `tests/static/control_parking_core_test.py` (pure
+  helpers: DataState parser, ETA, view table, error text, schedule validation,
+  costs), `tests/static/control_parking_test.py` (endpoints with fake DynamoDB,
+  Scheduler, Step Functions and EC2), the parking cases of
+  `tests/static/control_app_dom_test.mjs` (phases, ETA, confirmations, schedule,
+  errors, polling), `tests/static/control-parking.bats` (static guards with
+  negatives for the schedule, the Scheduler and app IAM, the flag gating, the PWA
+  and the host unit), `tests/core/ready-notify.bats` (the host ready email) and the
+  parking runs of `modules/control_app/tests/control_app.tftest.hcl`.
+
 ## Fixtures
 
 - `tests/fixtures/runtime-fake`: env-controlled adapter for core tests.
 - `tests/fixtures/paseo/{paseo,paseo-fail}`: fake CLI.
 - `tests/fixtures/secrets/aws`: fake `aws ssm put-parameter` for documented helpers.
-- `tests/fixtures/bin/{aws,systemctl,systemd-run,wall}`: minimal fakes.
+- `tests/fixtures/bin/{aws,sleep,systemctl,systemd-run,wall}`: minimal fakes (`aws` records `sns publish` in
+  `FAKE_AWS_SNS_LOG`; `sleep` returns at once only with `FAKE_SLEEP_LOG` set).
 - `host/runtimes/paseo/fixtures`: anonymized `paseo ls` and daemon-log windows.
 
 ## Not covered here
