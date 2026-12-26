@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
-# Fake AWS CLI for hermetic tests. Only implements the SSM reads the core uses.
+# Fake AWS CLI for hermetic tests. Implements the SSM reads the core uses and
+# records `sns publish` calls in FAKE_AWS_SNS_LOG when set.
 
 set -euo pipefail
+
+if [[ " $* " == *" sns publish "* ]]; then
+	printf '%s\n' "$*" >>"${FAKE_AWS_SNS_LOG:-/dev/null}"
+	exit 0
+fi
 
 command_name=''
 name=''

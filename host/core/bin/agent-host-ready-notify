@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Emails once per boot when the runtime answers healthy after a volume parking
+# restore (#62). Only the host knows that without ssm:SendCommand, and the host
+# can already publish to the alerts topic (notify_once), so no IAM is added.
+#
+# It exits 0 without effects when the DataState tag is absent, malformed, not
+# v1, not from a restore cycle, or older than this boot (a plain reboot). The
+# tag value is validated before use and is never printed or evaluated.
+
+set -euo pipefail
+set -f
+
+# An explicitly empty AGENT_HOST_RUN_AS (tests) must survive common.sh, which
+# would otherwise default it to the agent user.
+run_as=${AGENT_HOST_RUN_AS-agent}
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck disable=SC1091
+# shellcheck source=../lib/common.sh
+source "${script_dir}/../lib/common.sh"
+
+readonly DATA_STATE_RE='^v=1 [A-Za-z0-9 +=._:/@-]{1,252}$'
+readonly CYCLE_RE='^r-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$'
+readonly ISO_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+readonly DEFAULT_TIMEOUT=900
+readonly POLL_SECONDS=10
+readonly STALE_TAG_SECONDS=1800
+
+# Numeric limit of idle.conf, or the default.
+conf_number() {
+	local key=$1 default=$2 value=""
+	value=$(read_kv "${AGENT_HOST_ETC}/idle.conf" "$key" | tr -d '"' || true)
+	if [[ "$value" =~ ^[0-9]{1,5}$ ]]; then
+		printf '%s' "$value"
+	else
+		printf '%s' "$default"
+	fi
+}
+
+healthy() {
+	local probe="${AGENT_HOST_RUNTIME_DIR}/runtime/health.sh"
+	[[ -x "$probe" ]] || return 1
+	if [[ -n "$run_as" ]]; then
+		run_with_timeout 10 runuser -u "$run_as" -- "$probe" >/dev/null 2>&1
+	else
+		run_with_timeout 10 "$probe" >/dev/null 2>&1
+	fi
+}
+
+main() {
+	local conf="${AGENT_HOST_ETC}/idle.conf"
+	[[ -f "$conf" ]] || return 0
+	SNS_TOPIC_ARN=$(read_kv "$conf" SNS_TOPIC_ARN | tr -d '"' || true)
+	[[ -n "$SNS_TOPIC_ARN" ]] || return 0
+
+	local ds
+	ds=$(imds_tag DataState 2>/dev/null || true)
+	[[ "$ds" =~ $DATA_STATE_RE ]] || return 0
+
+	local kv phase="" cycle="" updated=""
+	# Word splitting is intended: the tag was validated and globbing is off (set -f).
+	# shellcheck disable=SC2086
+	for kv in $ds; do
+		case "$kv" in
+		phase=*) phase=${kv#phase=} ;;
+		cycle=*) cycle=${kv#cycle=} ;;
+		updated=*) updated=${kv#updated=} ;;
+		esac
+	done
+	case "$phase" in
+	restore:starting | started) ;;
+	*) return 0 ;; # not a restore that reached the host
+	esac
+	[[ "$cycle" =~ $CYCLE_RE ]] || return 0
+
+	local boot now
+	boot=$(agent_host_boot_time) || return 0
+	if [[ "$updated" =~ $ISO_RE ]] && command -v jq >/dev/null 2>&1; then
+		local updated_epoch
+		updated_epoch=$(jq -rn --arg t "$updated" '$t | fromdateiso8601' 2>/dev/null || true)
+		if [[ "$updated_epoch" =~ ^[0-9]+$ ]] && ((updated_epoch < boot - STALE_TAG_SECONDS)); then
+			return 0 # tag of a previous cycle, e.g. after a plain reboot
+		fi
+	fi
+
+	local timeout waited=0 ok=0
+	timeout=$(conf_number READY_NOTIFY_TIMEOUT "$DEFAULT_TIMEOUT")
+	while true; do
+		if healthy; then
+			ok=1
+			break
+		fi
+		((waited < timeout)) || break
+		sleep "$POLL_SECONDS"
+		waited=$((waited + POLL_SECONDS))
+	done
+
+	now=$(agent_host_now)
+	if [[ "$ok" == 1 ]]; then
+		if [[ "$AGENT_HOST_DRY_RUN" == 1 ]]; then
+			log info "dry-run: would notify ready"
+			return 0
+		fi
+		notify_once "ready-${boot}" "Agent host listo: el runtime respondió sano $((now - boot))s después del arranque (ciclo ${cycle})."
+	else
+		if [[ "$AGENT_HOST_DRY_RUN" == 1 ]]; then
+			log info "dry-run: would notify not ready"
+			return 0
+		fi
+		notify_once "notready-${boot}" "Agent host encendido, pero el runtime no respondió sano en ${timeout}s (ciclo ${cycle}). Revisa make status."
+	fi
+}
+
+main "$@"

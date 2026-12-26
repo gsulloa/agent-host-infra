@@ -214,3 +214,43 @@ pwa_ok() {
 	mutate "$BATS_TEST_TMPDIR/app.js" 'Intl.DateTimeFormat().resolvedOptions().timeZone' '"UTC"'
 	run ! pwa_ok "$html" "$BATS_TEST_TMPDIR/app.js"
 }
+
+# The ready notifier is a non-blocking unit that only publishes through notify_once.
+unit_ok() {
+	local unit=$1
+	grep -qx 'Type=simple' "$unit" || return 1
+	grep -qx 'After=agent-host-runtime.service network-online.target' "$unit" || return 1
+	grep -qx 'WantedBy=multi-user.target' "$unit" || return 1
+	! grep -qE '^(Before|Requires|BindsTo|PartOf)=' "$unit" || return 1
+}
+
+@test "the ready notifier is a non-blocking unit that only publishes through notify_once" {
+	local unit=host/core/systemd/agent-host-ready-notify.service
+	local script=host/core/bin/agent-host-ready-notify
+	unit_ok "$unit"
+	[ -x "$script" ]
+
+	cp "$unit" "$BATS_TEST_TMPDIR/u.service"
+	mutate "$BATS_TEST_TMPDIR/u.service" 'Type=simple' 'Type=oneshot'
+	run ! unit_ok "$BATS_TEST_TMPDIR/u.service"
+
+	cp "$unit" "$BATS_TEST_TMPDIR/u.service"
+	mutate "$BATS_TEST_TMPDIR/u.service" 'Wants=network-online.target' 'Wants=network-online.target
+Before=agent-host-runtime.service'
+	run ! unit_ok "$BATS_TEST_TMPDIR/u.service"
+
+	grep -q 'agent-host-ready-notify.service' host/core/provision
+	grep -q 'systemctl enable agent-host-ready-notify.service' host/core/provision
+	run ! grep -rq 'agent-host-ready-notify' host/runtimes
+	grep -q 'notify_once "ready-' "$script"
+	run ! grep -nE 'aws_cli|aws (ec2|ssm|s3|sns)|(^|[^a-z_])eval([^a-z_]|$)' "$script"
+	run ! grep -nE 'echo .*\$ds|printf .*\$ds' "$script"
+}
+
+@test "no new IAM on the host" {
+	run ! grep -nE 'scheduler:|states:|dynamodb:' modules/host/iam.tf
+	local block
+	block=$(awk '/sid += "PublishAgentHostAlerts"/ { f = 1 } f { print } f && /^  }$/ { exit }' modules/host/iam.tf)
+	grep -qF 'actions   = ["sns:Publish"]' <<<"$block"
+	grep -qF 'resources = [aws_sns_topic.alerts.arn]' <<<"$block"
+}

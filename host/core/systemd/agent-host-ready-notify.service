@@ -1,0 +1,14 @@
+[Unit]
+Description=Email once when the runtime becomes healthy after a volume parking restore
+After=agent-host-runtime.service network-online.target
+Wants=network-online.target
+
+[Service]
+# simple, not oneshot: multi-user.target must not wait for this probe.
+Type=simple
+ExecStart=/opt/agent-host/core/bin/agent-host-ready-notify
+TimeoutStopSec=10
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
