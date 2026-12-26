@@ -71,7 +71,8 @@ resource "aws_instance" "host" {
     # stale copy or, after an import, an empty list, and encrypted/kms_key_id
     # are ForceNew. ebs_block_device is never configured here; ignoring it keeps
     # volumes attached outside Terraform from showing as drift.
-    ignore_changes = [ami, user_data, tags["IdleShutdown"], associate_public_ip_address, root_block_device, ebs_block_device]
+    # DataState is written by the volume parking Step Function (#60).
+    ignore_changes = [ami, user_data, tags["IdleShutdown"], tags["DataState"], associate_public_ip_address, root_block_device, ebs_block_device]
   }
 }
 
