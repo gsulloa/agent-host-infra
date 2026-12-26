@@ -274,6 +274,7 @@ def _inspect(event):
         snaps = awsio.describe_all(ec2.describe_snapshots, "Snapshots", OwnerIds=["self"], Filters=[
             {"Name": f"tag:{core.TAG_INSTANCE}", "Values": [cfg["instance_id"]]},
             {"Name": f"tag:{core.TAG_PROJECT}", "Values": [cfg["project"]]},
+            {"Name": f"tag:{core.TAG_PARKING}", "Values": [core.PARKING_VALUE]},
             {"Name": "status", "Values": ["completed"]}])
         by_role = {role: [s for s in snaps if core.tags_of(s).get(core.TAG_ROLE) == role] for role in core.ROLES}
         plan = core.plan_restore(instance, attached, live, by_role, sizes=sizes, rate=cycle["rate"],

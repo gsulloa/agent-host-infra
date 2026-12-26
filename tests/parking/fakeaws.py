@@ -545,7 +545,7 @@ class FakeWorld:
                 "StartTime": T0 - timedelta(hours=1), "VolumeSize": self.volumes[vid]["Size"], "Encrypted": True,
                 "KmsKeyId": KMS, "OwnerId": "123456789012", "duration": 0, "fails": False,
                 "version": self.versions[vid],
-                "Tags": role_tags(role, AgentHostCycle="p-previous", AgentHostVerified="p-previous",
+                "Tags": role_tags(role, ManagedBy="agent-host-parking", AgentHostCycle="p-previous", AgentHostVerified="p-previous",
                                   AgentHostParking="cycle", AgentHostStopRef=core.iso(T0 - timedelta(hours=2)))}
             self.volumes.pop(vid)
         self.instance["mappings"].clear()
