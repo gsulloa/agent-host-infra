@@ -17,7 +17,12 @@ from unittest import mock
 from tests.parking.builders import CONFIG, INSTANCE, KMS, T0, role_tags
 
 MUTATING = ("create_volume", "delete_volume", "attach_volume", "detach_volume", "create_snapshot",
-            "start_instances")
+            "start_instances", "delete_snapshot")
+# What the retention role's IAM policy requires of a snapshot (iam_retention.tf, checked by a bats test):
+# these tags equal these values, AgentHostVerified exists and AgentHostRetain does not.
+RETENTION_IAM_EQUALS = {"Project": "agent-host", "ManagedBy": "agent-host-parking", "AgentHostParking": "cycle",
+                        "AgentHostInstance": INSTANCE, "AgentHostRole": ("root", "data")}
+RETENTION_IAM_TAGS = tuple(RETENTION_IAM_EQUALS) + ("AgentHostVerified", "AgentHostRetain")
 SNAPSHOT_SECONDS = 150
 VOLUME_CREATE_SECONDS = 12
 DETACH_SECONDS = 8
@@ -195,6 +200,12 @@ class FakeWorld:
         self.violations = []
         self.sns = []
         self.deleted = []
+        self.deleted_snapshots = []
+        self.recycle_bin = []
+        self.ever_verified = {role: set() for role in core.ROLES}
+        self.enforce_retention_iam = True
+        self.page_size = 0
+        self.current_lambda = None
         self.executions = {}
         self.current_execution = None
         self.ssm = {"/agent-host/config/root_volume_gb": "30", "/agent-host/config/data_volume_gb": "100",
@@ -236,7 +247,8 @@ class FakeWorld:
                "DATA_VOLUME_NAME": "agent-host-data", "ROOT_SIZE_PARAM": "/agent-host/config/root_volume_gb",
                "DATA_SIZE_PARAM": "/agent-host/config/data_volume_gb",
                "ENABLED_PARAM": "/agent-host/config/volume_parking", "TABLE_NAME": "agent-host-parking",
-               "DEFAULT_INIT_RATE": "0"}
+               "DEFAULT_INIT_RATE": "0", "KEEP_LAST": "3", "KEEP_DAILY_DAYS": "7", "MAX_DELETES": "20",
+               "RETENTION_DRY_RUN": "0"}
         self.logs = io.StringIO()
         patches = [mock.patch.dict(os.environ, env), mock.patch.object(awsio, "now", self.now),
                    mock.patch("sys.stdout", self.logs)]
@@ -249,8 +261,10 @@ class FakeWorld:
 
     def _call(self, service, method, args):
         index = len(self.journal)
+        lock = self.table.items.get(("lock", "lock")) or {}
         self.journal.append({"i": index, "service": service, "method": method, "exec": self.current_execution,
-                             "args": args})
+                             "lambda": self.current_lambda, "lock_owner": lock.get("owner"),
+                             "lock_action": lock.get("action"), "args": args})
         for cb in list(self.callbacks):
             if cb["method"] == method and cb["seen"] == cb["nth"]:
                 cb["fn"](self)
@@ -389,6 +403,8 @@ class FakeWorld:
                 ok = any(a["InstanceId"] in wanted for a in resource.get("Attachments", []))
             elif name == "status":
                 ok = resource.get("State") in wanted
+            elif name == "snapshot-id":
+                ok = resource.get("SnapshotId") in wanted
             else:
                 raise AssertionError(f"unsupported filter {name}")
             if not ok:
@@ -406,7 +422,7 @@ class FakeWorld:
             vols = list(self.volumes.values())
         return {"Volumes": [self._public_volume(v) for v in vols if self._match(v, Filters)]}
 
-    def ec2_describe_snapshots(self, SnapshotIds=None, OwnerIds=None, Filters=None, **kw):
+    def ec2_describe_snapshots(self, SnapshotIds=None, OwnerIds=None, Filters=None, NextToken=None, **kw):
         self._tick()
         if SnapshotIds is not None:
             if any(s not in self.snapshots for s in SnapshotIds):
@@ -414,8 +430,56 @@ class FakeWorld:
             snaps = [self.snapshots[s] for s in SnapshotIds]
         else:
             snaps = list(self.snapshots.values())
-        return {"Snapshots": [self._public_snapshot(s) for s in snaps if self._match(s, Filters)]}
+        found = [self._public_snapshot(s) for s in snaps if self._match(s, Filters)]
+        if not self.page_size:
+            return {"Snapshots": found}
+        start = int(NextToken or 0)
+        page = {"Snapshots": found[start:start + self.page_size]}
+        if start + self.page_size < len(found):
+            page["NextToken"] = str(start + self.page_size)
+        return page
 
+    def ec2_delete_snapshot(self, SnapshotId):
+        self._tick()
+        snap = self.snapshots.get(SnapshotId)
+        if snap is None:
+            raise err("InvalidSnapshot.NotFound", "delete_snapshot")
+        tags = core.tags_of(snap)
+        if self.enforce_retention_iam and not self._retention_iam_allows(tags):
+            raise err("UnauthorizedOperation", "delete_snapshot")
+        self._check_snapshot_deletion(snap, tags)
+        self.snapshots.pop(SnapshotId)
+        entry = {"snapshot_id": SnapshotId, "role": tags.get(core.TAG_ROLE), "at": self.clock}
+        self.deleted_snapshots.append(entry)
+        if tags.get(core.TAG_PARKING) == "cycle":  # the Recycle Bin rule matches by this tag
+            self.recycle_bin.append({**entry, "snapshot": snap})
+        return {}
+
+    @staticmethod
+    def _retention_iam_allows(tags):
+        for key, wanted in RETENTION_IAM_EQUALS.items():
+            allowed = wanted if isinstance(wanted, tuple) else (wanted,)
+            if tags.get(key) not in allowed:
+                return False
+        return "AgentHostVerified" in tags and "AgentHostRetain" not in tags
+
+    def _check_snapshot_deletion(self, snap, tags):
+        """I6-I9: retention never removes the last verified, an unverified or in-use snapshot."""
+        sid, role = snap["SnapshotId"], tags.get(core.TAG_ROLE)
+        if snap["State"] != "completed" or core.TAG_VERIFIED not in tags:
+            self.violations.append(f"I7: {sid} deleted without being completed and verified")
+        if any(v.get("SnapshotId") == sid for v in self.volumes.values()):
+            self.violations.append(f"I8: {sid} deleted while a volume was created from it")
+        newer = [s for s in self.snapshots.values() if s["SnapshotId"] != sid
+                 and core.tags_of(s).get(core.TAG_ROLE) == role and core.TAG_VERIFIED in core.tags_of(s)
+                 and s["State"] == "completed" and s["StartTime"] > snap["StartTime"]]
+        if core.TAG_VERIFIED in tags and not newer:
+            self.violations.append(f"I6: {sid} was the newest verified {role} snapshot")
+        if self.current_lambda is not None:
+            lock = self.table.items.get(("lock", "lock")) or {}
+            if (self.current_lambda != "retention" or lock.get("owner") != self.current_execution
+                    or lock.get("action") != "reconcile"):
+                self.violations.append(f"I9: {sid} deleted outside the reconcile retention step")
     def ec2_create_tags(self, Resources, Tags):
         for rid in Resources:
             target = (self.instance if rid.startswith("i-") else self.volumes.get(rid) or self.snapshots.get(rid))
@@ -526,6 +590,11 @@ class FakeWorld:
         """I2: each role keeps a live volume or a verified snapshot holding the newest data."""
         self._tick()
         for role in core.ROLES:
+            verified_now = {s["SnapshotId"] for s in self.snapshots.values()
+                            if self.role_of(s) == role and core.TAG_VERIFIED in core.tags_of(s)}
+            self.ever_verified[role] |= verified_now
+            if self.ever_verified[role] and not verified_now:
+                self.violations.append(f"I6: no verified {role} snapshot is left")
             newest = self.max_version[role]
             live = any(self.role_of(v) == role and self.versions[v["VolumeId"]] == newest
                        for v in self.volumes.values())

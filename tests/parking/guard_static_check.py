@@ -9,7 +9,7 @@ Required, inside guard._delete_verified_volume and in this order:
   -> update_item(ConditionExpression=...COND_LOCK_DELETE)
   -> evaluate_guard(...) again -> if <result>: raise GuardRejected
   -> the one *.delete_volume(...) call in the whole directory.
-Nothing else may call delete_volume or delete_snapshot, and only handler may
+Nothing else may call delete_volume, nothing but retention.py may call delete_snapshot, and only handler may
 call _delete_verified_volume.
 """
 import ast
@@ -40,8 +40,10 @@ def check(directory):
     trees = {f.name: ast.parse(f.read_text(), filename=str(f)) for f in files}
     deletes = [(n, c.lineno) for n, t in trees.items() for c in calls_named(t, attr="delete_volume")]
     for name, tree in trees.items():
+        if name == "retention.py":  # the one allowed caller; retention_static_check.py covers its detail
+            continue
         for _ in calls_named(tree, attr="delete_snapshot"):
-            errors.append(f"{name}: delete_snapshot is not allowed")
+            errors.append(f"{name}: delete_snapshot is not allowed outside retention.py")
     if len(deletes) != 1:
         errors.append(f"expected exactly one delete_volume call, found {len(deletes)}: {deletes}")
     guard = trees.get("guard.py")

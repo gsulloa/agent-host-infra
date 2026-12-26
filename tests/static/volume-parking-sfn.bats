@@ -161,7 +161,7 @@ parking_gated() {
 
 @test "no parking role can delete snapshots" {
 	run ! grep -rq 'ec2:DeleteSnapshot' modules/parking lambda/parking --exclude-dir=tests --exclude-dir=.terraform
-	run ! grep -rq 'delete_snapshot' lambda/parking
+	run ! grep -rq 'delete_snapshot' lambda/parking --exclude=retention.py --exclude-dir=__pycache__
 }
 
 @test "every parking resource sits behind enable_volume_parking" {
