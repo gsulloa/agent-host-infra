@@ -12,7 +12,7 @@ setup() {
  chmod +x "$TEST_TMP/bin/"*
  export PATH="$TEST_TMP/bin:$PATH"
  CLI="$REPO_ROOT/bin/agent-host"
- unset SETUP_AWS_MODE SETUP_INSTANCE_STATE SETUP_SSM_PING SETUP_SEND_MODE SETUP_EC2_MODE SETUP_AWS_ERROR_FORMAT
+ unset SETUP_AWS_MODE SETUP_INSTANCE_STATE SETUP_SSM_PING SETUP_SEND_MODE SETUP_EC2_MODE SETUP_AWS_ERROR_FORMAT SETUP_PARKING SETUP_RESTORE_RUNNING SETUP_SFN_START SETUP_SFN_LIST SETUP_SFN_POLLS SETUP_SFN_STATUS SETUP_SFN_OUTCOME SETUP_DATA_STATES SETUP_DATA_STATE_RAW
  unset SETUP_HANDOFF_CAP SETUP_HANDOFF_OUT SETUP_HANDOFF_STATUS
  unset AGENT_HOST_HANDOFF_REPO AGENT_HOST_HANDOFF_BRANCH AGENT_HOST_HANDOFF_BRIEF AGENT_HOST_HANDOFF_PROVIDER AGENT_HOST_HANDOFF_HOLD AGENT_HOST_HANDOFF_TITLE
  ORIGIN="$TEST_TMP/origin.git"
@@ -184,6 +184,14 @@ assert_untouched() {
  chmod +x "$ORIGIN/hooks/pre-receive"
  run_cli
  [ "$status" -eq 0 ]
+}
+
+@test "handoff with volume parking restores through the state machine" {
+ export SETUP_INSTANCE_STATE=stopped SETUP_PARKING=on
+ run --separate-stderr "$CLI" handoff --repo-dir "$WORK" --brief "$BRIEF"
+ [ "$status" -eq 0 ]
+ run ! grep -q start-instances "$AWS_CALLS"
+ [ "$(jq -c 'select(index("start-execution"))' "$AWS_CALLS" | wc -l | tr -d ' ')" -eq 1 ]
 }
 
 @test "stopped host: starts, probes, holds and hands off in order" {

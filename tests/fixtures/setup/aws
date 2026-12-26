@@ -14,6 +14,12 @@ mode = os.environ.get('SETUP_AWS_MODE', 'default')
 fmt = os.environ.get('SETUP_AWS_ERROR_FORMAT', 'legacy')
 RAW = 'RAW_AWS_TEXT_726'
 started = Path(os.environ['AWS_CALLS'] + '.started')
+PARKING = os.environ.get('SETUP_PARKING', 'off')
+SM = 'arn:aws:states:us-east-1:123456789012:stateMachine:agent-host-parking'
+EXEC = 'arn:aws:states:us-east-1:123456789012:execution:agent-host-parking:'
+FLAG = '/agent-host/config/volume_parking'
+ARN_PARAM = '/agent-host/config/parking_state_machine_arn'
+polls = Path(os.environ['AWS_CALLS'] + '.polls')
 
 
 def error_line(code, operation, message=RAW):
@@ -24,6 +30,28 @@ def error_line(code, operation, message=RAW):
 def aws_fail(code, operation, rc=254, message=RAW):
     sys.stderr.write(('\n' if fmt == 'v2' else '') + error_line(code, operation, message))
     sys.exit(rc)
+
+
+def poll_count():
+    return int(polls.read_text()) if polls.exists() else 0
+
+
+def poll_target():
+    return int(os.environ.get('SETUP_SFN_POLLS') or 2)
+
+
+def data_state():
+    """DataState tag value as the restore progresses, or 'None' without parking."""
+    if 'SETUP_DATA_STATE_RAW' in os.environ:
+        return os.environ['SETUP_DATA_STATE_RAW']
+    if PARKING == 'off':
+        return 'None'
+    phases = (os.environ.get('SETUP_DATA_STATES')
+              or 'restore:waiting,restore:creating,restore:attaching,restore:starting,started').split(',')
+    base = 'progress=0 since=2026-12-26T10:00:00Z updated=2026-12-26T10:00:00Z cycle=r-20261226T100000Z-1a2b3c'
+    if os.environ.get('SETUP_SFN_STATUS') == 'FAILED' and poll_count() >= poll_target():
+        return f'v=1 phase=failed {base} at=restore:creating err=create_failed'
+    return f'v=1 phase={phases[min(poll_count(), len(phases) - 1)]} {base}'
 
 
 def effective_state():
@@ -80,12 +108,61 @@ if 'get-document' in args:
         if mode == 'document':
             doc['properties']['linux']['commands'] = 'script /tmp/capture'
     print(json.dumps({'Name': name, 'DocumentType': 'Session', 'Content': json.dumps(doc)}))
+elif 'get-parameters' in args:
+    names = []
+    for item in args[args.index('--names') + 1:]:
+        if item.startswith('--'):
+            break
+        names.append(item)
+    if PARKING == 'denied':
+        aws_fail('AccessDeniedException', 'GetParameters')
+    if PARKING == 'garbage':
+        print('not-json')
+        sys.exit(0)
+    values = {}
+    if PARKING in ('on', 'paused', 'on-no-arn', 'on-bad-arn'):
+        values[FLAG] = 'disabled' if PARKING == 'paused' else 'enabled'
+    if PARKING in ('on', 'paused'):
+        values[ARN_PARAM] = SM
+    if PARKING == 'on-bad-arn':
+        values[ARN_PARAM] = 'arn:aws:states:us-east-1:123456789012:execution:x:y'
+    print(json.dumps({'Parameters': [{'Name': n, 'Value': values[n]} for n in names if n in values],
+                      'InvalidParameters': [n for n in names if n not in values]}))
+elif 'list-executions' in args:
+    if os.environ.get('SETUP_SFN_LIST') == 'denied':
+        aws_fail('AccessDeniedException', 'ListExecutions')
+    running = os.environ.get('SETUP_RESTORE_RUNNING')
+    print(json.dumps({'executions': [{'name': running, 'executionArn': EXEC + running, 'status': 'RUNNING'}]
+                      if running else []}))
+elif 'start-execution' in args:
+    if os.environ.get('SETUP_SFN_START') == 'denied':
+        aws_fail('AccessDeniedException', 'StartExecution')
+    print(EXEC + args[args.index('--name') + 1])
+elif 'describe-execution' in args:
+    count = poll_count() + 1
+    polls.write_text(str(count))
+    if count < poll_target():
+        print(json.dumps({'status': 'RUNNING'}))
+        sys.exit(0)
+    status = os.environ.get('SETUP_SFN_STATUS') or 'SUCCEEDED'
+    arn = args[args.index('--execution-arn') + 1]
+    outcome = 'started' if arn.endswith('restore-cli-owner') else (os.environ.get('SETUP_SFN_OUTCOME') or 'started')
+    output = {'schema': 1, 'action': 'restore', 'outcome': outcome}
+    if outcome == 'already_in_progress':
+        output['owner_execution'] = EXEC + 'restore-cli-owner'
+        polls.unlink()
+    elif status == 'SUCCEEDED' and outcome in ('started', 'already_running'):
+        started.write_text('1')
+    print(json.dumps({'status': status, 'output': json.dumps(output)}))
 elif 'start-instances' in args:
     started.write_text('1')
 elif 'describe-instances' in args:
     if os.environ.get('SETUP_EC2_MODE') == 'denied':
         aws_fail('UnauthorizedOperation', 'DescribeInstances')
-    print(effective_state())
+    if any('DataState' in a for a in args):
+        print(data_state())
+    else:
+        print(effective_state())
 elif 'describe-instance-information' in args:
     print(os.environ.get('SETUP_SSM_PING', 'Online'))
 elif 'send-command' in args:

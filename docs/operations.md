@@ -22,6 +22,9 @@ and `HEALTH_INTERVAL` is 0..300 seconds. Leading zeroes are normalized as decima
 make that startup wait fail; zero interval removes its delay. Empty explicit values use the defaults
 180/60/5. Invalid syntax or excessive values stop the CLI before any AWS call;
 shell or arithmetic expressions are never accepted as timing settings.
+`RESTORE_TIMEOUT` (0..86400 seconds, default 2700) and `RESTORE_POLL_INTERVAL`
+(0..300 seconds, default 10) follow the same rules and only matter with volume
+parking (see Start and stop).
 
 ## Start and stop
 
@@ -34,6 +37,26 @@ make status        # EC2 state, runtime, health, watcher state, cost
 
 `up` is idempotent. SSM `Online` is waited up to 180 s and health up to 60
 attempts of 5 s. A stopped instance still bills EBS and snapshots.
+
+With volume parking (#58) deployed, `up` (and `setup` and `handoff`, which start
+the host the same way) does not call `StartInstances`. On every start the CLI reads
+`/agent-host/config/volume_parking` and
+`/agent-host/config/parking_state_machine_arn` from SSM. If the first parameter
+exists, whatever its value (a value other than `enabled` only pauses park and
+reconcile, #60), the CLI starts a `restore-cli-*` execution of the parking state
+machine, or follows a `restore-*` execution already running, prints the `DataState`
+phases (`restore:creating`, `restore:attaching`, ...) as they change, and then
+waits for SSM and health as usual. If the mode cannot be read or the ARN is
+invalid, nothing is started. The wait is bounded by `RESTORE_TIMEOUT` (2700 s covers
+the worst case of #60); on expiry the execution keeps running in AWS and a new
+`make up` follows it. A failed restore reports its phase and code, leaves the
+volumes in place and sends an SNS alert. `make status` prints a `data:` line with
+the current phase when the tag is present. A host started from the console skips the
+state machine and has no data volume: see Recovery.
+
+Operator permissions with parking: `ssm:GetParameters` on both parameters,
+`states:StartExecution` and `states:ListExecutions` on the state machine,
+`states:DescribeExecution` on its executions and `ec2:DescribeInstances`.
 
 ## Idle shutdown
 
