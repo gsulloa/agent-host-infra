@@ -179,3 +179,38 @@ flag_ok() {
 	run ! grep -E '^\s*volume_init_usd_per_gib' envs/prod/terraform.tfvars
 	grep -q 'default     = null' <(tf_block envs/prod/variables.tf 'variable "volume_init_usd_per_gib"')
 }
+
+# The PWA ids of the parking UX exist in the HTML and are used by the script.
+pwa_ok() {
+	local html=$1 js=$2 id
+	grep -q 'datetime-local' "$html" || return 1
+	grep -qF 'Intl.DateTimeFormat().resolvedOptions().timeZone' "$js" || return 1
+	for id in steps-start steps-stop phase-progress eta fast-wrap fast-toggle fast-note parking-error \
+		parking-error-title parking-error-detail retry-start reconcile-btn card-schedule schedule-current \
+		schedule-form schedule-at schedule-fast schedule-create schedule-cancel schedule-note card-data \
+		data-state last-backup data-size root-size cycle-cost last-cycle-cost parked-monthly ready-email; do
+		grep -q "id=\"$id\"" "$html" || return 1
+		grep -q "\"$id\"" "$js" || return 1
+	done
+	for id in restoring attaching booting waiting_host ready stopping backing_up parked; do
+		grep -q "id=\"step-$id\"" "$html" || return 1
+	done
+	! grep -nE 'innerHTML|outerHTML|insertAdjacentHTML|localStorage|sessionStorage|https?://' "$js" >/dev/null || return 1
+}
+
+@test "new PWA code keeps the injection and storage rules" {
+	local html=lambda/control/static/index.html js=lambda/control/static/app.js
+	pwa_ok "$html" "$js"
+	run ! grep -nE '\sstyle=|\son[a-z]+=|https?://' "$html"
+	version=$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' lambda/control/app.py)
+	[ "$version" = 5 ]
+	grep -q "const CACHE = \"ah-v${version}\";" lambda/control/static/sw.js
+
+	cp "$js" "$BATS_TEST_TMPDIR/app.js"
+	mutate "$BATS_TEST_TMPDIR/app.js" 'text("eta", message);' 'el("eta").innerHTML = message;'
+	run ! pwa_ok "$html" "$BATS_TEST_TMPDIR/app.js"
+
+	cp "$js" "$BATS_TEST_TMPDIR/app.js"
+	mutate "$BATS_TEST_TMPDIR/app.js" 'Intl.DateTimeFormat().resolvedOptions().timeZone' '"UTC"'
+	run ! pwa_ok "$html" "$BATS_TEST_TMPDIR/app.js"
+}

@@ -21,7 +21,7 @@ import ops
 import parking
 from botocore.exceptions import BotoCoreError, ClientError
 
-APP_VERSION = "4"
+APP_VERSION = "5"
 
 MAX_BODY_BYTES = 1024
 HOST_CACHE_SECONDS = 10

@@ -58,17 +58,44 @@ function makeElement(id) {
 }
 
 // Builds a fresh environment, runs app.js and waits for init() to settle.
-async function boot({ pinned = false, confirmAnswer = true, pinStatus = 200 } = {}) {
+async function boot({
+  pinned = false,
+  confirmAnswer = true,
+  pinStatus = 200,
+  parking = null, // the volume_parking block of /api/status; null is the legacy app
+  parkingInfo = null, // body of GET /api/parking
+  status = {}, // shallow overrides of the /api/status body
+  scheduleReply = { status: 201, data: {} },
+} = {}) {
   const elements = {};
   const docListeners = {};
+  const clock = { offsetMs: 0 };
+  // Date with a movable "now" so tests can let minutes pass.
+  class FakeDate extends Date {
+    constructor(...args) {
+      if (args.length === 0) {
+        super(Date.now() + clock.offsetMs);
+      } else {
+        super(...args);
+      }
+    }
+
+    static now() {
+      return Date.now() + clock.offsetMs;
+    }
+  }
   const server = {
     pinned,
     pinStatus,
+    parking,
+    parkingInfo,
+    scheduleReply,
     calls: [],
     held: {}, // "METHOD /path" -> release function holder (one-shot)
   };
   const confirms = [];
   const timers = new Map();
+  const delays = [];
   let nextTimer = 1;
 
   const getElement = (id) => {
@@ -102,6 +129,8 @@ async function boot({ pinned = false, confirmAnswer = true, pinStatus = 200 } = 
     cost: { hourly_usd: 0.0821, session_usd: 0.01, ebs_monthly_usd_estimate: 3.2, pin_daily_usd: 1.97 },
     limits: { max_uptime_hours: 8, max_hold_hours: 8 },
     server_now: 0,
+    ...status,
+    ...(server.parking === null ? {} : { volume_parking: server.parking }),
   });
   const hostBody = () => ({
     health: "healthy",
@@ -136,6 +165,19 @@ async function boot({ pinned = false, confirmAnswer = true, pinStatus = 200 } = 
       };
     } else if (key === "POST /api/hold") {
       data = {};
+    } else if (key === "GET /api/parking" && server.parkingInfo !== null) {
+      data = server.parkingInfo;
+    } else if (key === "POST /api/start") {
+      status = 202;
+      data = { state: "stopped", phase: "restore:requested", restore: "started" };
+    } else if (key === "PUT /api/schedule") {
+      status = server.scheduleReply.status;
+      data = server.scheduleReply.data;
+    } else if (key === "DELETE /api/schedule") {
+      data = { schedule: null };
+    } else if (key === "POST /api/reconcile") {
+      status = 202;
+      data = { reconcile: "started" };
     } else {
       status = 404;
     }
@@ -158,9 +200,10 @@ async function boot({ pinned = false, confirmAnswer = true, pinStatus = 200 } = 
   }
 
   const window = {
-    setTimeout(fn) {
+    setTimeout(fn, ms) {
       const id = nextTimer++;
       timers.set(id, fn);
+      delays.push(ms);
       return id;
     },
     clearTimeout(id) {
@@ -179,7 +222,8 @@ async function boot({ pinned = false, confirmAnswer = true, pinStatus = 200 } = 
     window,
     navigator: {},
     fetch: fakeFetch,
-    Date,
+    Date: FakeDate,
+    Intl,
     Number,
     String,
     JSON,
@@ -196,11 +240,14 @@ async function boot({ pinned = false, confirmAnswer = true, pinStatus = 200 } = 
     server,
     confirms,
     timers,
+    delays,
+    clock,
     getElement,
     toggle,
     hold,
     pinCalls: () => server.calls.filter((c) => c[0] === "PUT" && c[1] === "/api/pin"),
     holdCalls: () => server.calls.filter((c) => c[0] === "POST" && c[1] === "/api/hold"),
+    callsTo: (method, route) => server.calls.filter((c) => c[0] === method && c[1] === route),
     // Like a browser: the checkbox flips first, then "change" fires.
     clickToggle() {
       toggle.checked = !toggle.checked;
@@ -305,6 +352,226 @@ test("the visible version matches APP_VERSION", async () => {
   const expected = /^APP_VERSION = "([^"]+)"/m.exec(APP_PY)[1];
   const env = await boot({ pinned: false });
   assert.equal(env.getElement("version").textContent, expected);
+});
+
+
+// --- volume parking (#62) ---------------------------------------------------------
+
+const block = (overrides = {}) => ({
+  phase: "parked",
+  progress: 100,
+  flow: "idle",
+  step: "parked",
+  since: 1,
+  updated: 1,
+  cycle: "p-20261226T100000Z-1a2b3c",
+  eta_s: null,
+  eta_basis: "none",
+  eta_samples: 0,
+  overdue: false,
+  stale: false,
+  can_start: true,
+  start_preempts_park: false,
+  error: null,
+  poll_after_s: 30,
+  ...overrides,
+});
+const stopped = { phase: "stopped", ssm: { ping: "Offline" }, instance: { id: "i-0123456789abcdef0", state: "stopped", launch_time: null, uptime_seconds: null } };
+const info = (overrides = {}) => ({
+  data_state: { phase: "parked", label_key: "parked", updated: 1 },
+  last_backup: { at: 1766744100, data: { snapshot_gib: 41.3, volume_gb: 100 }, root: { snapshot_gib: 4.1, volume_gb: 30 } },
+  cost: {
+    session: { compute_usd: null, volumes_usd: null, fast_start_usd: null, total_usd: null },
+    last_cycle: { hours: 5.2, total_usd: 0.5 },
+    parked_monthly_usd_estimate: 2.27,
+  },
+  fast_start: { rate_mibps: 300, snapshot_gib: 45.4, usd_per_gib: null, estimated_usd: null },
+  schedule: null,
+  schedule_limits: { min_lead_s: 120, max_days: 7 },
+  ready_email: true,
+  ...overrides,
+});
+const localInput = (date) => {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+};
+
+test("restore phases show the step, ETA and a disabled start button", async () => {
+  const env = await boot({
+    status: stopped,
+    parking: block({ phase: "restore:creating", step: "restoring", flow: "start", eta_s: 95, eta_basis: "history", eta_samples: 4, can_start: false, poll_after_s: 5 }),
+    parkingInfo: info(),
+  });
+  assert.equal(env.getElement("phase").textContent, "Restaurando discos");
+  assert.equal(env.getElement("step-restoring").dataset.state, "active");
+  assert.equal(env.getElement("step-attaching").dataset.state, "pending");
+  assert.equal(env.getElement("steps-start").hidden, false);
+  assert.equal(env.getElement("steps-stop").hidden, true);
+  const eta = env.getElement("eta");
+  assert.equal(eta.hidden, false);
+  assert.ok(eta.textContent.includes("≈") && eta.textContent.includes("4 ciclos"), eta.textContent);
+  assert.equal(env.getElement("primary-btn").disabled, true);
+  assert.equal(env.getElement("primary-btn").textContent, "Encendiendo…");
+});
+
+test("backing up shows the real percentage and lets the user start with a confirmation", async () => {
+  const backing = block({ phase: "park:snapshotting", step: "backing_up", flow: "stop", progress: 42, start_preempts_park: true, poll_after_s: 15, eta_s: 480, eta_basis: "progress" });
+  const env = await boot({ status: stopped, parking: backing, parkingInfo: info() });
+  assert.equal(env.getElement("phase").textContent, "Respaldando 42 %");
+  assert.equal(env.getElement("phase-progress").value, 42);
+  assert.equal(env.getElement("phase-progress").hidden, false);
+  assert.equal(env.getElement("step-stopping").dataset.state, "done");
+  assert.equal(env.getElement("step-backing_up").dataset.state, "active");
+  assert.equal(env.getElement("primary-btn").textContent, "Encender");
+  env.getElement("primary-btn").dispatch("click");
+  await flush();
+  assert.ok(env.confirms[0].includes("cancela"), env.confirms[0]);
+  assert.deepEqual(env.callsTo("POST", "/api/start").map((c) => c[2]), [{ fast: false }]);
+
+  const declined = await boot({ status: stopped, parking: backing, parkingInfo: info(), confirmAnswer: false });
+  declined.getElement("primary-btn").dispatch("click");
+  await flush();
+  assert.equal(declined.confirms.length, 1);
+  assert.equal(declined.callsTo("POST", "/api/start").length, 0);
+});
+
+test("fast start sends fast:true and shows the cost or the missing price", async () => {
+  const priced = await boot({
+    status: stopped,
+    parking: block(),
+    parkingInfo: info({ fast_start: { rate_mibps: 300, snapshot_gib: 45.4, usd_per_gib: 0.01, estimated_usd: 0.45 } }),
+  });
+  assert.equal(priced.getElement("fast-wrap").hidden, false);
+  const toggle = priced.getElement("fast-toggle");
+  toggle.checked = true;
+  toggle.dispatch("change");
+  await flush();
+  assert.ok(priced.getElement("fast-note").textContent.includes("$0.45"), priced.getElement("fast-note").textContent);
+  priced.getElement("primary-btn").dispatch("click");
+  await flush();
+  assert.deepEqual(priced.callsTo("POST", "/api/start").map((c) => c[2]), [{ fast: true }]);
+
+  const unpriced = await boot({ status: stopped, parking: block(), parkingInfo: info() });
+  const other = unpriced.getElement("fast-toggle");
+  other.checked = true;
+  other.dispatch("change");
+  await flush();
+  assert.ok(unpriced.getElement("fast-note").textContent.includes("Tarifa no configurada"));
+});
+
+test("schedule create sends the epoch and the browser time zone", async () => {
+  const env = await boot({ status: stopped, parking: block(), parkingInfo: info() });
+  assert.equal(env.getElement("card-schedule").hidden, false);
+  assert.equal(env.getElement("schedule-form").hidden, false);
+  const value = localInput(new Date(Date.now() + 86400 * 1000));
+  env.getElement("schedule-at").value = value;
+  env.getElement("schedule-fast").checked = true;
+  env.getElement("schedule-form").dispatch("submit");
+  env.getElement("schedule-at").value = "2000-01-01T00:00";
+  env.getElement("schedule-fast").checked = false;
+  await flush();
+  const calls = env.callsTo("PUT", "/api/schedule");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0][2], {
+    at: Math.floor(new Date(value).getTime() / 1000),
+    tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    fast: true,
+  });
+});
+
+test("schedule errors are explained", async () => {
+  const value = localInput(new Date(Date.now() + 86400 * 1000));
+  const exists = await boot({ status: stopped, parking: block(), parkingInfo: info(), scheduleReply: { status: 409, data: { status: "schedule_exists" } } });
+  exists.getElement("schedule-at").value = value;
+  exists.getElement("schedule-form").dispatch("submit");
+  await flush();
+  assert.equal(exists.getElement("schedule-note").textContent, "Ya hay un encendido programado. Cancélalo primero.");
+
+  const past = await boot({ status: stopped, parking: block(), parkingInfo: info(), scheduleReply: { status: 400, data: { status: "bad_request", reason: "at_past" } } });
+  past.getElement("schedule-at").value = value;
+  past.getElement("schedule-form").dispatch("submit");
+  await flush();
+  assert.equal(past.getElement("schedule-note").textContent, "La hora debe ser al menos 2 minutos en el futuro.");
+
+  const local = await boot({ status: stopped, parking: block(), parkingInfo: info() });
+  local.getElement("schedule-at").value = "2000-01-01T00:00";
+  local.getElement("schedule-form").dispatch("submit");
+  await flush();
+  assert.equal(local.callsTo("PUT", "/api/schedule").length, 0);
+  assert.ok(local.getElement("schedule-note").textContent.includes("futuro"));
+});
+
+test("cancel deletes after confirming", async () => {
+  const env = await boot({
+    status: stopped,
+    parking: block(),
+    parkingInfo: info({ schedule: { at: 1893492000, tz: "America/Santiago", fast: false } }),
+  });
+  assert.equal(env.getElement("schedule-cancel").hidden, false);
+  assert.equal(env.getElement("schedule-form").hidden, true);
+  assert.ok(env.getElement("schedule-current").textContent.includes("Programado para"));
+  assert.ok(env.getElement("schedule-current").textContent.includes("America/Santiago"));
+  env.getElement("schedule-cancel").dispatch("click");
+  await flush();
+  assert.ok(env.confirms[0].includes("Cancelar") || env.confirms[0].includes("cancelar"));
+  assert.equal(env.callsTo("DELETE", "/api/schedule").length, 1);
+});
+
+test("failed cycle shows the clear error and the right actions", async () => {
+  const env = await boot({
+    status: stopped,
+    parking: block({
+      phase: "failed",
+      step: "failed",
+      flow: "failed",
+      error: { code: "snapshot_error", at: "park:snapshotting", title: "Respaldo falló, el disco sigue intacto", detail: "No se borró nada.", actions: ["reconcile"] },
+    }),
+    parkingInfo: info(),
+  });
+  assert.equal(env.getElement("parking-error").hidden, false);
+  assert.equal(env.getElement("parking-error-title").textContent, "Respaldo falló, el disco sigue intacto");
+  assert.equal(env.getElement("reconcile-btn").hidden, false);
+  assert.equal(env.getElement("retry-start").hidden, true);
+  env.getElement("reconcile-btn").dispatch("click");
+  await flush();
+  assert.deepEqual(env.callsTo("POST", "/api/reconcile").map((c) => c[2]), [{}]);
+});
+
+test("polling follows the server hint and backs off when nothing changes", async () => {
+  const env = await boot({
+    status: stopped,
+    parking: block({ phase: "park:snapshotting", step: "backing_up", flow: "stop", progress: 10, poll_after_s: 15 }),
+    parkingInfo: info(),
+  });
+  assert.equal(env.delays.at(-1), 15000);
+  env.clock.offsetMs = 11 * 60 * 1000;
+  env.fireVisibility();
+  await flush();
+  assert.equal(env.delays.at(-1), 30000);
+
+  const legacy = await boot({});
+  assert.equal(legacy.delays.at(-1), 5000);
+});
+
+test("legacy status hides every parking card", async () => {
+  const env = await boot({});
+  assert.equal(env.getElement("card-schedule").hidden, true);
+  assert.equal(env.getElement("card-data").hidden, true);
+  assert.equal(env.getElement("fast-wrap").hidden, true);
+  assert.equal(env.getElement("parking-error").hidden, true);
+  assert.equal(env.getElement("eta").hidden, true);
+  assert.equal(env.callsTo("GET", "/api/parking").length, 0);
+  assert.equal(env.getElement("phase").textContent, "Lista");
+});
+
+test("the info card renders the backup, sizes and costs with textContent", async () => {
+  const env = await boot({ status: stopped, parking: block(), parkingInfo: info() });
+  assert.equal(env.getElement("card-data").hidden, false);
+  assert.equal(env.getElement("data-size").textContent, "41.3 GiB de 100 GiB");
+  assert.equal(env.getElement("root-size").textContent, "4.1 GiB de 30 GiB");
+  assert.equal(env.getElement("parked-monthly").textContent, "$2.27");
+  assert.equal(env.getElement("ready-email").textContent, "Activado");
+  assert.ok(env.getElement("data-state").textContent.includes("Apagada y respaldada"));
 });
 
 let failed = 0;

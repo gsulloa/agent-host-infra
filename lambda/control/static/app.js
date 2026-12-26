@@ -1,10 +1,29 @@
 "use strict";
 (function () {
-  const VERSION = "4";
+  const VERSION = "5";
   const BACKOFF = [5, 10, 20, 60];
   const HOST_EVERY_MS = 15000;
   const FAILURES_BEFORE_ERROR = 3;
   const STARTUP_TIMEOUT_MS = 10 * 60 * 1000;
+  const POLL_STABLE_READY_S = 30;
+  const IDLE_BACKOFF_AFTER_MS = 10 * 60 * 1000;
+  const POLL_MAX_S = 60;
+  const PARKING_EVERY_MS = 120000;
+  const SCHEDULE_MIN_LEAD_S = 120;
+  const START_STEPS = ["restoring", "attaching", "booting", "waiting_host", "ready"];
+  const STOP_STEPS = ["stopping", "backing_up", "parked"];
+  const STEP_LABELS = {
+    restoring: "Restaurando discos",
+    attaching: "Conectando discos",
+    booting: "Arrancando",
+    waiting_host: "Esperando al host",
+    ready: "Lista",
+    stopping: "Apagando",
+    backing_up: "Respaldando",
+    parked: "Apagada y respaldada",
+    reconciling: "Reconciliando",
+    failed: "Error en el ciclo de discos",
+  };
 
   const el = (id) => document.getElementById(id);
   const text = (id, value) => {
@@ -24,6 +43,12 @@
     busy: false,
     authed: false,
     seq: 0,
+    parking: null,
+    lastParking: 0,
+    parkingStep: null,
+    fast: false,
+    lastStep: null,
+    stepSince: 0,
   };
 
   async function api(method, path, body) {
@@ -78,6 +103,35 @@
     return new Date(epoch * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   }
 
+  function fmtDateTime(epoch) {
+    return new Date(epoch * 1000).toLocaleString([], {
+      weekday: "short",
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
+  function pad2(value) {
+    return String(value).padStart(2, "0");
+  }
+
+  // Local YYYY-MM-DDTHH:MM, the value format of <input type="datetime-local">.
+  function toLocalInput(date) {
+    return (
+      date.getFullYear() +
+      "-" +
+      pad2(date.getMonth() + 1) +
+      "-" +
+      pad2(date.getDate()) +
+      "T" +
+      pad2(date.getHours()) +
+      ":" +
+      pad2(date.getMinutes())
+    );
+  }
+
   function fmtSeconds(seconds) {
     if (seconds === null || seconds === undefined) {
       return "-";
@@ -94,8 +148,44 @@
     );
   }
 
+  // The volume_parking block of /api/status; null without volume parking.
+  function vp() {
+    return app.status && app.status.volume_parking ? app.status.volume_parking : null;
+  }
+
+  // The new phase experience only applies once DataState carries a v1 cycle.
+  function rich() {
+    const v = vp();
+    return v !== null && v.step !== "legacy";
+  }
+
+  function currentStep() {
+    const v = vp();
+    if (v === null) {
+      return null;
+    }
+    if (v.step === "waiting_host" && isReady()) {
+      return "ready";
+    }
+    return v.step;
+  }
+
+  function wantsStart() {
+    if (rich()) {
+      return vp().can_start === true;
+    }
+    return app.status.phase === "stopped";
+  }
+
   function phaseLabel() {
     const phase = app.status.phase;
+    if (rich()) {
+      const step = currentStep();
+      if (step === "backing_up") {
+        return STEP_LABELS.backing_up + " " + (vp().progress || 0) + " %";
+      }
+      return STEP_LABELS[step] || "Error";
+    }
     if (isReady()) {
       return "Lista";
     }
@@ -128,6 +218,150 @@
     text("idle-updated", idle && idle.updated_at ? fmtTime(idle.updated_at) : "-");
   }
 
+  function renderSteps(v) {
+    const step = currentStep();
+    const start = v !== null && v.flow === "start";
+    const stop = v !== null && (v.flow === "stop" || (v.flow === "idle" && v.step === "parked"));
+    show("steps-start", start);
+    show("steps-stop", stop);
+    show("phase-progress", v !== null && v.step === "backing_up");
+    if (v !== null && v.step === "backing_up") {
+      el("phase-progress").value = v.progress || 0;
+    }
+    [
+      [START_STEPS, start],
+      [STOP_STEPS, stop],
+    ].forEach(([order, active]) => {
+      const done = step === "ready" || step === "parked";
+      const index = order.indexOf(step);
+      order.forEach((name, position) => {
+        let state = "pending";
+        if (active && (done || position < index)) {
+          state = "done";
+        } else if (active && position === index) {
+          state = "active";
+        }
+        el("step-" + name).dataset.state = state;
+      });
+    });
+  }
+
+  function renderEta(v) {
+    const terminal = v === null || ["parked", "failed", "reconciling", "ready"].indexOf(currentStep()) !== -1;
+    const known = !terminal && v.eta_s !== null && v.eta_s !== undefined;
+    show("eta", known);
+    if (!known) {
+      text("eta", "");
+      return;
+    }
+    const basis = {
+      history: " (según " + v.eta_samples + " ciclos)",
+      progress: " (según el progreso del respaldo)",
+      default: " (estimación sin historial)",
+    };
+    const amount = v.eta_s < 60 ? "menos de 1 min" : fmtDuration(v.eta_s);
+    let message = "≈ " + amount + (basis[v.eta_basis] || "");
+    if (v.overdue) {
+      message = "Tardando más de lo habitual. " + message;
+    }
+    text("eta", message);
+  }
+
+  function renderError(v) {
+    const error = v !== null ? v.error : null;
+    show("parking-error", Boolean(error));
+    const actions = error && error.actions ? error.actions : [];
+    text("parking-error-title", error ? error.title : "");
+    text("parking-error-detail", error ? error.detail : "");
+    show("retry-start", actions.indexOf("retry_start") !== -1);
+    show("reconcile-btn", actions.indexOf("reconcile") !== -1);
+    el("retry-start").disabled = app.busy;
+    el("reconcile-btn").disabled = app.busy;
+  }
+
+  function renderFast(v) {
+    const visible = v !== null && v.can_start === true;
+    show("fast-wrap", visible);
+    show("fast-note", visible);
+    el("fast-toggle").checked = app.fast;
+    el("fast-toggle").disabled = app.busy;
+    const info = app.parking && app.parking.fast_start ? app.parking.fast_start : null;
+    let note = "";
+    if (visible && info && app.fast) {
+      note = "Inicializa los discos a " + info.rate_mibps + " MiB/s. ";
+      if (info.estimated_usd !== null && info.estimated_usd !== undefined) {
+        note += "Costo estimado ≈ " + fmtMoney(info.estimated_usd) + " (" + info.snapshot_gib + " GiB).";
+      } else {
+        note += "Tarifa no configurada: revisa el precio de EBS.";
+      }
+    }
+    text("fast-note", note);
+  }
+
+  function renderSchedule(v) {
+    show("card-schedule", v !== null);
+    if (v === null) {
+      return;
+    }
+    const info = app.parking ? app.parking.schedule : null;
+    const has = Boolean(info);
+    show("schedule-form", !has);
+    show("schedule-cancel", has);
+    el("schedule-cancel").disabled = app.busy;
+    el("schedule-create").disabled = app.busy;
+    if (has) {
+      text(
+        "schedule-current",
+        "Programado para " + fmtDateTime(info.at) + (info.fast ? " con arranque rápido" : "") + " (" + info.tz + ")"
+      );
+    } else {
+      text("schedule-current", "Sin encendido programado.");
+      const limits = app.parking && app.parking.schedule_limits ? app.parking.schedule_limits : null;
+      const maxDays = limits ? limits.max_days : 7;
+      el("schedule-at").min = toLocalInput(new Date(Date.now() + SCHEDULE_MIN_LEAD_S * 1000));
+      el("schedule-at").max = toLocalInput(new Date(Date.now() + maxDays * 86400 * 1000));
+    }
+  }
+
+  function renderData(v) {
+    show("card-data", v !== null);
+    if (v === null) {
+      return;
+    }
+    const info = app.parking;
+    const dash = "-";
+    const gib = (part) =>
+      part && part.snapshot_gib !== null && part.snapshot_gib !== undefined
+        ? part.snapshot_gib + " GiB de " + part.volume_gb + " GiB"
+        : dash;
+    const money = (value) => (value === null || value === undefined ? dash : fmtMoney(value));
+    const label = STEP_LABELS[currentStep()] || "Sin ciclo de discos";
+    text("data-state", v.phase ? label + " (" + v.phase + ")" : label);
+    const backup = info ? info.last_backup : null;
+    text("last-backup", backup && backup.at ? fmtDateTime(backup.at) : dash);
+    text("data-size", backup ? gib(backup.data) : dash);
+    text("root-size", backup ? gib(backup.root) : dash);
+    const cost = info ? info.cost : null;
+    text("cycle-cost", cost ? money(cost.session.total_usd) : dash);
+    text(
+      "last-cycle-cost",
+      cost && cost.last_cycle ? money(cost.last_cycle.total_usd) + " (" + cost.last_cycle.hours + " h)" : dash
+    );
+    text("parked-monthly", cost ? money(cost.parked_monthly_usd_estimate) : dash);
+    text("ready-email", info ? (info.ready_email ? "Activado" : "Sin email configurado") : dash);
+  }
+
+  function renderParking() {
+    const v = vp();
+    const live = rich() ? v : null;
+    renderSteps(live);
+    renderEta(live);
+    renderError(live);
+    renderFast(v);
+    renderSchedule(v);
+    renderData(v);
+  }
+
   function render() {
     const s = app.status;
     if (s === null) {
@@ -145,6 +379,7 @@
     text("uptime", fmtDuration(s.instance.uptime_seconds));
     text("cost", fmtMoney(s.cost.session_usd));
     renderDetail(s);
+    renderParking();
 
     let shutdown = "-";
     let holdUntil = "-";
@@ -176,10 +411,20 @@
 
     const button = el("primary-btn");
     const canAct = !app.busy;
-    if (s.phase === "stopped") {
+    const step = rich() ? vp().step : null;
+    if (wantsStart()) {
       button.textContent = "Encender";
       button.disabled = !canAct;
-    } else if (s.phase === "booting" || s.phase === "runtime_starting") {
+    } else if (step === "restoring" || step === "attaching" || step === "booting") {
+      button.textContent = "Encendiendo…";
+      button.disabled = true;
+    } else if (step === "waiting_host" && s.ssm.ping !== "Online") {
+      button.textContent = "Encendiendo…";
+      button.disabled = true;
+    } else if (
+      step === "waiting_host" ||
+      ((step === null || step === "failed") && (s.phase === "booting" || s.phase === "runtime_starting"))
+    ) {
       button.textContent = "Apagar";
       button.disabled = !canAct;
     } else {
@@ -231,6 +476,48 @@
     }
   }
 
+  async function refreshParking(force) {
+    if (vp() === null) {
+      app.parking = null;
+      return;
+    }
+    const step = currentStep();
+    const settled = step === "parked" || step === "waiting_host" || step === "failed";
+    const changed = settled && step !== app.parkingStep;
+    if (!force && !changed && Date.now() - app.lastParking < PARKING_EVERY_MS) {
+      return;
+    }
+    app.lastParking = Date.now();
+    app.parkingStep = step;
+    const result = await api("GET", "/api/parking");
+    if (result.status === 200) {
+      app.parking = result.data;
+    } else if (result.status === 401) {
+      showLogin();
+    }
+  }
+
+  // Server hint per phase; doubles after 10 minutes without a phase change.
+  function nextInterval() {
+    const v = vp();
+    if (v === null) {
+      return BACKOFF[0];
+    }
+    let base = isReady() ? POLL_STABLE_READY_S : v.poll_after_s || BACKOFF[0];
+    if (app.stepSince && Date.now() - app.stepSince > IDLE_BACKOFF_AFTER_MS) {
+      base = Math.min(POLL_MAX_S, base * 2);
+    }
+    return base;
+  }
+
+  function trackStep() {
+    const step = currentStep();
+    if (step !== app.lastStep) {
+      app.lastStep = step;
+      app.stepSince = Date.now();
+    }
+  }
+
   async function tick() {
     if (document.visibilityState !== "visible") {
       return;
@@ -258,10 +545,15 @@
         app.host = null;
         app.lastHost = 0;
       }
+      await refreshParking(false);
+      if (seq !== app.seq) {
+        return;
+      }
+      trackStep();
       app.failures = 0;
       show("offline", false);
       render();
-      schedule(BACKOFF[0]);
+      schedule(nextInterval());
     } catch (error) {
       if (seq !== app.seq) {
         return;
@@ -280,6 +572,7 @@
       return;
     }
     app.busy = true;
+    app.stepSince = Date.now();
     app.seq += 1; // discard status reads started before the action
     window.clearTimeout(app.timer);
     app.timer = null;
@@ -308,13 +601,76 @@
   }
 
   async function startHost() {
-    const result = await api("POST", "/api/start");
+    const v = vp();
+    if (v !== null && v.start_preempts_park) {
+      const message =
+        v.phase === "park:verifying"
+          ? "El respaldo está terminando. El host encenderá cuando termine (desde el respaldo nuevo). ¿Encender?"
+          : "Hay un respaldo en curso. Encender lo cancela y vuelve a conectar los discos. ¿Encender?";
+      if (!window.confirm(message)) {
+        return;
+      }
+    }
+    const result = v !== null ? await api("POST", "/api/start", { fast: app.fast }) : await api("POST", "/api/start");
     if (result.status === 401) {
       showLogin();
     } else if (result.status === 200 || result.status === 202) {
       app.startedAt = Date.now();
+      app.lastParking = 0;
     } else {
       setMessage(explain(result));
+    }
+  }
+
+  function scheduleMessage(message) {
+    text("schedule-note", message);
+    el("schedule-note").classList.toggle("error", Boolean(message));
+  }
+
+  async function createSchedule(at, tz, fast) {
+    const result = await api("PUT", "/api/schedule", { at, tz, fast });
+    if (result.status === 401) {
+      showLogin();
+    } else if (result.status === 201) {
+      scheduleMessage("");
+      app.lastParking = 0;
+    } else if (result.status === 409 && result.data && result.data.status === "schedule_exists") {
+      scheduleMessage("Ya hay un encendido programado. Cancélalo primero.");
+      app.lastParking = 0;
+    } else if (result.status === 400 && result.data) {
+      const limits = app.parking && app.parking.schedule_limits ? app.parking.schedule_limits : { max_days: 7 };
+      const reasons = {
+        at_past: "La hora debe ser al menos 2 minutos en el futuro.",
+        at_too_far: "Como máximo " + limits.max_days + " días.",
+      };
+      scheduleMessage(reasons[result.data.reason] || "Fecha inválida.");
+    } else {
+      scheduleMessage(explain(result));
+    }
+  }
+
+  async function deleteSchedule() {
+    const result = await api("DELETE", "/api/schedule");
+    if (result.status === 401) {
+      showLogin();
+    } else if (result.status === 200) {
+      scheduleMessage("");
+      app.lastParking = 0;
+    } else {
+      scheduleMessage(explain(result));
+    }
+  }
+
+  async function reconcile() {
+    const result = await api("POST", "/api/reconcile", {});
+    if (result.status === 401) {
+      showLogin();
+    } else if (result.status === 409 && result.data && result.data.status === "not_needed") {
+      setMessage("No hay nada que reconciliar.");
+    } else if (result.status !== 202) {
+      setMessage(explain(result));
+    } else {
+      app.lastParking = 0;
     }
   }
 
@@ -470,7 +826,7 @@
     el("login-form").addEventListener("submit", login);
     el("logout").addEventListener("click", logout);
     el("primary-btn").addEventListener("click", () => {
-      if (app.status.phase === "stopped") {
+      if (wantsStart()) {
         act(startHost);
       } else {
         act(stopHost);
@@ -494,6 +850,41 @@
     el("pin-toggle").addEventListener("change", (event) => {
       const want = event.target.checked; // read before act(): render() resets the switch
       act(() => setPin(want));
+    });
+    el("fast-toggle").addEventListener("change", (event) => {
+      const want = event.target.checked; // read before render() resets the switch
+      app.fast = want;
+      render();
+    });
+    el("schedule-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      // Read the form before act(): render() runs first and must not reset it.
+      const value = el("schedule-at").value;
+      const fast = el("schedule-fast").checked;
+      const at = Math.floor(new Date(value).getTime() / 1000);
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      const limits = app.parking && app.parking.schedule_limits ? app.parking.schedule_limits : { max_days: 7 };
+      const now = Math.floor(Date.now() / 1000);
+      if (!Number.isFinite(at) || at < now + SCHEDULE_MIN_LEAD_S) {
+        scheduleMessage("La hora debe ser al menos 2 minutos en el futuro.");
+        return;
+      }
+      if (at > now + limits.max_days * 86400) {
+        scheduleMessage("Como máximo " + limits.max_days + " días.");
+        return;
+      }
+      act(() => createSchedule(at, tz, fast));
+    });
+    el("schedule-cancel").addEventListener("click", () => {
+      if (window.confirm("¿Cancelar el encendido programado?")) {
+        act(deleteSchedule);
+      }
+    });
+    el("retry-start").addEventListener("click", () => act(startHost));
+    el("reconcile-btn").addEventListener("click", () => {
+      if (window.confirm("Reconciliar revisa los discos y termina el ciclo pendiente. ¿Continuar?")) {
+        act(reconcile);
+      }
     });
     el("connect-load").addEventListener("click", loadConnect);
     document.addEventListener("visibilitychange", () => {
