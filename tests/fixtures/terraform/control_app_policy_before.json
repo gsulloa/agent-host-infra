@@ -1,0 +1,111 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "ec2:StopInstances",
+        "ec2:StartInstances"
+      ],
+      "Effect": "Allow",
+      "Resource": "arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0",
+      "Sid": "StartStopInstance"
+    },
+    {
+      "Action": [
+        "ssm:DescribeInstanceInformation",
+        "ec2:DescribeInstances"
+      ],
+      "Effect": "Allow",
+      "Resource": "*",
+      "Sid": "DescribeInstance"
+    },
+    {
+      "Action": "ec2:CreateTags",
+      "Condition": {
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": "IdleShutdown"
+        },
+        "StringEquals": {
+          "aws:RequestTag/IdleShutdown": [
+            "enabled",
+            "disabled"
+          ]
+        }
+      },
+      "Effect": "Allow",
+      "Resource": "arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0",
+      "Sid": "PinTagOnly"
+    },
+    {
+      "Action": "ssm:SendCommand",
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:123456789012:document/agent-host-stop",
+        "arn:aws:ssm:us-east-1:123456789012:document/agent-host-status",
+        "arn:aws:ssm:us-east-1:123456789012:document/agent-host-hold",
+        "arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0"
+      ],
+      "Sid": "SendFixedDocuments"
+    },
+    {
+      "Action": "ssm:GetCommandInvocation",
+      "Effect": "Allow",
+      "Resource": "*",
+      "Sid": "ReadOwnCommandResult"
+    },
+    {
+      "Action": "ssm:GetParameter",
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:123456789012:parameter/agent-host/token",
+        "arn:aws:ssm:us-east-1:123456789012:parameter/agent-host/session-key"
+      ],
+      "Sid": "ReadControlSecrets"
+    },
+    {
+      "Action": "kms:Decrypt",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": "ssm.us-east-1.amazonaws.com"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": "arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555",
+      "Sid": "DecryptViaSsm"
+    },
+    {
+      "Action": "kms:Decrypt",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": "lambda.us-east-1.amazonaws.com"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": "arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555",
+      "Sid": "DecryptEnvironment"
+    },
+    {
+      "Action": "kms:CreateGrant",
+      "Condition": {
+        "Bool": {
+          "kms:GrantIsForAWSResource": "true"
+        },
+        "StringEquals": {
+          "kms:ViaService": "ec2.us-east-1.amazonaws.com"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": "arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555",
+      "Sid": "StartEncryptedVolumes"
+    },
+    {
+      "Action": [
+        "logs:PutLogEvents",
+        "logs:CreateLogStream"
+      ],
+      "Effect": "Allow",
+      "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/aws/lambda/agent-host:*",
+      "Sid": "Logs"
+    }
+  ],
+  "Version": "2012-10-17"
+}

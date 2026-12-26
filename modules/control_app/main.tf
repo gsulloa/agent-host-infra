@@ -47,27 +47,31 @@ resource "aws_lambda_function" "control" {
   tags                           = var.tags
 
   environment {
-    variables = {
-      INSTANCE_ID            = var.instance_id
-      TOKEN_PARAM_NAME       = local.token_param_name
-      SESSION_KEY_PARAM_NAME = local.session_key_param_name
-      DOC_STATUS             = aws_ssm_document.remote_status.name
-      DOC_HOLD               = aws_ssm_document.remote_hold.name
-      DOC_STOP               = aws_ssm_document.remote_stop.name
-      HOURLY_USD             = tostring(var.instance_hourly_usd)
-      EBS_GB                 = tostring(var.ebs_gb)
-      EBS_GB_MONTH_USD       = tostring(var.ebs_gb_month_usd)
-      MAX_UPTIME_HOURS       = tostring(var.max_uptime_hours)
-      MAX_HOLD_HOURS         = tostring(var.max_hold_hours)
-      SESSION_DAYS           = tostring(var.session_days)
-      RUNTIME_LOCAL_PORTS    = join(",", var.runtime_local_ports)
-      HOST_ALIAS             = var.name
-    }
+    variables = merge(
+      {
+        INSTANCE_ID            = var.instance_id
+        TOKEN_PARAM_NAME       = local.token_param_name
+        SESSION_KEY_PARAM_NAME = local.session_key_param_name
+        DOC_STATUS             = aws_ssm_document.remote_status.name
+        DOC_HOLD               = aws_ssm_document.remote_hold.name
+        DOC_STOP               = aws_ssm_document.remote_stop.name
+        HOURLY_USD             = tostring(var.instance_hourly_usd)
+        EBS_GB                 = tostring(var.ebs_gb)
+        EBS_GB_MONTH_USD       = tostring(var.ebs_gb_month_usd)
+        MAX_UPTIME_HOURS       = tostring(var.max_uptime_hours)
+        MAX_HOLD_HOURS         = tostring(var.max_hold_hours)
+        SESSION_DAYS           = tostring(var.session_days)
+        RUNTIME_LOCAL_PORTS    = join(",", var.runtime_local_ports)
+        HOST_ALIAS             = var.name
+      },
+      var.volume_parking_enabled ? { PARKING_STATE_MACHINE_ARN = var.parking_state_machine_arn } : {},
+    )
   }
 
   depends_on = [
     aws_cloudwatch_log_group.control,
     aws_iam_role_policy.control,
+    aws_iam_role_policy.parking,
   ]
 
   lifecycle {

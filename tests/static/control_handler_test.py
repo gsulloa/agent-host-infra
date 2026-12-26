@@ -42,8 +42,10 @@ ENV = {
 CALLS = []
 LOG_ALLOWLIST = {
     "event", "action", "result", "http_status", "duration_ms", "source_ip",
-    "request_id", "hold_seconds", "pinned", "code",
+    "request_id", "hold_seconds", "pinned", "code", "restore",
 }
+ARN = "arn:aws:states:us-east-1:123456789012:stateMachine:agent-host-parking"
+GOOD_TAG = "v=1 phase=%s progress=%s since=2026-12-26T10:00:00Z updated=2026-12-26T10:00:00Z cycle=r-1"
 
 
 class ClientError(Exception):
@@ -135,6 +137,29 @@ class FakeEC2:
         raise AssertionError("delete_tags must never be called")
 
 
+class FakeSFN:
+    def __init__(self):
+        self.running = []
+        self.started = []
+        self.listed = 0
+        self.start_error = None
+        self.list_error = None
+
+    def list_executions(self, **kwargs):
+        CALLS.append("sfn.list_executions")
+        self.listed += 1
+        if self.list_error:
+            raise self.list_error
+        return {"executions": self.running}
+
+    def start_execution(self, **kwargs):
+        CALLS.append("sfn.start_execution")
+        if self.start_error:
+            raise self.start_error
+        self.started.append(kwargs)
+        return {"executionArn": "unused"}
+
+
 FAKES = {}
 
 
@@ -210,6 +235,10 @@ class ControlTest(unittest.TestCase):
         CALLS.clear()
         FAKES["ssm"] = FakeSSM()
         FAKES["ec2"] = FakeEC2()
+        FAKES["stepfunctions"] = FakeSFN()
+        os.environ.pop("PARKING_STATE_MACHINE_ARN", None)
+        ops.gmtime = lambda: time.gmtime(0)
+        ops.token_hex = lambda n: "ab12"
         ops.reset()
         auth.clear_cache()
         self.clock = [1000.0]
@@ -375,6 +404,129 @@ class ControlTest(unittest.TestCase):
         self.ec2.state = "stopping"
         self.assertEqual(self.call(event("POST", "/api/start", cookie=c))["statusCode"], 409)
         self.assertEqual(self.ec2.started, 1)
+
+    # --- volume parking (#61) ---------------------------------------------------
+
+    def parking(self):
+        os.environ["PARKING_STATE_MACHINE_ARN"] = ARN
+
+    @property
+    def sfn(self):
+        return FAKES["stepfunctions"]
+
+    def test_parking_start_from_stopped_and_stopping(self):
+        self.parking()
+        c = good_cookie()
+        for state in ("stopped", "stopping"):
+            self.sfn.started.clear()
+            self.ec2.state = state
+            response = self.call(event("POST", "/api/start", cookie=c))
+            self.assertEqual(response["statusCode"], 202)
+            self.assertEqual(
+                self.body(response),
+                {"state": state, "phase": "restore:requested", "restore": "started"},
+            )
+            self.assertEqual(
+                self.sfn.started,
+                [{
+                    "stateMachineArn": ARN,
+                    "name": "restore-control_app-19700101T000000Z-ab12",
+                    "input": '{"action":"restore","requested_by":"control_app"}',
+                }],
+            )
+        self.assertEqual(self.ec2.started, 0)
+
+    def test_parking_start_running_or_pending(self):
+        self.parking()
+        c = good_cookie()
+        for state in ("running", "pending"):
+            self.ec2.state = state
+            response = self.call(event("POST", "/api/start", cookie=c))
+            self.assertEqual((response["statusCode"], self.body(response)), (200, {"state": state}))
+        self.assertEqual(self.sfn.listed, 0)
+        self.assertEqual(self.sfn.started, [])
+        self.assertEqual(self.ec2.started, 0)
+
+    def test_parking_start_in_progress(self):
+        self.parking()
+        c = good_cookie()
+        self.ec2.state = "stopped"
+        self.sfn.running = [{"name": "restore-cli-x"}]
+        response = self.call(event("POST", "/api/start", cookie=c))
+        self.assertEqual(self.body(response), {"state": "stopped", "phase": "restore:requested", "restore": "in_progress"})
+        self.ec2.tags = [{"Key": "DataState", "Value": GOOD_TAG % ("restore:creating", 10)}]
+        response = self.call(event("POST", "/api/start", cookie=c))
+        self.assertEqual(self.body(response)["phase"], "restore:creating")
+        self.assertEqual(self.sfn.started, [])
+        self.sfn.running = [{"name": "park-x"}]
+        self.assertEqual(self.body(self.call(event("POST", "/api/start", cookie=c)))["restore"], "started")
+        self.sfn.running = []
+        self.sfn.start_error = client_error("ExecutionAlreadyExists", "StartExecution")
+        self.assertEqual(self.body(self.call(event("POST", "/api/start", cookie=c)))["restore"], "in_progress")
+
+    def test_parking_start_other_states_409(self):
+        self.parking()
+        c = good_cookie()
+        for state in ("shutting-down", "terminated", "unknown"):
+            self.ec2.state = state
+            self.assertEqual(self.call(event("POST", "/api/start", cookie=c))["statusCode"], 409)
+        self.assertEqual(self.sfn.started, [])
+        self.assertEqual(self.ec2.started, 0)
+
+    def test_parking_aws_errors_are_reported_without_a_direct_start(self):
+        self.parking()
+        c = good_cookie()
+        self.ec2.state = "stopped"
+        self.sfn.list_error = client_error("AccessDeniedException", "ListExecutions")
+        response = self.call(event("POST", "/api/start", cookie=c))
+        self.assertGreaterEqual(response["statusCode"], 500)
+        self.assertEqual(self.ec2.started, 0)
+
+    def test_parking_invalid_arn_is_misconfigured(self):
+        os.environ["PARKING_STATE_MACHINE_ARN"] = "arn:aws:states:us-east-1:123456789012:execution:agent-host-parking:x"
+        response = self.call(event("POST", "/api/start", cookie=good_cookie()))
+        self.assertEqual(response["statusCode"], 500)
+        self.assertEqual(self.body(response), {"status": "misconfigured"})
+        self.assertNotIn("sfn.start_execution", CALLS)
+
+    def test_parking_status_has_minimal_block(self):
+        self.parking()
+        c = good_cookie()
+        self.ec2.state = "stopped"
+        self.ec2.tags = [{"Key": "DataState", "Value": GOOD_TAG % ("parked", 100)}]
+        body = self.body(self.call(event("GET", "/api/status", cookie=c)))
+        self.assertEqual(body["volume_parking"], {"phase": "parked", "progress": 100})
+        for bad in ("v=2 phase=parked", "v=1 phase=$(touch x) progress=1", "<script>", "v=1 phase=PARKED"):
+            self.ec2.tags = [{"Key": "DataState", "Value": bad}]
+            body = self.body(self.call(event("GET", "/api/status", cookie=c)))
+            self.assertEqual(body["volume_parking"], {"phase": None, "progress": None})
+
+    def test_legacy_status_has_no_volume_parking_key(self):
+        self.ec2.tags = [{"Key": "DataState", "Value": GOOD_TAG % ("parked", 100)}]
+        body = self.body(self.call(event("GET", "/api/status", cookie=good_cookie())))
+        self.assertNotIn("volume_parking", body)
+
+    def test_parking_start_logs_only_allowlisted_fields(self):
+        self.parking()
+        self.ec2.state = "stopped"
+        self.call(event("POST", "/api/start", cookie=good_cookie()))
+        output = self.out.getvalue()
+        lines = [json.loads(line) for line in output.strip().splitlines()]
+        self.assertTrue(any(line.get("restore") == "started" for line in lines))
+        for line in lines:
+            self.assertLessEqual(set(line), LOG_ALLOWLIST)
+        self.assertNotIn("stateMachine", output)
+        self.assertNotIn("restore-control_app", output)
+        self.assertNotIn("123456789012", output)
+
+    def test_parking_never_starts_instances_directly(self):
+        self.parking()
+        c = good_cookie()
+        for state in ("pending", "running", "shutting-down", "terminated", "stopping", "stopped", "unknown"):
+            self.ec2.state = state
+            self.call(event("POST", "/api/start", cookie=c))
+        self.assertEqual(self.ec2.started, 0)
+        self.assertNotIn("ec2.start_instances", CALLS)
 
     # 10
     def test_stop(self):

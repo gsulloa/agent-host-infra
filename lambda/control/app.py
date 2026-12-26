@@ -73,7 +73,7 @@ MUTATING = {"POST", "PUT", "DELETE"}
 
 LOG_KEYS = {
     "event", "action", "result", "http_status", "duration_ms", "source_ip",
-    "request_id", "hold_seconds", "pinned", "code",
+    "request_id", "hold_seconds", "pinned", "code", "restore",
 }
 
 
@@ -173,7 +173,10 @@ def load_config():
             "max_hold_hours": _int_in("MAX_HOLD_HOURS", 1, 12),
             "session_days": _int_in("SESSION_DAYS", 1, 90),
             "ports": [p for p in os.environ.get("RUNTIME_LOCAL_PORTS", "").split(",") if p],
+            "parking_arn": os.environ.get("PARKING_STATE_MACHINE_ARN", ""),
         }
+        if cfg["parking_arn"] and not ops.SFN_ARN_RE.match(cfg["parking_arn"]):
+            raise ValueError("PARKING_STATE_MACHINE_ARN")
         for name in ("DOC_STATUS", "DOC_HOLD", "DOC_STOP"):
             if not os.environ[name]:
                 raise ValueError(name)
@@ -306,6 +309,9 @@ def _status(cfg, ctx):
         },
         "server_now": int(time.time()),
     }
+    if cfg["parking_arn"]:
+        ds = inst.get("data_state") or {}
+        body["volume_parking"] = {"phase": ds.get("phase"), "progress": ds.get("progress")}
     return 200, body, None
 
 
@@ -388,11 +394,24 @@ def _host(cfg, ctx):
     return 200, body, None
 
 
-def _start(ctx):
+def _start(cfg, ctx):
     ctx["action"] = "start"
-    state = ops.describe()["state"]
+    inst = ops.describe()
+    state = inst["state"]
+    if cfg["parking_arn"]:
+        # With volume parking every start goes through the restore state machine (#61).
+        if state in ("pending", "running"):
+            return 200, {"state": state}, None
+        if state in ("stopped", "stopping"):
+            restore = ops.start_restore()
+            ctx["fields"]["restore"] = restore
+            phase = (inst.get("data_state") or {}).get("phase") or ""
+            if restore == "started" or not phase.startswith("restore:"):
+                phase = "restore:requested"
+            return 202, {"state": state, "phase": phase, "restore": restore}, None
+        raise Reply(409, {"status": "unavailable"})
     if state == "stopped":
-        ops.start()
+        ops.start_direct()
         return 202, {"state": "pending"}, None
     if state in ("pending", "running"):
         return 200, {"state": state}, None
@@ -501,7 +520,7 @@ def _api(event, method, path, ctx):
     if path == "/api/host":
         return _host(cfg, ctx)
     if path == "/api/start":
-        return _start(ctx)
+        return _start(cfg, ctx)
     if path == "/api/stop":
         return _stop(event, ctx)
     if path == "/api/hold":

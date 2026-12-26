@@ -97,3 +97,23 @@ render_policy() {
 	render_policy "$BATS_TEST_TMPDIR/main.tf" "$BATS_TEST_TMPDIR/mut" lambda false >"$BATS_TEST_TMPDIR/mut.json"
 	run ! diff <(jq -S . "$FIXTURES/remote_start_policy_before.json") "$BATS_TEST_TMPDIR/mut.json"
 }
+
+@test "control app policy renders exactly as before with the flag off" {
+	render_policy modules/control_app/iam.tf "$BATS_TEST_TMPDIR/ca-off" control false >"$BATS_TEST_TMPDIR/ca-off.json"
+	jq -S . "$FIXTURES/control_app_policy_before.json" | diff - "$BATS_TEST_TMPDIR/ca-off.json"
+}
+
+@test "control app policy loses only StartInstances and CreateGrant with the flag on" {
+	render_policy modules/control_app/iam.tf "$BATS_TEST_TMPDIR/ca-on" control true >"$BATS_TEST_TMPDIR/ca-on.json"
+	! grep -q 'ec2:StartInstances' "$BATS_TEST_TMPDIR/ca-on.json"
+	! grep -q 'kms:CreateGrant' "$BATS_TEST_TMPDIR/ca-on.json"
+	jq -S '.Statement |= (map(select(.Sid != "StartEncryptedVolumes")) | map(if .Sid == "StartStopInstance" then .Action = "ec2:StopInstances" else . end))' \
+		"$FIXTURES/control_app_policy_before.json" | diff - "$BATS_TEST_TMPDIR/ca-on.json"
+}
+
+@test "the render helper detects a changed control app policy" {
+	sed 's#var.volume_parking_enabled ? \[\] : \[1\]#[]#' modules/control_app/iam.tf >"$BATS_TEST_TMPDIR/iam.tf"
+	! cmp -s modules/control_app/iam.tf "$BATS_TEST_TMPDIR/iam.tf"
+	render_policy "$BATS_TEST_TMPDIR/iam.tf" "$BATS_TEST_TMPDIR/mut2" control false >"$BATS_TEST_TMPDIR/mut2.json"
+	run ! diff <(jq -S . "$FIXTURES/control_app_policy_before.json") "$BATS_TEST_TMPDIR/mut2.json"
+}
