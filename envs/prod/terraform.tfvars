@@ -12,3 +12,8 @@ enable_volume_parking      = true
 data_volume_gb             = 100
 max_uptime_hours           = 12
 monthly_budget_usd         = 20
+# EBS Provisioned Rate for Volume Initialization in us-east-1, USD per GiB of
+# full snapshot size, 201-300 MiB/s tier (the fast start uses 300 MiB/s; the
+# 100-200 MiB/s tier is 0.0024). Source: https://aws.amazon.com/ebs/pricing/
+# (checked 2026-12-26).
+volume_init_usd_per_gib = 0.0036

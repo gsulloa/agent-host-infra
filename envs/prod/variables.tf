@@ -208,7 +208,7 @@ variable "control_app_schedule_max_days" {
 }
 
 variable "volume_init_usd_per_gib" {
-  description = "Price per GiB of the EBS volume initialization rate for the fast start estimate (#62). Verify on the EBS pricing page before setting; null shows it as not configured."
+  description = "Price per GiB of full snapshot size of the EBS provisioned volume initialization rate, for the fast start estimate (#62). us-east-1: 0.0036 for 201-300 MiB/s (the fast start default, 300), 0.0024 for 100-200 MiB/s (EBS pricing page). Null shows it as not configured."
   type        = number
   default     = null
   nullable    = true
