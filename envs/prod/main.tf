@@ -155,6 +155,9 @@ module "remote_start" {
   token_param_name = module.host.remote_start_token_param
   kms_key_arn      = data.aws_kms_alias.agent_host.target_key_arn
   tags             = local.common_tags
+
+  volume_parking_enabled    = var.enable_volume_parking
+  parking_state_machine_arn = one(module.parking[*].state_machine_arn)
 }
 
 module "control_app" {
@@ -175,6 +178,9 @@ module "control_app" {
   paused              = var.control_app_paused
   runtime_local_ports = module.host.runtime_local_ports
   tags                = local.common_tags
+
+  volume_parking_enabled    = var.enable_volume_parking
+  parking_state_machine_arn = one(module.parking[*].state_machine_arn)
 }
 
 module "parking" {
@@ -186,4 +192,14 @@ module "parking" {
   volume_parking   = module.host.volume_parking
   alerts_topic_arn = module.host.alerts_topic_arn
   tags             = local.common_tags
+}
+
+# make up discovers the restore state machine here (#61); only with the flag.
+resource "aws_ssm_parameter" "parking_state_machine_arn" {
+  count = var.enable_volume_parking ? 1 : 0
+
+  name  = "/agent-host/config/parking_state_machine_arn"
+  type  = "String"
+  value = module.parking[0].state_machine_arn
+  tags  = local.common_tags
 }
