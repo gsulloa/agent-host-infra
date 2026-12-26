@@ -1,0 +1,38 @@
+{
+ "format_version": "1.2",
+ "resource_changes": [
+  {
+   "address": "module.host.aws_instance.host",
+   "type": "aws_instance",
+   "change": {
+    "actions": [
+     "no-op"
+    ]
+   }
+  },
+  {
+   "address": "module.parking[0].aws_cloudwatch_event_rule.stopped",
+   "type": "aws_cloudwatch_event_rule",
+   "change": {
+    "actions": [
+     "update"
+    ],
+    "after": {
+     "state": "ENABLED"
+    }
+   }
+  },
+  {
+   "address": "module.parking[0].aws_cloudwatch_event_rule.reconcile",
+   "type": "aws_cloudwatch_event_rule",
+   "change": {
+    "actions": [
+     "update"
+    ],
+    "after": {
+     "state": "ENABLED"
+    }
+   }
+  }
+ ]
+}

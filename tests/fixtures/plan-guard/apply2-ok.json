@@ -1,0 +1,104 @@
+{
+ "format_version": "1.2",
+ "resource_changes": [
+  {
+   "address": "module.host.aws_instance.host",
+   "type": "aws_instance",
+   "change": {
+    "actions": [
+     "no-op"
+    ]
+   }
+  },
+  {
+   "address": "module.host.aws_ebs_volume.data_v2[0]",
+   "type": "aws_ebs_volume",
+   "change": {
+    "actions": [
+     "forget"
+    ]
+   }
+  },
+  {
+   "address": "module.host.aws_volume_attachment.data_v2[0]",
+   "type": "aws_volume_attachment",
+   "change": {
+    "actions": [
+     "forget"
+    ]
+   }
+  },
+  {
+   "address": "module.parking[0].aws_sfn_state_machine.parking",
+   "type": "aws_sfn_state_machine",
+   "change": {
+    "actions": [
+     "create"
+    ]
+   }
+  },
+  {
+   "address": "module.parking[0].aws_dynamodb_table.parking",
+   "type": "aws_dynamodb_table",
+   "change": {
+    "actions": [
+     "create"
+    ]
+   }
+  },
+  {
+   "address": "module.parking[0].aws_rbin_rule.cycle_snapshots",
+   "type": "aws_rbin_rule",
+   "change": {
+    "actions": [
+     "create"
+    ]
+   }
+  },
+  {
+   "address": "module.parking[0].aws_cloudwatch_event_rule.stopped",
+   "type": "aws_cloudwatch_event_rule",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "after": {
+     "state": "DISABLED"
+    }
+   }
+  },
+  {
+   "address": "module.parking[0].aws_cloudwatch_event_rule.reconcile",
+   "type": "aws_cloudwatch_event_rule",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "after": {
+     "state": "DISABLED"
+    }
+   }
+  },
+  {
+   "address": "module.host.aws_dlm_lifecycle_policy.daily",
+   "type": "aws_dlm_lifecycle_policy",
+   "change": {
+    "actions": [
+     "update"
+    ],
+    "after": {
+     "state": "DISABLED"
+    }
+   }
+  },
+  {
+   "address": "module.control_app[0].aws_lambda_function.control",
+   "type": "aws_lambda_function",
+   "change": {
+    "actions": [
+     "update"
+    ]
+   }
+  }
+ ]
+}
