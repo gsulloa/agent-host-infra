@@ -296,8 +296,8 @@ Notes:
 ### Volume parking (enable_volume_parking = true, #58)
 
 With volume parking no EBS volume exists while the host is stopped: the root and
-data volumes are saved as snapshots and recreated at every start. The activation
-step (#64) also raises the data volume to 100 GiB, which is cheap because the
+data volumes are saved as snapshots and recreated at every start. Prod
+runs volume parking since #64, with 100 GiB of data, which is cheap because the
 volumes only bill while they exist. Fixed monthly cost while stopped:
 
 | Item | Basis | USD/month |
@@ -349,7 +349,9 @@ this repository never run it. In short:
    `envs/prod/backend.hcl`.
 3. Review `envs/prod/terraform.tfvars`, pass `alert_email` through
    `TF_VAR_alert_email` or a gitignored `local.auto.tfvars`, then plan, check the
-   pre-apply checklist and apply `envs/prod/`.
+   pre-apply checklist and apply `envs/prod/`. A new deployment starts with
+   `enable_volume_parking = false` (live volumes) and activates parking with
+   [docs/volume-parking-activation.md](docs/volume-parking-activation.md).
 4. Create the secrets with the `put_agent_secret` helper from
    [docs/operations.md](docs/operations.md#secrets) (Terraform does not create
    them; `terraform output -json secret_parameter_names` lists the names).

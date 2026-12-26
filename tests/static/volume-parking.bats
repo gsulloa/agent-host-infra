@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
-# Volume parking 1/6 (#59): the instance tolerates missing root/data volumes,
-# enable_volume_parking (default false) gates the managed data volume without
-# changing the flag-off plan, DLM is disabled by the flag (#63) and the cycle sizes and the
+# Volume parking 1/6 (#59) and activation (#64): the instance tolerates missing
+# root/data volumes, enable_volume_parking (default false in the module and the
+# variables, true in prod tfvars since #64) gates the managed data volume
+# (data_live) while data_v2 is forgotten with removed blocks, DLM is disabled by the flag (#63) and the cycle sizes and the
 # contract output are published for #60-#64.
 
 bats_require_minimum_version 1.5.0
@@ -17,6 +18,33 @@ tf_block() {
 }
 
 has() { grep -Eq "$1" <<<"$2"; }
+
+# Prints the top-level removed block whose `from` is exactly $2.
+removed_block() {
+	awk -v from="$2" '
+		/^removed[ \t]*\{/ { f = 1; b = "" }
+		f { b = b $0 "\n" }
+		f && /^}/ {
+			f = 0
+			if (b ~ ("\n[ \t]*from[ \t]*=[ \t]*" from "[ \t]*\n")) { printf "%s", b; exit }
+		}
+	' "$1"
+}
+
+# Copies $1 to $BATS_TEST_TMPDIR/<basename> without the removed block whose
+# `from` is $2.
+drop_removed() {
+	local out="$BATS_TEST_TMPDIR/$(basename "$1")"
+	awk -v from="$2" '
+		/^removed[ \t]*\{/ && !skip { held = 1; b = "" }
+		held { b = b $0 "\n"; if ($0 ~ /^}/) { held = 0; if (b !~ ("\n[ \t]*from[ \t]*=[ \t]*" from "[ \t]*\n")) printf "%s", b }; next }
+		{ print }
+	' "$1" >"$out"
+	if cmp -s "$1" "$out"; then
+		printf 'removed block not dropped: %s\n' "$2" >&2
+		return 1
+	fi
+}
 
 # Copies $1 to $BATS_TEST_TMPDIR/<basename> replacing the first occurrence of
 # the literal $2 with $3, only after the first line starting with $4 when given;
@@ -55,27 +83,25 @@ instance_ok() {
 	tf_block "$1" 'check "root_volume_size_applied" {' | grep -q 'aws_instance.host.root_block_device\[0\].volume_size == var.root_volume_gb'
 }
 
-# Succeeds when storage file $1 gates the data volume and attachment on the
-# flag, moves the old addresses to [0] and keeps them protected.
+# Succeeds when storage file $1 gates data_live on the flag, forgets data_v2
+# with removed blocks (destroy = false) and keeps DLM disabled by the flag.
 storage_ok() {
 	local v a d r
-	v=$(tf_block "$1" 'resource "aws_ebs_volume" "data_v2" {')
-	a=$(tf_block "$1" 'resource "aws_volume_attachment" "data_v2" {')
+	v=$(tf_block "$1" 'resource "aws_ebs_volume" "data_live" {')
+	a=$(tf_block "$1" 'resource "aws_volume_attachment" "data_live" {')
 	for r in "$v" "$a"; do
 		has '^[[:space:]]*count[[:space:]]*=[[:space:]]*var\.enable_volume_parking[[:space:]]*\?[[:space:]]*0[[:space:]]*:[[:space:]]*1[[:space:]]*$' "$r" || return 1
+		has '^[[:space:]]*prevent_destroy[[:space:]]*=[[:space:]]*true' "$r" || return 1
 	done
-	has '^[[:space:]]*prevent_destroy[[:space:]]*=[[:space:]]*true' "$v" || return 1
-	has '^[[:space:]]*prevent_destroy[[:space:]]*=[[:space:]]*true' "$a" || return 1
-	has '^[[:space:]]*volume_id[[:space:]]*=[[:space:]]*aws_ebs_volume\.data_v2\[0\]\.id[[:space:]]*$' "$a" || return 1
+	has '^[[:space:]]*volume_id[[:space:]]*=[[:space:]]*aws_ebs_volume\.data_live\[0\]\.id[[:space:]]*$' "$a" || return 1
+	# data_v2 is forgotten, never declared, never moved (#64).
 	for r in aws_ebs_volume.data_v2 aws_volume_attachment.data_v2; do
-		awk -v r="$r" '
-			/^moved[ \t]*\{/ { f = 1; b = "" }
-			f { b = b $0 "\n" }
-			f && /^}/ { f = 0; if (index(b, "from = " r "\n") && index(b, "to   = " r "[0]\n")) ok = 1 }
-			END { exit !ok }' "$1" || return 1
+		d=$(removed_block "$1" "$r")
+		[[ -n "$d" ]] || return 1
+		has '^[[:space:]]*destroy[[:space:]]*=[[:space:]]*false[[:space:]]*$' "$d" || return 1
 	done
-	# Forgetting the live volume belongs to the activation step (#64).
-	awk '/^removed[ \t]*\{/ { f = 1 } f && /from[ \t]*=[ \t]*aws_(ebs_volume|volume_attachment)\.data_v2/ { bad = 1 } f && /^}/ { f = 0 } END { exit bad }' "$1" || return 1
+	if grep -Eq '^resource "aws_(ebs_volume|volume_attachment)" "data_v2"' "$1"; then return 1; fi
+	awk '/^moved[ \t]*\{/ { f = 1 } f && /data_v2/ { bad = 1 } f && /^}/ { f = 0 } END { exit bad }' "$1" || return 1
 	# DLM is disabled while volume parking runs (#63), never removed.
 	d=$(tf_block "$1" 'resource "aws_dlm_lifecycle_policy" "daily" {')
 	[[ -n "$d" ]] || return 1
@@ -112,15 +138,23 @@ flag_ok() {
 	run ! instance_ok "$BATS_TEST_TMPDIR/compute.tf"
 }
 
-@test "the flag gates the data volume, moves it to [0] and disables DLM" {
+@test "the flag gates data_live, prod forgets data_v2 and DLM is disabled" {
 	run storage_ok modules/host/storage.tf
 	[ "$status" -eq 0 ]
 	local f=modules/host/storage.tf
 	mutate $f 'count = var.enable_volume_parking ? 0 : 1' 'count = 1'
 	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
-	mutate $f 'prevent_destroy = true' 'prevent_destroy = false' 'resource "aws_volume_attachment" "data_v2" {'
+	mutate $f 'prevent_destroy = true' 'prevent_destroy = false' 'resource "aws_volume_attachment" "data_live" {'
 	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
-	mutate $f 'to   = aws_ebs_volume.data_v2[0]' 'to   = aws_ebs_volume.data_v3[0]'
+	drop_removed $f aws_ebs_volume.data_v2
+	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
+	drop_removed $f aws_volume_attachment.data_v2
+	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
+	mutate $f 'destroy = false' 'destroy = true' '  from = aws_ebs_volume.data_v2'
+	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
+	printf 'moved {\n  from = aws_ebs_volume.data_v2\n  to   = aws_ebs_volume.data_live[0]\n}\n' | cat $f - >"$BATS_TEST_TMPDIR/storage.tf"
+	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
+	printf 'resource "aws_ebs_volume" "data_v2" {}\n' | cat $f - >"$BATS_TEST_TMPDIR/storage.tf"
 	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
 	mutate $f 'state = var.enable_volume_parking ? "DISABLED" : "ENABLED"' 'state = "ENABLED"'
 	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
@@ -128,19 +162,20 @@ flag_ok() {
 	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
 	mutate $f 'execution_role_arn = aws_iam_role.dlm.arn' 'count = 1' 'resource "aws_dlm_lifecycle_policy" "daily" {'
 	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
-	printf 'removed {\n  from = aws_ebs_volume.data_v2\n\n  lifecycle {\n    destroy = false\n  }\n}\n' | cat modules/host/storage.tf - >"$BATS_TEST_TMPDIR/storage.tf"
-	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
 }
 
-@test "enable_volume_parking defaults to false in the module, prod and tfvars" {
+@test "enable_volume_parking defaults to false in the module and prod; prod tfvars activates it" {
 	run flag_ok modules/host/variables.tf
 	[ "$status" -eq 0 ]
 	run flag_ok envs/prod/variables.tf
 	[ "$status" -eq 0 ]
-	grep -Eq '^enable_volume_parking[[:space:]]*=[[:space:]]*false[[:space:]]*$' envs/prod/terraform.tfvars
+	grep -Eq '^enable_volume_parking[[:space:]]*=[[:space:]]*true[[:space:]]*$' envs/prod/terraform.tfvars
+	grep -Eq '^data_volume_gb[[:space:]]*=[[:space:]]*100[[:space:]]*$' envs/prod/terraform.tfvars
 	grep -Eq '^[[:space:]]*enable_volume_parking[[:space:]]*=[[:space:]]*var\.enable_volume_parking[[:space:]]*$' envs/prod/main.tf
 	mutate modules/host/variables.tf 'default     = false' 'default     = true' 'variable "enable_volume_parking" {'
 	run ! flag_ok "$BATS_TEST_TMPDIR/variables.tf"
+	mutate envs/prod/terraform.tfvars 'enable_volume_parking      = true' 'enable_volume_parking      = false'
+	run ! grep -Eq '^enable_volume_parking[[:space:]]*=[[:space:]]*true[[:space:]]*$' "$BATS_TEST_TMPDIR/terraform.tfvars"
 }
 
 @test "cycle sizes are published in SSM only with the flag on" {
@@ -160,7 +195,7 @@ flag_ok() {
 	for k in enabled instance_id availability_zone kms_key_arn root_device_name data_device_name root_volume_gb data_volume_gb root_volume_gb_param data_volume_gb_param; do
 		has "^[[:space:]]*${k}[[:space:]]*=" "$m"
 	done
-	has 'value[[:space:]]*=[[:space:]]*one\(aws_ebs_volume\.data_v2\[\*\]\.id\)' "$(tf_block modules/host/outputs.tf 'output "data_volume_id" {')"
+	has 'value[[:space:]]*=[[:space:]]*one\(aws_ebs_volume\.data_live\[\*\]\.id\)' "$(tf_block modules/host/outputs.tf 'output "data_volume_id" {')"
 	p=$(tf_block envs/prod/outputs.tf 'output "volume_parking" {')
 	has 'value[[:space:]]*=[[:space:]]*module\.host\.volume_parking' "$p"
 	grep -Eq '^[[:space:]]*root_device_name[[:space:]]*=[[:space:]]*"/dev/sda1"[[:space:]]*$' modules/host/storage.tf

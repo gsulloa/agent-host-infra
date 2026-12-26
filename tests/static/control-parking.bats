@@ -176,8 +176,26 @@ flag_ok() {
 	grep -qF 'parking_table_name        = one(module.parking[*].table_name)' <<<"$block"
 	grep -qF 'parking_table_arn         = one(module.parking[*].table_arn)' <<<"$block"
 	grep -qF 'ready_email_enabled       = var.alert_email != null' <<<"$block"
-	run ! grep -E '^\s*volume_init_usd_per_gib' envs/prod/terraform.tfvars
+	grep -Eq '^volume_init_usd_per_gib[[:space:]]*=[[:space:]]*0\.0036[[:space:]]*$' envs/prod/terraform.tfvars
 	grep -q 'default     = null' <(tf_block envs/prod/variables.tf 'variable "volume_init_usd_per_gib"')
+}
+
+# Succeeds when price $2 is the us-east-1 EBS volume initialization price of the tier of rate $1 (MiB/s).
+tier_ok() {
+	if (($1 > 200)); then [[ "$2" == 0.0036 ]]; else [[ "$2" == 0.0024 ]]; fi
+}
+
+@test "the fast start price matches the EBS tier of the fast start rate" {
+	local rate price
+	rate=$(tf_block modules/control_app/variables.tf 'variable "fast_start_rate_mibps" {' |
+		sed -nE 's/^[[:space:]]*default[[:space:]]*=[[:space:]]*([0-9]+)[[:space:]]*$/\1/p')
+	price=$(sed -nE 's/^volume_init_usd_per_gib[[:space:]]*=[[:space:]]*([0-9.]+)[[:space:]]*$/\1/p' envs/prod/terraform.tfvars)
+	[[ -n "$rate" && -n "$price" ]]
+	! grep -q 'fast_start_rate_mibps' envs/prod/main.tf
+	tier_ok "$rate" "$price"
+	run ! tier_ok 300 0.0024
+	run ! tier_ok 150 0.0036
+	grep -q 'https://aws.amazon.com/ebs/pricing/' envs/prod/terraform.tfvars
 }
 
 # The PWA ids of the parking UX exist in the HTML and are used by the script.

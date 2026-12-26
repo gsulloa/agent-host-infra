@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
-# Data volume shrink (#53): the data volume is the smaller encrypted data_v2 on
-# /dev/sdg, the original volume and attachment are only forgotten with removed
+# Data volume shrink (#53): the data volume is the smaller encrypted data_live
+# (data_v2 until #64) on /dev/sdg, the original volume and attachment and, since
+# volume parking was activated (#64), data_v2 are only forgotten with removed
 # blocks (destroy = false), the size and budget defaults agree with the
 # documented cost and the runbook covers the manual migration.
 
@@ -62,11 +63,11 @@ drop_removed() {
 
 has() { grep -Eq "$1" <<<"$2"; }
 
-# Succeeds when the storage file $1 declares only the smaller data_v2 volume
-# and attachment and merely forgets the original ones.
+# Succeeds when the storage file $1 declares only the smaller data_live volume
+# and attachment and merely forgets the original ones and data_v2.
 storage_ok() {
 	local v a r
-	v=$(tf_block "$1" 'resource "aws_ebs_volume" "data_v2" {')
+	v=$(tf_block "$1" 'resource "aws_ebs_volume" "data_live" {')
 	[[ -n "$v" ]] || return 1
 	has '^[[:space:]]*size[[:space:]]*=[[:space:]]*var\.data_volume_gb[[:space:]]*$' "$v" || return 1
 	has '^[[:space:]]*type[[:space:]]*=[[:space:]]*"gp3"[[:space:]]*$' "$v" || return 1
@@ -75,15 +76,15 @@ storage_ok() {
 	has '^[[:space:]]*availability_zone[[:space:]]*=[[:space:]]*var\.availability_zone[[:space:]]*$' "$v" || return 1
 	has '^[[:space:]]*Snapshot[[:space:]]*=[[:space:]]*"daily"[[:space:]]*$' "$v" || return 1
 	has '^[[:space:]]*prevent_destroy[[:space:]]*=[[:space:]]*true[[:space:]]*$' "$v" || return 1
-	a=$(tf_block "$1" 'resource "aws_volume_attachment" "data_v2" {')
+	a=$(tf_block "$1" 'resource "aws_volume_attachment" "data_live" {')
 	[[ -n "$a" ]] || return 1
 	has '^[[:space:]]*device_name[[:space:]]*=[[:space:]]*local\.data_device_name[[:space:]]*$' "$a" || return 1
 	grep -Eq '^[[:space:]]*data_device_name[[:space:]]*=[[:space:]]*"/dev/sdg"[[:space:]]*$' "$1" || return 1
-	has '^[[:space:]]*volume_id[[:space:]]*=[[:space:]]*aws_ebs_volume\.data_v2\[0\]\.id[[:space:]]*$' "$a" || return 1
+	has '^[[:space:]]*volume_id[[:space:]]*=[[:space:]]*aws_ebs_volume\.data_live\[0\]\.id[[:space:]]*$' "$a" || return 1
 	has '^[[:space:]]*instance_id[[:space:]]*=[[:space:]]*aws_instance\.host\.id[[:space:]]*$' "$a" || return 1
 	if grep -Eq '^resource "aws_ebs_volume" "data" \{' "$1"; then return 1; fi
 	if grep -Eq '^resource "aws_volume_attachment" "data" \{' "$1"; then return 1; fi
-	for r in aws_ebs_volume.data aws_volume_attachment.data; do
+	for r in aws_ebs_volume.data aws_volume_attachment.data aws_ebs_volume.data_v2 aws_volume_attachment.data_v2; do
 		b=$(removed_block "$1" "$r")
 		[[ -n "$b" ]] || return 1
 		has '^[[:space:]]*destroy[[:space:]]*=[[:space:]]*false[[:space:]]*$' "$b" || return 1
@@ -121,10 +122,10 @@ budget_ok() {
 	awk -v b="$b" -v x="$x" 'BEGIN { exit !(b > x) }'
 }
 
-# Prints references to the forgotten volume or attachment under $1, ignoring
-# the `from` lines of removed blocks.
+# Prints references to the forgotten volumes or attachments (data, data_v2)
+# under $1, ignoring the `from` lines of removed blocks.
 old_refs() {
-	grep -rEn 'aws_(ebs_volume|volume_attachment)\.data([^_A-Za-z0-9]|$)' "$1" --include='*.tf' |
+	grep -rEn 'aws_(ebs_volume|volume_attachment)\.data(_v2)?([^_A-Za-z0-9]|$)' "$1" --include='*.tf' |
 		grep -Ev '^[^:]+:[0-9]+:[[:space:]]*from[[:space:]]*=' || true
 }
 
@@ -145,7 +146,11 @@ old_refs() {
 	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
 	mutate $f 'Snapshot = "daily"' 'Snapshot = "weekly"'
 	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
-	mutate $f 'resource "aws_ebs_volume" "data_v2"' 'resource "aws_ebs_volume" "data"'
+	mutate $f 'resource "aws_ebs_volume" "data_live"' 'resource "aws_ebs_volume" "data"'
+	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
+	drop_removed $f aws_volume_attachment.data_v2
+	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
+	drop_removed $f aws_ebs_volume.data_v2
 	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
 	drop_removed $f aws_volume_attachment.data
 	run ! storage_ok "$BATS_TEST_TMPDIR/storage.tf"
@@ -159,12 +164,14 @@ old_refs() {
 	mkdir "$BATS_TEST_TMPDIR/neg"
 	printf 'output "x" {\n  value = aws_ebs_volume.data.id\n}\n' >"$BATS_TEST_TMPDIR/neg/x.tf"
 	run ! test -z "$(old_refs "$BATS_TEST_TMPDIR/neg")"
+	printf 'output "x" {\n  value = aws_ebs_volume.data_v2[0].id\n}\n' >"$BATS_TEST_TMPDIR/neg/x.tf"
+	run ! test -z "$(old_refs "$BATS_TEST_TMPDIR/neg")"
 }
 
 @test "data_volume_id outputs the new volume" {
 	run tf_block modules/host/outputs.tf 'output "data_volume_id" {'
 	[ "$status" -eq 0 ]
-	[[ "$output" == *"one(aws_ebs_volume.data_v2[*].id)"* ]]
+	[[ "$output" == *"one(aws_ebs_volume.data_live[*].id)"* ]]
 }
 
 @test "data_volume_gb defaults to 30 with a 20 GiB minimum in the module and prod" {

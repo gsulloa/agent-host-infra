@@ -267,7 +267,9 @@ right away, see
 
 ## Snapshots and data
 
-Live volumes (default, `enable_volume_parking = false`):
+Live volumes (default, `enable_volume_parking = false`; the Terraform-managed
+volume is `data_live`; deployments with the flag off, prod runs volume parking
+since #64):
 
 - The data volume is `/dev/sdg` (hosts deployed before #53 had it at `/dev/sdf`
   until the [migration](#shrink-the-data-volume-53-human) is done), mounted at `/home/agent`, labeled
@@ -375,7 +377,8 @@ offline. After the first real restore, check on the host `lsblk`, `df -h /` and
 Volume parking replaces the permanent data volume with snapshots: when the host
 stops, the root and data volumes are snapshotted, verified and deleted, and every
 start recreates them from the latest verified snapshots. It exists only with
-`enable_volume_parking = true` (off in prod until the activation step, #64);
+`enable_volume_parking = true` (on in prod since #64; activation runbook:
+[volume-parking-activation.md](volume-parking-activation.md));
 this runbook is the reference for operating it. Costs and the cycle diagram are
 in the [README](../README.md#volume-parking-cycle). The phone app side is in
 [control-app.md](control-app.md#volume-parking-62).
@@ -676,7 +679,8 @@ already took and rotates nothing. Retention and its IAM role never touch those
 snapshots (they carry no `AgentHostParking` tag), and they are not in the Recycle Bin,
 so deleting them is permanent. Delete them by hand only after the validation window
 of the activation (#64), suggested at 7 days, with at least two successful park and
-restore cycles and one verified snapshot per role:
+restore cycles and one verified snapshot per role (step 8 of the
+[activation runbook](volume-parking-activation.md#8-cleanup-and-measured-cost)):
 
 ```sh
 aws ec2 describe-snapshots --owner-ids self --filters Name=tag:Snapshot,Values=daily Name=tag:Project,Values=agent-host --query 'Snapshots[].[SnapshotId,StartTime,VolumeId]' --output table
@@ -690,7 +694,8 @@ delete them one by one.
 ### Seed
 
 The activation procedure (tagging the live volumes and the first `seed` execution) is
-in [modules/parking/README.md](../modules/parking/README.md#seed-procedure-for-64).
+in [volume-parking-activation.md](volume-parking-activation.md#4-seed) and in
+[modules/parking/README.md](../modules/parking/README.md#seed-procedure-for-64).
 Tag the seed snapshots `AgentHostRetain=hold` during the validation of #64 and release
 them when it ends.
 
@@ -723,7 +728,7 @@ validate AWS/SSM timing, relay, pairing, actual metrics, snapshots or EC2 shutdo
    mount-failure rehearsal, confirm runtime never starts/writes onto root,
    restore attachment/UUID and recover as above. Do not format during this test.
 6. With volume parking, accept the park and restore cycle on the real host as
-   described in the activation step (#64): two park/restore rounds, the phases in
+   described in the [activation runbook](volume-parking-activation.md) (#64): two park/restore rounds, the phases in
    [Volume parking](#phases), the checks of
    [Check for orphaned volumes and hidden costs](#check-for-orphaned-volumes-and-hidden-costs)
    and a retention dry run.
@@ -873,11 +878,11 @@ All items must hold; otherwise do not apply.
    instance blocks the apply. See
    [Shrink the data volume](#shrink-the-data-volume-53-human). With volume parking,
    the #63 apply with `enable_volume_parking = false` changes nothing (the module has
-   no resources and DLM stays `ENABLED`). Turning the flag on (#64) shows the new
-   retention Lambda, its log group, role and policy, in-place updates of the state
-   machine, of the Step Function and ops policies and of DLM (`state = "DISABLED"`),
-   and nothing else; any destroy or replace of the DynamoDB table, the Recycle Bin
-   rule, a volume or the instance blocks the apply.
+   no resources and DLM stays `ENABLED`). Activating volume parking (#64) is a guided
+   procedure: follow [volume-parking-activation.md](volume-parking-activation.md) and run
+   `scripts/plan-guard.sh` on every saved plan; it forgets `data_v2` and its attachment,
+   creates the parking module and destroys or replaces nothing. A create of any
+   `aws_ebs_volume` or `aws_volume_attachment` blocks the apply.
 6. Redaction: never share plan output without redacting account IDs, ARNs and
    emails.
 
@@ -979,6 +984,10 @@ re-encrypted or deleted.
    the state, so it is ruled out without an explicit human decision.
 
 ## Shrink the data volume (#53, human)
+
+Historical (#53): written for the Terraform-managed `data_v2`, which prod forgot when
+volume parking was activated (#64). With the flag off the managed volume is now
+`data_live`.
 
 **Historical context.** This runbook applies only to hosts with live volumes. With
 volume parking the data size is `data_volume_gb` at every restore and the filesystem

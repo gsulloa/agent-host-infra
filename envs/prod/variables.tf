@@ -39,7 +39,7 @@ variable "root_volume_gb" {
 }
 
 variable "enable_volume_parking" {
-  description = "Volume parking (#58): keep root and data as snapshots while stopped. Leave false until the activation sub-issue (#64)."
+  description = "Volume parking (#58). Prod runs it since #64 (terraform.tfvars). Never set it back to false on an activated deployment: the plan fails on purpose (prevent_destroy on the parking table and Recycle Bin rule). A new deployment starts with false; see docs/volume-parking-activation.md."
   type        = bool
   default     = false
 }
@@ -79,7 +79,7 @@ variable "volume_parking_retention_dry_run" {
 }
 
 variable "data_volume_gb" {
-  description = "Persistent data EBS volume size in GiB. EBS cannot shrink in place: lowering it on a deployed host needs a new volume and a data copy (docs/operations.md)."
+  description = "Persistent data EBS volume size in GiB. EBS cannot shrink in place: lowering it on a deployed host needs a new volume and a data copy (docs/operations.md). With volume parking it is the size every restore creates (prod: 100) and the filesystem grows online."
   type        = number
   default     = 30
 
@@ -208,7 +208,7 @@ variable "control_app_schedule_max_days" {
 }
 
 variable "volume_init_usd_per_gib" {
-  description = "Price per GiB of the EBS volume initialization rate for the fast start estimate (#62). Verify on the EBS pricing page before setting; null shows it as not configured."
+  description = "Price per GiB of full snapshot size of the EBS provisioned volume initialization rate, for the fast start estimate (#62). us-east-1: 0.0036 for 201-300 MiB/s (the fast start default, 300), 0.0024 for 100-200 MiB/s (EBS pricing page). Null shows it as not configured."
   type        = number
   default     = null
   nullable    = true
