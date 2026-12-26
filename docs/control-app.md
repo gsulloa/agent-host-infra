@@ -289,6 +289,105 @@ max uptime until you turn it off.
 month), above the $10 budget. The app asks for confirmation and shows a banner
 while pinned.
 
+## Volume parking (#62)
+
+Everything here exists only with `enable_volume_parking = true` (off in prod until
+#64). Without it the app keeps the legacy screen and the new routes answer
+`409 parking_disabled`.
+
+**Phases.** The app reads the `DataState` tag of #60 and shows *Restaurando discos,
+Conectando discos, Arrancando, Esperando al host, Lista* when starting and
+*Apagando, Respaldando N %, Apagada y respaldada* when stopping. The percentage is
+the live `Progress` of the cycle snapshots (`DescribeSnapshots`, weighted by volume
+size), never lower than the tag. *Esperando al host* turns into *Lista* when
+`/api/host` reports healthy. The ETA per phase is the median of the last 10
+successful cycles in DynamoDB, the linear extrapolation of the snapshot progress
+(from 10 %) or fixed defaults without history; it says which one it used. The
+primary button is disabled while the host is restoring, attaching or booting.
+Pressing *Encender* during a backup asks for confirmation: the restore of #60
+preempts the backup and reattaches the same volumes (while the snapshot is being
+verified it waits for it to finish and restores from the new one).
+
+**Polling.** The server suggests the interval (`poll_after_s`: 5 s in transitions,
+15 s while backing up, 30 s when parked or failed); ready hosts use 30 s, and the
+interval doubles (up to 60 s) after 10 minutes without a phase change. A hidden app
+never polls. `/api/status` and `/api/host` run first and `/api/parking` follows
+sequentially (concurrency is reserved at 2).
+
+**Scheduled start.** *Encendido programado* creates one EventBridge Scheduler
+one-shot schedule named `start-once` in the `<name>-parking` group:
+`at(...)` in UTC computed in the browser from the local time (the zone is stored
+in the description for display only), `ActionAfterCompletion=DELETE`, at least
+2 minutes and at most `control_app_schedule_max_days` (7) days ahead. A second one
+answers `409 schedule_exists`; cancelling is idempotent. The schedule starts the
+state machine with the fixed input
+`{"action":"restore","requested_by":"schedule"}` through a role that can only
+`states:StartExecution` that one state machine.
+
+**Fast start.** The switch adds `volume_initialization_rate_mibps` (the configured
+300 MiB/s) to the fixed restore input. The request only carries `fast: true|false`;
+the rate never comes from the client. The estimated cost is the snapshot GiB times
+`volume_init_usd_per_gib`; while that variable is `null` (the default) the app says
+the rate is not configured. Check the EBS pricing page before setting it.
+
+**Information and errors.** The *Respaldo y datos* card shows the data state, the
+last verified backup (time and size of data and system snapshots), the cost of the
+session and of the last cycle and the estimated parked cost. A failed or stalled
+cycle shows a fixed Spanish explanation per error code of #60 (never raw AWS
+text) and the actions that apply: *Reintentar encendido* (`/api/start`) and
+*Reconciliar* (`/api/reconcile`, only when the cycle failed or has been stalled,
+with the fixed input `{"action":"reconcile","trigger":"manual"}`).
+
+**Ready email.** The host publishes once per boot to the alerts topic when the
+runtime answers healthy after a restore (see [operations](operations.md#ready-email-volume-parking)).
+Web Push is a follow-up.
+
+**IAM and blast radius.** The app role gains, in a separate policy
+(`<name>-control-parking-ux`): `dynamodb:GetItem`/`Query` on the parking table
+limited to the `state`, `history#restore` and `history#park` partitions;
+`kms:Decrypt` only through DynamoDB; `ec2:DescribeSnapshots` (no resource-level
+permissions); `scheduler:Create/Get/DeleteSchedule` on `start-*` in the parking
+group; and `iam:PassRole` of the Scheduler role to `scheduler.amazonaws.com` only.
+With a compromised Lambda the worst case is a recurring schedule in that group
+that starts restores, which persists after access is cut: see the revocation steps
+below. The new mutating routes use the same cookie, same-origin and
+`X-Agent-Host` checks; logs only add the keys `fast`, `schedule` and `reconcile`
+(never the time, the zone, ARNs, execution names or snapshot ids).
+
+**Cost.** Fixed cost is 0 USD per month (group, roles and policies are free);
+Scheduler, DynamoDB reads and the extra Lambda invocations stay within cents.
+
+### Manual acceptance on the phone (human, after #64 activates the flag)
+
+Do not paste the URL, token, cookies, ARNs or the account id into any evidence.
+
+- [ ] Open the installed app (iOS and Android): version 5 is visible; if it says 4,
+      close and reopen it (the service worker changes cache).
+- [ ] Parked: *Apagada y respaldada*, the data card shows the last backup, GiB of
+      data and system, the parked cost estimate and the ready email as active.
+- [ ] Start without fast start: the steps advance in order, the ETA is shown and
+      decreases, the button stays disabled until *Esperando al host* with SSM Online.
+      Note the real time against the ETA.
+- [ ] The *Agent host listo* email arrives once, with the `r-...` cycle.
+- [ ] Stop: *Apagando*, *Respaldando N %* (compare with the snapshot `Progress` in
+      the console) and *Apagada y respaldada*.
+- [ ] Press *Encender* while backing up: the confirmation appears and the host
+      starts reattaching the same volumes (`source=live` in the execution output);
+      no volume is deleted.
+- [ ] Fast start: the cost note (or "Tarifa no configurada") is shown and the new
+      volumes carry `VolumeInitializationRate = 300`.
+- [ ] Schedule a start 3 minutes ahead: the app shows it in the phone's zone;
+      `aws scheduler get-schedule --name start-once --group-name <name>-parking`
+      shows `at(...)` in UTC with `ActionAfterCompletion=DELETE`; at the time the
+      host starts and the schedule disappears.
+- [ ] Create and cancel another schedule; try one 20 days ahead ("Como máximo 7
+      días") and a second one ("Ya hay un encendido programado").
+- [ ] Optional, only if the owner authorizes it: with `triggers_enabled = false`
+      the cycle stalls and the app offers *Reconciliar* after 10 to 15 minutes.
+- [ ] With the app open and the runtime idle the watcher still stops the host
+      (polling is not activity); Lambda invocations are about 2 to 12 per minute
+      while the app is visible and none in the background.
+
 ## Rotation and revocation
 
 - Rotate `session_key`: every session ends within 5 minutes (secrets are cached
@@ -297,7 +396,12 @@ while pinned.
 - Lost phone: rotate both. To revoke without an apply, run the revocation drill
   commands (`--placeholder` on the token, rotate `session_key`).
 - Kill switch: `control_app_paused = true` sets reserved concurrency to 0 and the
-  URL answers `429` (in-place change).
+  URL answers `429` (in-place change). It does not cancel a schedule that already
+  exists.
+- With volume parking, also list and delete the schedules of the group
+  (`aws scheduler list-schedules --group-name <name>-parking`, then
+  `delete-schedule --name <schedule> --group-name <name>-parking`), because a
+  compromised Lambda could have created recurring ones.
 
 ## Troubleshooting
 
@@ -309,6 +413,8 @@ while pinned.
 | `409 stopping` | The instance is shutting down; wait until it is stopped. |
 | `409 ssm_offline` | Graceful stop impossible; use the forced stop. |
 | `409 update_pending` / health `update_pending` | The host has an old bundle: `make provision`. |
+| `409 parking_disabled` | `/api/parking`, `/api/schedule` or `/api/reconcile` without volume parking. |
+| `409 schedule_exists` / `not_needed` | A scheduled start already exists / nothing to reconcile. |
 | `429` | The app is paused (`control_app_paused`) or throttled. |
 | `502` | AWS call failed; see the log `code`. |
 | `504` | The host did not answer within 10 s. |
@@ -350,9 +456,10 @@ The CMK already exists, so there is no extra key cost. With
   is `restore:requested` or the current `restore:*` phase); `running`/`pending`
   answer `200`, other states `409`. The role loses `ec2:StartInstances` and
   `kms:CreateGrant` and gains `states:ListExecutions`/`states:StartExecution` on that
-  state machine only (separate inline policy). `/api/status` adds
-  `volume_parking: {phase, progress}` from the `DataState` tag, the base for the
-  phase UI of #62; without parking the key is absent.
+  state machine only (separate inline policy). `/api/status` adds the
+  `volume_parking` block (phase, progress, step, ETA, error and polling hint, see
+  [Volume parking (#62)](#volume-parking-62)) from the `DataState` tag; without
+  parking the key is absent.
 - The `kms:CreateGrant` statement may be unnecessary; confirm after the first
   start from the app and remove it if so.
 

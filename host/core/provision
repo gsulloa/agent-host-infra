@@ -245,11 +245,14 @@ install_units() {
 	run install -m 0644 "${AGENT_HOST_RUNTIME_DIR}/core/systemd/agent-host-idle.service" /etc/systemd/system/
 	run install -m 0644 "${AGENT_HOST_RUNTIME_DIR}/core/systemd/agent-host-idle.timer" /etc/systemd/system/
 	run install -m 0644 "${AGENT_HOST_RUNTIME_DIR}/core/systemd/agent-host-data-grow.service" /etc/systemd/system/
+	run install -m 0644 "${AGENT_HOST_RUNTIME_DIR}/core/systemd/agent-host-ready-notify.service" /etc/systemd/system/
 	run install -m 0644 "${runtime_dir}/runtime.service" /etc/systemd/system/agent-host-runtime.service
 	run systemctl daemon-reload
 	run systemctl enable agent-host-secrets.service
 	run systemctl enable agent-host-idle.timer
 	run systemctl enable agent-host-data-grow.service
+	# Not started here: it only makes sense at boot (it exits at once without a DataState tag).
+	run systemctl enable agent-host-ready-notify.service
 	run systemctl enable agent-host-runtime.service
 }
 

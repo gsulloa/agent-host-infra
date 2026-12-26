@@ -58,6 +58,18 @@ Operator permissions with parking: `ssm:GetParameters` on both parameters,
 `states:StartExecution` and `states:ListExecutions` on the state machine,
 `states:DescribeExecution` on its executions and `ec2:DescribeInstances`.
 
+### Ready email (volume parking)
+
+With volume parking the unit `agent-host-ready-notify.service` (enabled by
+`make provision`, not blocking boot) checks the `DataState` tag on every boot. Only
+for a tag of a restore cycle (`phase` `restore:starting` or `started`, cycle
+`r-...`) newer than this boot it waits up to `READY_NOTIFY_TIMEOUT` seconds (900 by
+default, read from `idle.conf`) for the runtime health probe and publishes once to
+the alerts topic through the helper the idle watcher already uses: *Agent host
+listo* when healthy, or a not-ready notice on timeout. It publishes nothing without
+the tag (parking off, legacy starts) and nothing after a plain reboot. To disable
+it: `sudo systemctl disable --now agent-host-ready-notify.service` on the host.
+
 ## Idle shutdown
 
 The `agent-host-idle.timer` runs the watcher every 60 s. It shuts down when:

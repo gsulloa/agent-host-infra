@@ -40,6 +40,20 @@
     <section class="card" id="card-status">
       <p id="phase" class="phase">Cargando…</p>
       <p id="phase-detail" class="muted"></p>
+      <ol id="steps-start" class="steps hidden">
+        <li id="step-restoring" data-state="pending">Restaurando discos</li>
+        <li id="step-attaching" data-state="pending">Conectando discos</li>
+        <li id="step-booting" data-state="pending">Arrancando</li>
+        <li id="step-waiting_host" data-state="pending">Esperando al host</li>
+        <li id="step-ready" data-state="pending">Lista</li>
+      </ol>
+      <ol id="steps-stop" class="steps hidden">
+        <li id="step-stopping" data-state="pending">Apagando</li>
+        <li id="step-backing_up" data-state="pending">Respaldando</li>
+        <li id="step-parked" data-state="pending">Apagada y respaldada</li>
+      </ol>
+      <progress id="phase-progress" class="hidden" max="100" value="0"></progress>
+      <p id="eta" class="muted hidden"></p>
       <dl>
         <dt>Tiempo encendida</dt><dd id="uptime">-</dd>
         <dt>Costo de la sesión</dt><dd id="cost">-</dd>
@@ -58,8 +72,19 @@
         <dt>Motivo del watcher</dt><dd id="idle-reason">-</dd>
         <dt>Actualizado por el watcher</dt><dd id="idle-updated">-</dd>
       </dl>
+      <label class="switch hidden" id="fast-wrap">
+        <input id="fast-toggle" type="checkbox">
+        <span>Arranque rápido</span>
+      </label>
+      <p id="fast-note" class="muted hidden"></p>
       <button id="primary-btn" class="primary" type="button" disabled>Encender</button>
       <p id="message" class="error hidden" role="alert"></p>
+      <div id="parking-error" class="error hidden" role="alert">
+        <p id="parking-error-title"></p>
+        <p id="parking-error-detail" class="muted"></p>
+        <button id="retry-start" type="button" class="hidden">Reintentar encendido</button>
+        <button id="reconcile-btn" type="button" class="hidden">Reconciliar</button>
+      </div>
       <div id="startup-error" class="error hidden" role="alert">
         <p>El host tardó más de 10 minutos en estar listo. Revisa:</p>
         <ul>
@@ -69,6 +94,33 @@
           <li>Desde tu equipo: <code>make status</code>.</li>
         </ul>
       </div>
+    </section>
+
+    <section class="card hidden" id="card-schedule">
+      <h2>Encendido programado</h2>
+      <p id="schedule-current" class="muted">Sin encendido programado.</p>
+      <form id="schedule-form">
+        <label for="schedule-at">Fecha y hora (tu zona horaria)</label>
+        <input id="schedule-at" type="datetime-local" required>
+        <label class="switch"><input id="schedule-fast" type="checkbox"><span>Con arranque rápido</span></label>
+        <button id="schedule-create" type="submit">Programar</button>
+      </form>
+      <button id="schedule-cancel" type="button" class="hidden">Cancelar encendido programado</button>
+      <p id="schedule-note" class="muted"></p>
+    </section>
+
+    <section class="card hidden" id="card-data">
+      <h2>Respaldo y datos</h2>
+      <dl>
+        <dt>Estado de los datos</dt><dd id="data-state">-</dd>
+        <dt>Último respaldo</dt><dd id="last-backup">-</dd>
+        <dt>Datos respaldados</dt><dd id="data-size">-</dd>
+        <dt>Sistema respaldado</dt><dd id="root-size">-</dd>
+        <dt>Costo de la sesión</dt><dd id="cycle-cost">-</dd>
+        <dt>Último ciclo</dt><dd id="last-cycle-cost">-</dd>
+        <dt>Costo apagado (mes, estimado)</dt><dd id="parked-monthly">-</dd>
+        <dt>Aviso de listo por email</dt><dd id="ready-email">-</dd>
+      </dl>
     </section>
 
     <section class="card" id="card-hold">

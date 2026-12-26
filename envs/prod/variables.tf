@@ -162,6 +162,29 @@ variable "control_app_max_hold_hours" {
   }
 }
 
+variable "control_app_schedule_max_days" {
+  description = "Furthest one-shot scheduled start the control app accepts, in days (#62)."
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.control_app_schedule_max_days == floor(var.control_app_schedule_max_days) && var.control_app_schedule_max_days >= 1 && var.control_app_schedule_max_days <= 14
+    error_message = "control_app_schedule_max_days must be an integer between 1 and 14."
+  }
+}
+
+variable "volume_init_usd_per_gib" {
+  description = "Price per GiB of the EBS volume initialization rate for the fast start estimate (#62). Verify on the EBS pricing page before setting; null shows it as not configured."
+  type        = number
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.volume_init_usd_per_gib == null || try(var.volume_init_usd_per_gib >= 0, false)
+    error_message = "volume_init_usd_per_gib must be null or not negative."
+  }
+}
+
 variable "enable_tailscale" {
   description = "Documented future option; not implemented in this issue."
   type        = bool

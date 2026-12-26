@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Fake sleep for tests. With FAKE_SLEEP_LOG set it records the request and returns
+# at once; otherwise it is the real sleep, so other tests keep their timing.
+
+set -euo pipefail
+
+if [[ -n "${FAKE_SLEEP_LOG:-}" ]]; then
+	printf '%s\n' "$*" >>"$FAKE_SLEEP_LOG"
+	exit 0
+fi
+real=$(command -p -v sleep)
+exec "$real" "$@"

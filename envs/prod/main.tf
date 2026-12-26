@@ -181,6 +181,11 @@ module "control_app" {
 
   volume_parking_enabled    = var.enable_volume_parking
   parking_state_machine_arn = one(module.parking[*].state_machine_arn)
+  parking_table_name        = one(module.parking[*].table_name)
+  parking_table_arn         = one(module.parking[*].table_arn)
+  schedule_max_days         = var.control_app_schedule_max_days
+  volume_init_usd_per_gib   = var.volume_init_usd_per_gib
+  ready_email_enabled       = var.alert_email != null
 }
 
 module "parking" {

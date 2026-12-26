@@ -136,3 +136,78 @@ variable "parking_state_machine_arn" {
     error_message = "parking_state_machine_arn must be a Step Functions state machine ARN."
   }
 }
+
+variable "parking_table_name" {
+  description = "Volume parking DynamoDB table (#60) read for state and history, or null while parking is off."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+variable "parking_table_arn" {
+  description = "ARN of the volume parking DynamoDB table (#60), or null while parking is off."
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.parking_table_arn == null || can(regex("^arn:aws[a-zA-Z-]*:dynamodb:[a-z0-9-]+:[0-9]{12}:table/[A-Za-z0-9_.-]{3,255}$", var.parking_table_arn))
+    error_message = "parking_table_arn must be a DynamoDB table ARN."
+  }
+
+  validation {
+    condition     = !var.volume_parking_enabled || (var.parking_table_arn != null && var.parking_table_name != null)
+    error_message = "volume_parking_enabled requires parking_table_name and parking_table_arn."
+  }
+}
+
+variable "schedule_max_days" {
+  description = "Furthest one-shot scheduled start the app accepts, in days."
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.schedule_max_days == floor(var.schedule_max_days) && var.schedule_max_days >= 1 && var.schedule_max_days <= 14
+    error_message = "schedule_max_days must be an integer between 1 and 14."
+  }
+}
+
+variable "fast_start_rate_mibps" {
+  description = "EBS volume initialization rate used by the fast start switch (MiB/s)."
+  type        = number
+  default     = 300
+
+  validation {
+    condition     = var.fast_start_rate_mibps == floor(var.fast_start_rate_mibps) && var.fast_start_rate_mibps >= 100 && var.fast_start_rate_mibps <= 300
+    error_message = "fast_start_rate_mibps must be an integer between 100 and 300."
+  }
+}
+
+variable "volume_init_usd_per_gib" {
+  description = "Price per GiB of the EBS provisioned volume initialization rate, for the fast start estimate. Null shows the price as not configured."
+  type        = number
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.volume_init_usd_per_gib == null || try(var.volume_init_usd_per_gib >= 0, false)
+    error_message = "volume_init_usd_per_gib must be null or not negative."
+  }
+}
+
+variable "snapshot_gb_month_usd" {
+  description = "EBS snapshot price per GB-month for the parked cost estimate."
+  type        = number
+  default     = 0.05
+
+  validation {
+    condition     = var.snapshot_gb_month_usd >= 0
+    error_message = "snapshot_gb_month_usd must not be negative."
+  }
+}
+
+variable "ready_email_enabled" {
+  description = "Whether the alerts topic has an email subscription (shown in the app; no secret)."
+  type        = bool
+  default     = false
+}
