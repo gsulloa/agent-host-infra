@@ -27,7 +27,7 @@ SSM en cada arranque y la key cambia sin recrear `user_data`.
 ## Cifrado y borrado
 
 - Root y volumen de datos gp3 cifrados con la CMK `alias/agent-host`.
-- El volumen de datos (`aws_ebs_volume.data_v2`, 30 GiB por defecto, mínimo 20) se adjunta en `/dev/sdg` y usa tag `Snapshot=daily`. El volumen original de 100 GiB se olvida con `removed { lifecycle { destroy = false } }` y se borra a mano tras la migración (#53, `docs/operations.md`). Con `enable_volume_parking = true` Terraform no crea el volumen de datos (count 0) y publica `root_volume_gb`/`data_volume_gb`/`volume_parking` en `/agent-host/config/`. En un state existente el plan falla por `prevent_destroy` hasta la activación (#64), que lo olvida con `removed` (el retiro de `data_v2` pertenece a #64).
+- El volumen de datos (`aws_ebs_volume.data_live`, 30 GiB por defecto, mínimo 20) existe solo con el flag apagado: se adjunta en `/dev/sdg` y usa tag `Snapshot=daily`. El volumen original de 100 GiB se olvida con `removed { lifecycle { destroy = false } }` y se borra a mano tras la migración (#53, `docs/operations.md`); `data_v2` (#53) se olvida igual desde #64. Con `enable_volume_parking = true` Terraform no crea el volumen de datos (count 0) y publica `root_volume_gb`/`data_volume_gb`/`volume_parking` en `/agent-host/config/`. En un state que aún gestiona `data_live` el plan falla por `prevent_destroy` hasta que Terraform lo olvide (`docs/volume-parking-activation.md`).
 - DLM toma snapshots diarios (03:00) con retención de 7 y los cifra con la
   misma CMK. Solo corre con volúmenes vivos: con `enable_volume_parking` la
   política queda `DISABLED` (#63; no se borra y conserva lo que ya tomó), porque
@@ -101,28 +101,12 @@ El output `volume_parking` es el contrato para #60/#61: flag, instancia, zona,
 CMK, dispositivos (`/dev/sda1`, `/dev/sdg`), tamaños, nombres de los parámetros
 SSM y nombres de volumen. `data_volume_id` es null con el flag activo.
 
-Activación (lo aplica #64; no aplicar antes), en un solo commit junto con
-`enable_volume_parking = true` y `data_volume_gb = 100`: borrar los `resource`
-y los `moved` de `aws_ebs_volume.data_v2` y `aws_volume_attachment.data_v2`,
-ajustar `data_volume_id` y agregar:
-
-```hcl
-removed {
-  from = aws_ebs_volume.data_v2
-
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = aws_volume_attachment.data_v2
-
-  lifecycle {
-    destroy = false
-  }
-}
-```
+Activación (#64): `data_v2` (#53) y su attachment se olvidan con bloques `removed { lifecycle
+{ destroy = false } }` (Terraform los saca del state sin destruirlos ni desconectarlos), y
+el volumen de los despliegues con el flag apagado es `data_live`, con count por flag y
+`prevent_destroy`. Un despliegue nuevo empieza con el flag apagado y lo activa con
+[docs/volume-parking-activation.md](../../docs/volume-parking-activation.md) y
+[docs/deployment.md](../../docs/deployment.md).
 
 ## Secretos
 

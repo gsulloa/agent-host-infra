@@ -6,7 +6,7 @@ only exists with `enable_volume_parking = true` (`count = 0` otherwise, so the
 flag-off plan has no changes). The CLI, the remote start Lambda and the control
 app start it (#61, #62); the snapshot retention, DLM disabling, kill switch and
 the cost model and runbook belong to #63 (see [Retención](#retención-63)), and
-turning the flag on in prod to #64.
+turning the flag on in prod to #64 ([activation runbook](../../docs/volume-parking-activation.md)).
 
 ## What it creates
 
@@ -111,6 +111,8 @@ notified. Park and reconcile report `busy` when anything runs.
 
 ## Seed (procedure for #64)
 
+The complete, guarded procedure is in [docs/volume-parking-activation.md](../../docs/volume-parking-activation.md).
+
 Once the flag is on and the instance is **stopped**:
 
 1. Tag the live volumes (a human step; the roles cannot do it). Use the real ids, never commit them:
@@ -132,8 +134,8 @@ Once the flag is on and the instance is **stopped**:
 
 Activating the flag with untagged volumes makes the first stop fail with `missing_tags`:
 the alert arrives and the volumes stay. Tag them and run a manual `reconcile`.
-Optional human check before #64, with the deployment credentials: `aws stepfunctions
-validate-state-machine-definition` on the rendered definition.
+The activation runbook validates the rendered definition with `aws stepfunctions
+validate-state-machine-definition`.
 
 ## Disabling after activation
 
@@ -178,7 +180,8 @@ la limpieza nunca convierte un park exitoso en fallido ni alarga el lock que esp
   actualiza los ítems `lock` y `state` de la tabla.
 - Con el flag apagado no existe nada de esto. DLM queda `DISABLED` con el flag (ver
   `modules/host`); sus snapshots previos se borran a mano en #64
-  ([procedimiento](../../docs/operations.md#dlm-and-pre-parking-snapshots)).
+  ([procedimiento](../../docs/operations.md#dlm-and-pre-parking-snapshots) y
+  [paso 8 del runbook](../../docs/volume-parking-activation.md#8-cleanup-and-measured-cost)).
 
 ## Costs
 
@@ -215,8 +218,10 @@ next reconcile (at most a day).
   it is never verified, a later restore stops with `newer_unverified_snapshot` instead of guessing.
 - The state machine has no execution logging (Standard keeps 90 days of history and every failure
   alerts through SNS); this avoids log delivery permissions on `*`.
-- If `CreateVolume` is denied on `ec2:ParentSnapshot` or `ec2:VolumeType` during the first real
-  restore (#64), drop only that condition and record it in that PR.
+- The Service Authorization Reference lists every condition key these policies use for its action and
+  resource (checked for #64). If the first real restore is denied, follow step 7.7 of the
+  [activation runbook](../../docs/volume-parking-activation.md#7-rollback-by-step) (drop only the failing
+  condition in a follow-up PR).
 
 ## Tests
 

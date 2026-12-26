@@ -294,8 +294,7 @@ while pinned.
 
 ## Volume parking (#62)
 
-Everything here exists only with `enable_volume_parking = true` (off in prod until
-#64). Without it the app keeps the legacy screen and the new routes answer
+Everything here exists only with `enable_volume_parking = true` (on in prod since #64). Without it the app keeps the legacy screen and the new routes answer
 `409 parking_disabled`.
 
 **Phases.** The app reads the `DataState` tag of #60 and shows *Restaurando discos,
@@ -331,7 +330,9 @@ state machine with the fixed input
 300 MiB/s) to the fixed restore input. The request only carries `fast: true|false`;
 the rate never comes from the client. The estimated cost is the snapshot GiB times
 `volume_init_usd_per_gib`; while that variable is `null` (the default) the app says
-the rate is not configured. Check the EBS pricing page before setting it.
+the rate is not configured. Prod sets `volume_init_usd_per_gib = 0.0036` (us-east-1, 300 MiB/s
+tier, billed per GiB of full snapshot size); a fast start of a host with about 8 GiB of data
+in its snapshots costs about 0.03 USD.
 
 **Information and errors.** The *Respaldo y datos* card shows the data state, the
 last verified backup (time and size of data and system snapshots), the cost of the
