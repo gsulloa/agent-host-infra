@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+case "$1" in
+-s) printf '%s\n' "${GATE_FAKE_UNAME_S:-Linux}" ;;
+-m) printf '%s\n' "${GATE_FAKE_UNAME_M:-x86_64}" ;;
+*) printf '%s\n' "${GATE_FAKE_UNAME_S:-Linux}" ;;
+esac

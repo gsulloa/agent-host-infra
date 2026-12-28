@@ -49,14 +49,15 @@ apt_install() {
 install_base_packages() {
 	run env DEBIAN_FRONTEND=noninteractive apt-get update
 	apt_install ca-certificates curl jq unzip tar rsync gnupg lsb-release \
-		unattended-upgrades
+		unattended-upgrades make ripgrep
 }
 
 install_awscli_v2() {
-	if command -v aws >/dev/null 2>&1 && aws --version 2>&1 | grep -q 'aws-cli/2'; then
+	local arch tmp aws_version=''
+	if command -v aws >/dev/null 2>&1 && aws_version=$(aws --version 2>&1) &&
+		[[ "$aws_version" == *aws-cli/2* ]]; then
 		return 0
 	fi
-	local arch tmp
 	case "$(uname -m)" in
 	aarch64 | arm64) arch=aarch64 ;;
 	x86_64 | amd64) arch=x86_64 ;;
@@ -208,6 +209,27 @@ refresh_agents_pipeline() {
 	esac
 }
 
+# Pinned local gate tools (make check-strict) in /opt/agent-host-gate, outside
+# /opt/agent-host because fetch-bundle rsyncs --delete there. Never fatal: it
+# downloads a few hundred MB and must not fail provisioning.
+install_gate_tools() {
+	local rc=0
+	if [[ "$dry_run" == 1 ]]; then
+		log info 'dry-run: would install the pinned gate tools in /opt/agent-host-gate'
+		return 0
+	fi
+	run install -d -m 0755 -o root -g root /opt/agent-host-gate || rc=$?
+	if [[ "$rc" == 0 ]]; then
+		timeout 1200 "${AGENT_HOST_RUNTIME_DIR}/core/bin/agent-host-gate-tools" install \
+			--prefix /opt/agent-host-gate || rc=$?
+	fi
+	if [[ "$rc" == 0 ]]; then
+		log info 'gate tools ready in /opt/agent-host-gate'
+	else
+		log warn "gate tools install failed (rc ${rc}); provisioning continues"
+	fi
+}
+
 install_runtime() {
 	local runtime=$1
 	local runtime_version=$2
@@ -350,6 +372,9 @@ clear_stale_hold
 run systemctl restart agent-host-secrets.service
 run systemctl start agent-host-idle.timer
 run systemctl restart agent-host-runtime.service
+
+# After the runtime is up: a slow or failed download never delays it.
+install_gate_tools
 
 # Last on purpose: it is optional and can take minutes, so it must never delay
 # the runtime or the idle timer.

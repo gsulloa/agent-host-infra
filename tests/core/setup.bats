@@ -585,3 +585,26 @@ git_install_run() { run bash -c 'source "$SETUP_GIT_INSTALLER"; git_install_pack
  done
  [ "$(cat "$TEST_TMP/operator-hold")" = preserved ]
 }
+
+@test "login capability checks read the whole help output and preserve failure semantics" {
+ export SETUP_FAKE_HELP=large
+ for p in codex claude; do
+  run bash -c 'source "$SETUP_USER_SCRIPT"; diagnostics=$SETUP_DIAGNOSTICS; setup_auth "$1"' _ "$p"
+  [ "$status" -eq 0 ]
+ done
+ rg -q '"login", "--device-auth"' "$SETUP_TOOL_CALLS"
+ rg -q '"login", "--claudeai"' "$SETUP_TOOL_CALLS"
+ rm -f "$SETUP_TOOL_CALLS" "$TEST_TMP/auth/codex" "$TEST_TMP/auth/claude"
+ export SETUP_FAKE_HELP=missing
+ for p in codex claude; do
+  run bash -c 'source "$SETUP_USER_SCRIPT"; diagnostics=$SETUP_DIAGNOSTICS; setup_auth "$1"' _ "$p"
+  [ "$status" -eq 1 ]
+ done
+ run ! rg '"login", "--device-auth"|"login", "--claudeai"' "$SETUP_TOOL_CALLS"
+ export SETUP_FAKE_HELP=fail
+ for p in codex claude; do
+  run bash -c 'source "$SETUP_USER_SCRIPT"; diagnostics=$SETUP_DIAGNOSTICS; setup_auth "$1"' _ "$p"
+  [ "$status" -eq 1 ]
+ done
+ run ! rg '"login", "--device-auth"|"login", "--claudeai"' "$SETUP_TOOL_CALLS"
+}

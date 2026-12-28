@@ -48,12 +48,23 @@ locals {
 
 #trivy:ignore:AVD-AWS-0178:VPC Flow Logs are out of scope; access is SSM-only with CloudTrail
 resource "aws_vpc" "this" {
+  #checkov:skip=CKV2_AWS_11:VPC Flow Logs are out of scope (cost); access is SSM-only with CloudTrail and the host SG has no inbound rules
   cidr_block           = var.vpc_cidr
   enable_dns_support   = true
   enable_dns_hostnames = true
 
   tags = merge(var.tags, {
     Name = "${var.name}-vpc"
+  })
+}
+
+# The default security group is adopted with no rules so that nothing can use
+# it by accident: all of its inbound and outbound rules are removed.
+resource "aws_default_security_group" "this" {
+  vpc_id = aws_vpc.this.id
+
+  tags = merge(var.tags, {
+    Name = "${var.name}-default"
   })
 }
 
@@ -99,6 +110,7 @@ resource "aws_route_table_association" "public" {
 # Egress-only security group: the host is reached through SSM or an outbound
 # runtime relay. There are deliberately no inbound rules of any kind.
 resource "aws_security_group" "host" {
+  #checkov:skip=CKV2_AWS_5:Attached to the host instance in modules/host through var.security_group_id; checkov does not follow cross-module references
   name        = "${var.name}-host"
   description = "Egress-only security group for the agent host"
   vpc_id      = aws_vpc.this.id

@@ -1,0 +1,368 @@
+#!/usr/bin/env bash
+# Install the pinned local gate tooling (make check-strict) under a prefix.
+#
+#   agent-host-gate-tools install --prefix ABS_DIR
+#
+# Used by provision (root, /opt/agent-host-gate) and by `make gate-tools`
+# (user prefix, no sudo; Linux or macOS arm64). Versions and sha256 come from
+# the GATE_* pins of versions.env; checkov comes from a hash-pinned wheel lock.
+# Every download is verified against its pinned sha256 before it is extracted.
+# Nothing is piped into a shell and no package is built from source.
+
+set -euo pipefail
+umask 022
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+versions_file=${AGENT_HOST_GATE_VERSIONS:-${script_dir}/../../versions.env}
+checkov_lock=${AGENT_HOST_GATE_CHECKOV_LOCK:-${script_dir}/../../gate/checkov-requirements.txt}
+
+die() {
+	printf 'ERROR: %s\n' "$*" >&2
+	exit 1
+}
+
+info() {
+	printf '%s\n' "$*"
+}
+
+work=''
+cleanup() {
+	if [[ -n "$work" && -d "$work" ]]; then rm -rf "$work"; fi
+}
+trap cleanup EXIT
+
+# --- pins -------------------------------------------------------------------
+
+# Read only GATE_* keys with strictly validated values; versions.env is never
+# sourced. Each value lands in a variable named pin_<KEY>.
+load_pins() {
+	local line key value found=0
+	[[ -r "$versions_file" ]] || die "cannot read pins: ${versions_file}"
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		[[ "$line" == GATE_*=* ]] || continue
+		key=${line%%=*}
+		value=${line#*=}
+		[[ "$key" =~ ^GATE_[A-Z0-9_]+$ ]] || die "invalid pin name: ${key}"
+		case "$key" in
+		*_SHA256 | *_SHA256_*)
+			[[ "$value" =~ ^[a-f0-9]{64}$ ]] || die "${key} must be a 64-character lowercase sha256"
+			;;
+		*_PYTHON | *_VERSION)
+			[[ "$value" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || die "${key} must be an exact version (got '${value}')"
+			;;
+		*) die "unknown pin: ${key}" ;;
+		esac
+		printf -v "pin_${key}" '%s' "$value"
+		found=1
+	done <"$versions_file"
+	[[ "$found" == 1 ]] || die "no GATE_* pins in ${versions_file}"
+}
+
+pin() {
+	local name="pin_GATE_$1" value
+	value=${!name-}
+	[[ -n "$value" ]] || die "missing pin GATE_$1 in ${versions_file}"
+	printf '%s' "$value"
+}
+
+# --- platform ---------------------------------------------------------------
+
+platform=''
+detect_platform() {
+	local os arch
+	os=$(uname -s)
+	arch=$(uname -m)
+	case "${os}:${arch}" in
+	Linux:x86_64 | Linux:amd64) platform=LINUX_AMD64 ;;
+	Linux:aarch64 | Linux:arm64) platform=LINUX_ARM64 ;;
+	Darwin:arm64) platform=DARWIN_ARM64 ;;
+	*) die "unsupported platform ${os}/${arch}; supported: linux amd64/arm64 and darwin arm64" ;;
+	esac
+}
+
+# --- helpers ----------------------------------------------------------------
+
+sha256_of() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | awk '{print $1}'
+	else
+		shasum -a 256 "$1" | awk '{print $1}'
+	fi
+}
+
+# download URL EXPECTED_SHA DEST: fetch to DEST and fail unless the digest matches.
+download() {
+	local url=$1 expected=$2 dest=$3 actual
+	curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$dest" "$url" ||
+		die "download failed: ${url}"
+	actual=$(sha256_of "$dest")
+	if [[ "$actual" != "$expected" ]]; then
+		rm -f "$dest"
+		die "sha256 mismatch for ${url}: expected ${expected}, got ${actual}"
+	fi
+}
+
+stamp_file() {
+	printf '%s/share/agent-host-gate/%s.stamp' "$prefix" "$1"
+}
+
+# stamp_ok TOOL VALUE PATH...: true when the stamp matches and every PATH exists.
+stamp_ok() {
+	local tool=$1 value=$2 file path
+	shift 2
+	file=$(stamp_file "$tool")
+	[[ -f "$file" && "$(cat "$file")" == "$value" ]] || return 1
+	for path in "$@"; do
+		[[ -e "$path" ]] || return 1
+	done
+}
+
+write_stamp() {
+	local file
+	file=$(stamp_file "$1")
+	mkdir -p "$(dirname "$file")"
+	printf '%s\n' "$2" >"${file}.tmp"
+	mv -f "${file}.tmp" "$file"
+}
+
+# place SRC DEST: install executable atomically in the destination directory.
+place() {
+	local src=$1 dest=$2 tmp
+	mkdir -p "$(dirname "$dest")"
+	tmp="$(dirname "$dest")/.$(basename "$dest").tmp.$$"
+	install -m 0755 "$src" "$tmp"
+	mv -f "$tmp" "$dest"
+}
+
+# extract KIND ARCHIVE MEMBER OUTDIR
+extract() {
+	local kind=$1 archive=$2 member=$3 out=$4
+	mkdir -p "$out"
+	case "$kind" in
+	zip) unzip -q -o "$archive" "$member" -d "$out" ;;
+	tgz) tar -xzf "$archive" -C "$out" "$member" ;;
+	*) die "internal: unknown archive kind ${kind}" ;;
+	esac
+	[[ -f "${out}/${member}" ]] || die "archive ${archive##*/} lacks ${member}"
+}
+
+# install_binary TOOL VERSION SHA URL KIND MEMBER DEST
+install_binary() {
+	local tool=$1 version=$2 sha=$3 url=$4 kind=$5 member=$6 dest=$7 file src
+	if stamp_ok "$tool" "$version $sha $platform" "$dest"; then
+		info "${tool} ${version}: already installed"
+		return 0
+	fi
+	info "${tool} ${version}: installing"
+	file="${work}/${tool}.download"
+	download "$url" "$sha" "$file"
+	if [[ "$kind" == raw ]]; then
+		src=$file
+	else
+		extract "$kind" "$file" "$member" "${work}/${tool}.x"
+		src="${work}/${tool}.x/${member}"
+	fi
+	place "$src" "$dest"
+	write_stamp "$tool" "$version $sha $platform"
+	rm -rf "$file" "${work}/${tool}.x"
+}
+
+# --- tools ------------------------------------------------------------------
+
+install_terraform() {
+	local v p
+	v=$(pin TERRAFORM_VERSION)
+	case "$platform" in
+	LINUX_AMD64) p=linux_amd64 ;;
+	LINUX_ARM64) p=linux_arm64 ;;
+	DARWIN_ARM64) p=darwin_arm64 ;;
+	esac
+	install_binary terraform "$v" "$(pin "TERRAFORM_SHA256_${platform}")" \
+		"https://releases.hashicorp.com/terraform/${v}/terraform_${v}_${p}.zip" \
+		zip terraform "${prefix}/bin/terraform"
+}
+
+install_tflint() {
+	local v p
+	v=$(pin TFLINT_VERSION)
+	case "$platform" in
+	LINUX_AMD64) p=linux_amd64 ;;
+	LINUX_ARM64) p=linux_arm64 ;;
+	DARWIN_ARM64) p=darwin_arm64 ;;
+	esac
+	install_binary tflint "$v" "$(pin "TFLINT_SHA256_${platform}")" \
+		"https://github.com/terraform-linters/tflint/releases/download/v${v}/tflint_${p}.zip" \
+		zip tflint "${prefix}/bin/tflint"
+}
+
+install_trivy() {
+	local v p
+	v=$(pin TRIVY_VERSION)
+	case "$platform" in
+	LINUX_AMD64) p=Linux-64bit ;;
+	LINUX_ARM64) p=Linux-ARM64 ;;
+	DARWIN_ARM64) p=macOS-ARM64 ;;
+	esac
+	install_binary trivy "$v" "$(pin "TRIVY_SHA256_${platform}")" \
+		"https://github.com/aquasecurity/trivy/releases/download/v${v}/trivy_${v}_${p}.tar.gz" \
+		tgz trivy "${prefix}/bin/trivy"
+}
+
+install_shellcheck() {
+	local v p
+	v=$(pin SHELLCHECK_VERSION)
+	case "$platform" in
+	LINUX_AMD64) p=linux.x86_64 ;;
+	LINUX_ARM64) p=linux.aarch64 ;;
+	DARWIN_ARM64) p=darwin.aarch64 ;;
+	esac
+	install_binary shellcheck "$v" "$(pin "SHELLCHECK_SHA256_${platform}")" \
+		"https://github.com/koalaman/shellcheck/releases/download/v${v}/shellcheck-v${v}.${p}.tar.gz" \
+		tgz "shellcheck-v${v}/shellcheck" "${prefix}/bin/shellcheck"
+}
+
+install_shfmt() {
+	local v p
+	v=$(pin SHFMT_VERSION)
+	case "$platform" in
+	LINUX_AMD64) p=linux_amd64 ;;
+	LINUX_ARM64) p=linux_arm64 ;;
+	DARWIN_ARM64) p=darwin_arm64 ;;
+	esac
+	install_binary shfmt "$v" "$(pin "SHFMT_SHA256_${platform}")" \
+		"https://github.com/mvdan/sh/releases/download/v${v}/shfmt_v${v}_${p}" \
+		raw '' "${prefix}/bin/shfmt"
+}
+
+install_gitleaks() {
+	local v p
+	v=$(pin GITLEAKS_VERSION)
+	case "$platform" in
+	LINUX_AMD64) p=linux_x64 ;;
+	LINUX_ARM64) p=linux_arm64 ;;
+	DARWIN_ARM64) p=darwin_arm64 ;;
+	esac
+	install_binary gitleaks "$v" "$(pin "GITLEAKS_SHA256_${platform}")" \
+		"https://github.com/gitleaks/gitleaks/releases/download/v${v}/gitleaks_${v}_${p}.tar.gz" \
+		tgz gitleaks "${prefix}/bin/gitleaks"
+}
+
+uv_bin=''
+install_uv() {
+	local v triple
+	v=$(pin UV_VERSION)
+	case "$platform" in
+	LINUX_AMD64) triple=x86_64-unknown-linux-gnu ;;
+	LINUX_ARM64) triple=aarch64-unknown-linux-gnu ;;
+	DARWIN_ARM64) triple=aarch64-apple-darwin ;;
+	esac
+	uv_bin="${prefix}/libexec/agent-host-gate/uv"
+	install_binary uv "$v" "$(pin "UV_SHA256_${platform}")" \
+		"https://github.com/astral-sh/uv/releases/download/${v}/uv-${triple}.tar.gz" \
+		tgz "uv-${triple}/uv" "$uv_bin"
+}
+
+install_bats() {
+	local v sha file src
+	v=$(pin BATS_VERSION)
+	sha=$(pin BATS_SHA256)
+	if stamp_ok bats "$v $sha any" "${prefix}/bin/bats" "${prefix}/libexec/bats-core"; then
+		info "bats ${v}: already installed"
+		return 0
+	fi
+	info "bats ${v}: installing"
+	file="${work}/bats.download"
+	download "https://github.com/bats-core/bats-core/archive/refs/tags/v${v}.tar.gz" "$sha" "$file"
+	mkdir -p "${work}/bats.x"
+	tar -xzf "$file" -C "${work}/bats.x" \
+		"bats-core-${v}/bin" "bats-core-${v}/libexec" "bats-core-${v}/lib"
+	src="${work}/bats.x/bats-core-${v}"
+	[[ -f "${src}/bin/bats" ]] || die 'bats archive lacks bin/bats'
+	# Copy the verified tree; upstream install.sh is never executed.
+	mkdir -p "${prefix}/libexec" "${prefix}/lib"
+	rm -rf "${prefix}/libexec/bats-core" "${prefix}/lib/bats-core"
+	cp -R "${src}/libexec/bats-core" "${prefix}/libexec/bats-core"
+	cp -R "${src}/lib/bats-core" "${prefix}/lib/bats-core"
+	chmod -R u+rwX,go+rX,go-w "${prefix}/libexec/bats-core" "${prefix}/lib/bats-core"
+	place "${src}/bin/bats" "${prefix}/bin/bats"
+	write_stamp bats "$v $sha any"
+	rm -rf "$file" "${work}/bats.x"
+}
+
+# checkov lives in a venv built only from the hash-locked wheels; nothing is
+# compiled and no dependency is resolved at install time.
+install_checkov() {
+	local v lock_sha py venv want python_version
+	v=$(pin CHECKOV_VERSION)
+	py=$(pin CHECKOV_PYTHON)
+	[[ -r "$checkov_lock" ]] || die "cannot read the checkov lock: ${checkov_lock}"
+	grep -q "^checkov==${v} " "$checkov_lock" || die "checkov lock does not pin checkov==${v}"
+	lock_sha=$(sha256_of "$checkov_lock")
+	venv="${prefix}/libexec/agent-host-gate/checkov-${v}"
+	want="${v} ${lock_sha} ${py} ${platform}"
+	if stamp_ok checkov "$want" "${venv}/bin/checkov" "${prefix}/bin/checkov"; then
+		info "checkov ${v}: already installed"
+		return 0
+	fi
+	info "checkov ${v}: installing"
+	# The venv is built in place (its scripts embed the interpreter path); the
+	# stamp is written last, so a partial build is never considered installed.
+	rm -f "$(stamp_file checkov)"
+	rm -rf "$venv"
+	mkdir -p "${prefix}/libexec/agent-host-gate"
+	export UV_NO_CONFIG=1 UV_CACHE_DIR="${work}/uv-cache"
+	if [[ "$platform" == DARWIN_ARM64 ]]; then
+		UV_PYTHON_DOWNLOADS=automatic "$uv_bin" venv --quiet --python "$py" \
+			--python-preference only-managed "$venv"
+	else
+		UV_PYTHON_DOWNLOADS=never "$uv_bin" venv --quiet --python /usr/bin/python3 "$venv"
+	fi
+	python_version=$("${venv}/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+	[[ "$python_version" == "$py" ]] ||
+		die "checkov needs Python ${py}; the interpreter provides ${python_version}"
+	UV_PYTHON_DOWNLOADS=never "$uv_bin" pip install --quiet --python "${venv}/bin/python" \
+		--require-hashes --no-deps --only-binary :all: \
+		--index-url https://pypi.org/simple -r "$checkov_lock"
+	[[ -x "${venv}/bin/checkov" ]] || die 'checkov entry point missing after install'
+	mkdir -p "${prefix}/bin"
+	ln -sfn "${venv}/bin/checkov" "${prefix}/bin/.checkov.tmp.$$"
+	mv -f "${prefix}/bin/.checkov.tmp.$$" "${prefix}/bin/checkov"
+	write_stamp checkov "$want"
+	# Drop previous checkov versions.
+	local old
+	for old in "${prefix}"/libexec/agent-host-gate/checkov-*; do
+		[[ "$old" == "$venv" || ! -e "$old" ]] || rm -rf "$old"
+	done
+	rm -rf "${work}/uv-cache"
+}
+
+# --- main -------------------------------------------------------------------
+
+usage() {
+	printf 'Usage: %s install --prefix ABSOLUTE_DIR\n' "$(basename "$0")" >&2
+	exit 2
+}
+
+[[ "${1-}" == install && "${2-}" == --prefix && $# -eq 3 ]] || usage
+prefix=$3
+[[ -n "$prefix" ]] || die 'the prefix must not be empty'
+[[ "$prefix" == /* ]] || die "the prefix must be an absolute path (got '${prefix}')"
+[[ "$prefix" != *$'\n'* ]] || die 'the prefix must not contain a newline'
+prefix=${prefix%/}
+[[ -n "$prefix" ]] || die 'refusing to install into /'
+
+load_pins
+detect_platform
+mkdir -p "${prefix}/bin"
+work=$(mktemp -d)
+
+install_terraform
+install_tflint
+install_trivy
+install_shellcheck
+install_shfmt
+install_gitleaks
+install_bats
+install_uv
+install_checkov
+info "gate tools ready in ${prefix}/bin"

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Fake curl: serves GATE_FAKE_ASSETS/<basename of the URL>; never touches the network.
+out=''
+url=''
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	-o)
+		out=$2
+		shift
+		;;
+	-*) ;;
+	*) url=$1 ;;
+	esac
+	shift
+done
+printf '%s\n' "$url" >>"$GATE_FAKE_CURL_LOG"
+file="$GATE_FAKE_ASSETS/${url##*/}"
+[ -f "$file" ] || exit 22
+cp "$file" "$out"

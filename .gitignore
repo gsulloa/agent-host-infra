@@ -20,3 +20,6 @@ __pycache__/
 
 # Pipeline plans are local working notes; the PR body keeps their summary.
 .claude/plans/
+
+# Module directories are validated standalone; only roots version their lock.
+modules/*/.terraform.lock.hcl
