@@ -239,6 +239,39 @@ class ViewTest(unittest.TestCase):
                 self.assertIsNone(out["error"])
                 self.assertEqual(out["eta_basis"], "none")
 
+    def test_start_eta_only_when_the_host_can_start(self):
+        total = sum(parking.DEFAULT_DURATIONS_S[phase] for phase in parking.START_SEQUENCE)
+        for ec2, phase in (("stopped", "parked"), ("stopping", "park:snapshotting"), ("stopped", "failed")):
+            with self.subTest(ec2=ec2, phase=phase):
+                out = self.view(ec2, phase, err="aws_error" if phase == "failed" else None)
+                if out["can_start"]:
+                    self.assertEqual(out["start_eta"], {"eta_s": total, "eta_basis": "default", "eta_samples": 0})
+        parked = self.view("stopped", "parked")
+        self.assertEqual(parked["start_eta"]["eta_s"], total)
+        self.assertEqual(parked["start_eta"]["eta_basis"], "default")
+        for ec2, phase in (("stopped", "restore:creating"), ("stopped", "restore:attaching"),
+                           ("pending", "restore:starting"), ("running", "started")):
+            with self.subTest(ec2=ec2, phase=phase):
+                out = self.view(ec2, phase, state_since=NOW - 30, uptime=30)
+                self.assertFalse(out["can_start"])
+                self.assertIsNone(out["start_eta"])
+
+    def test_start_eta_uses_the_restore_history(self):
+        ds = parking.parse_data_state(tag("parked", 100, since=_iso(NOW - 60), updated=_iso(NOW - 60)))
+        medians = {"restore:waiting": (10, 4), "restore:creating": (6, 4)}
+        out = parking.view(ec2_state="stopped", state_since=None, data_state=ds, ssm_ping="Online", now=NOW,
+                           medians={}, live_progress=None, start_medians=medians)
+        rest = sum(parking.DEFAULT_DURATIONS_S[p] for p in parking.START_SEQUENCE[2:])
+        self.assertEqual(out["start_eta"], {"eta_s": 10 + 6 + rest, "eta_basis": "history", "eta_samples": 4})
+
+    def test_start_eta_without_data_state_and_while_running(self):
+        stopped = parking.view(ec2_state="stopped", state_since=None, data_state=None, ssm_ping="Online", now=NOW,
+                               medians={}, live_progress=None)
+        self.assertEqual(stopped["start_eta"]["eta_basis"], "default")
+        running = parking.view(ec2_state="running", state_since=None, data_state=None, ssm_ping="Online", now=NOW,
+                               medians={}, live_progress=None)
+        self.assertIsNone(running["start_eta"])
+
     def test_eta_by_flow(self):
         start = self.view("stopped", "restore:creating", since_ago=10)
         self.assertEqual(start["eta_basis"], "default")
@@ -428,6 +461,12 @@ class EstimateTest(unittest.TestCase):
         self.assertEqual(out["session"]["total_usd"], 0.9)
         self.assertEqual(out["parked_monthly_usd_estimate"], 2.0)
         self.assertIsNone(out["last_cycle"])  # parked before it started
+
+    def test_cost_view_upper_bound_flag(self):
+        args = dict(hourly_usd=0.1, ebs_gb=730, ebs_gb_month_usd=0.1, uptime_s=None, last_started_at=None,
+                    last_parked_at=None, now=NOW, snapshot_gib_total=40, snapshot_gb_month_usd=0.05, fast_usd=None)
+        self.assertIs(parking.cost_view(**args)["parked_monthly_upper_bound"], False)
+        self.assertIs(parking.cost_view(**args, snapshot_upper_bound=True)["parked_monthly_upper_bound"], True)
 
     def test_cost_view_last_cycle_and_missing_values(self):
         out = parking.cost_view(

@@ -38,7 +38,7 @@
     </div>
 
     <section class="card" id="card-status">
-      <p id="phase" class="phase">Cargando…</p>
+      <p id="phase" class="phase" aria-live="polite">Cargando…</p>
       <p id="phase-detail" class="muted"></p>
       <ol id="steps-start" class="steps hidden">
         <li id="step-restoring" data-state="pending">Restaurando discos</li>
@@ -57,14 +57,18 @@
       <dl>
         <dt>Tiempo encendida</dt><dd id="uptime">-</dd>
         <dt>Costo de la sesión</dt><dd id="cost">-</dd>
+        <dt id="cost-parked-label" class="hidden">Apagada (respaldos)</dt><dd id="cost-parked" class="hidden">-</dd>
+        <dt id="cost-running-label" class="hidden">Encendida (instancia + discos)</dt><dd id="cost-running" class="hidden">-</dd>
         <dt>Apagado estimado</dt><dd id="shutdown">-</dd>
         <dt>Hold activo hasta</dt><dd id="hold-until">-</dd>
       </dl>
+      <p id="cost-note" class="muted hidden"></p>
       <h2>Detalle</h2>
       <dl id="detail">
         <dt>Instancia</dt><dd id="instance-id">-</dd>
-        <dt>Tarifa por hora</dt><dd id="hourly">-</dd>
-        <dt>EBS mensual estimado</dt><dd id="ebs-monthly">-</dd>
+        <dt id="hourly-label">Tarifa por hora</dt><dd id="hourly">-</dd>
+        <dt id="volumes-hourly-label" class="hidden">Discos por hora (solo encendida)</dt><dd id="volumes-hourly" class="hidden">-</dd>
+        <dt id="ebs-monthly-label">EBS mensual estimado</dt><dd id="ebs-monthly">-</dd>
         <dt>Inactiva</dt><dd id="idle-seconds">-</dd>
         <dt>Límite de inactividad</dt><dd id="idle-limit">-</dd>
         <dt>Restante por inactividad</dt><dd id="idle-remaining">-</dd>
@@ -118,7 +122,7 @@
         <dt>Sistema respaldado</dt><dd id="root-size">-</dd>
         <dt>Costo de la sesión</dt><dd id="cycle-cost">-</dd>
         <dt>Último ciclo</dt><dd id="last-cycle-cost">-</dd>
-        <dt>Costo apagado (mes, estimado)</dt><dd id="parked-monthly">-</dd>
+        <dt>Respaldos con la máquina apagada (mes, estimado)</dt><dd id="parked-monthly">-</dd>
         <dt>Aviso de listo por email</dt><dd id="ready-email">-</dd>
       </dl>
     </section>

@@ -62,7 +62,11 @@ session cookie. The static files are public and carry no data.
 | `POST /api/reconcile` | session + CSRF | Volume parking only: `202` when the cycle failed or stalled, `409 not_needed` otherwise |
 
 With volume parking `GET /api/status` also carries the `volume_parking` block (`phase`,
-`progress`, `flow`, `step`, ETA, `stale`, `can_start`, `error`, `poll_after_s`).
+`progress`, `flow`, `step`, ETA, `stale`, `can_start`, `error`, `poll_after_s`, and
+`start_eta` with `eta_s`, `eta_basis`, `eta_samples` while the host can start).
+`cost.model` is `parked` with volume parking (`hourly_usd`, `volumes_hourly_usd`,
+`running_hourly_usd`, no `ebs_monthly_usd_estimate`) or `always_on` (unchanged fields).
+`GET /api/parking` adds `cost.parked_monthly_upper_bound`.
 Without it `/api/parking`, `/api/schedule` and `/api/reconcile` answer
 `409 parking_disabled` after the session and CSRF checks.
 

@@ -221,7 +221,7 @@ pwa_ok() {
 	pwa_ok "$html" "$js"
 	run ! grep -nE '\sstyle=|\son[a-z]+=|https?://' "$html"
 	version=$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' lambda/control/app.py)
-	[ "$version" = 5 ]
+	[ "$version" = 6 ]
 	grep -q "const CACHE = \"ah-v${version}\";" lambda/control/static/sw.js
 
 	cp "$js" "$BATS_TEST_TMPDIR/app.js"
@@ -231,6 +231,86 @@ pwa_ok() {
 	cp "$js" "$BATS_TEST_TMPDIR/app.js"
 	mutate "$BATS_TEST_TMPDIR/app.js" 'Intl.DateTimeFormat().resolvedOptions().timeZone' '"UTC"'
 	run ! pwa_ok "$html" "$BATS_TEST_TMPDIR/app.js"
+}
+
+# Start feedback (#73): optimistic pending state, 3 s confirmation polling, no double start.
+feedback_ok() {
+	local html=$1 js=$2 css=$3 id handler
+	grep -qF 'const START_PENDING_TIMEOUT_MS = 90000;' "$js" || return 1
+	grep -qF 'const START_CONFIRM_POLL_S = 3;' "$js" || return 1
+	grep -qF 'button.dataset.busy = "1";' "$js" || return 1
+	handler=$(awk '/el\("primary-btn"\)\.addEventListener/ { f = 1 } f { print } f && /^    }\);/ { exit }' "$js")
+	grep -qF 'if (app.pending || app.busy) {' <<<"$handler" || return 1
+	grep -qF 's.cost.model === "parked"' "$js" || return 1
+	handler=$(awk '/el\("retry-start"\)\.addEventListener/ { f = 1 } f { print } f && /^    }\);/ { exit }' "$js")
+	grep -qF 'if (app.pending || app.busy) {' <<<"$handler" || return 1
+	grep -qF '!app.busy && !app.pending && wantsStart()' "$js" || return 1
+	grep -qF 'return !base ||' "$js" || return 1
+	grep -qF 'return START_CONFIRM_POLL_S;' "$js" || return 1
+	for id in cost-parked cost-running cost-note volumes-hourly hourly-label ebs-monthly-label; do
+		grep -qF "id=\"$id\"" "$html" || return 1
+		grep -qF "\"$id\"" "$js" || return 1
+	done
+	grep -qE 'id="phase"[^>]*aria-live="polite"' "$html" || return 1
+	grep -qF 'prefers-reduced-motion' "$css" || return 1
+	grep -qF '@keyframes ah-spin' "$css" || return 1
+	! grep -nE 'innerHTML|outerHTML|insertAdjacentHTML|localStorage|sessionStorage|setInterval' "$js" >/dev/null || return 1
+	! grep -nE '\sstyle=|\son[a-z]+=' "$html" >/dev/null || return 1
+}
+
+# The parked branch of /api/status must not publish the always-on EBS figure.
+cost_model_ok() {
+	local app=$1 branch
+	branch=$(awk '/^    if cfg\["parking_arn"\]:/ { f = 1 } f { print } f && /^    else:/ { exit }' "$app")
+	grep -qF '"model": "parked"' <<<"$branch" || return 1
+	grep -qF '"volumes_hourly_usd"' <<<"$branch" || return 1
+	! grep -qF 'ebs_monthly_usd_estimate' <<<"$branch" || return 1
+	grep -qF '"model": "always_on"' "$app" || return 1
+}
+
+@test "start feedback and cost model guards" {
+	local html=lambda/control/static/index.html js=lambda/control/static/app.js css=lambda/control/static/app.css
+	local app=lambda/control/app.py
+	feedback_ok "$html" "$js" "$css"
+	cost_model_ok "$app"
+
+	cp "$js" "$BATS_TEST_TMPDIR/app.js"
+	mutate "$BATS_TEST_TMPDIR/app.js" 'if (app.pending || app.busy) {' 'if (app.busy) {'
+	run ! feedback_ok "$html" "$BATS_TEST_TMPDIR/app.js" "$css"
+
+	cp "$js" "$BATS_TEST_TMPDIR/app.js"
+	mutate "$BATS_TEST_TMPDIR/app.js" 'el("retry-start").addEventListener("click", () => {
+      if (app.pending || app.busy) {' 'el("retry-start").addEventListener("click", () => {
+      if (app.busy) {'
+	run ! feedback_ok "$html" "$BATS_TEST_TMPDIR/app.js" "$css"
+
+	cp "$js" "$BATS_TEST_TMPDIR/app.js"
+	mutate "$BATS_TEST_TMPDIR/app.js" '!app.busy && !app.pending && wantsStart()' '!app.busy && wantsStart()'
+	run ! feedback_ok "$html" "$BATS_TEST_TMPDIR/app.js" "$css"
+
+	cp "$js" "$BATS_TEST_TMPDIR/app.js"
+	mutate "$BATS_TEST_TMPDIR/app.js" 'return !base ||' 'return true ||'
+	run ! feedback_ok "$html" "$BATS_TEST_TMPDIR/app.js" "$css"
+
+	cp "$css" "$BATS_TEST_TMPDIR/app.css"
+	mutate "$BATS_TEST_TMPDIR/app.css" 'prefers-reduced-motion' 'prefers-color-scheme'
+	run ! feedback_ok "$html" "$js" "$BATS_TEST_TMPDIR/app.css"
+
+	cp "$js" "$BATS_TEST_TMPDIR/app.js"
+	mutate "$BATS_TEST_TMPDIR/app.js" 'text("cost-parked", parkedText);' 'el("cost-parked").innerHTML = parkedText;'
+	run ! feedback_ok "$html" "$BATS_TEST_TMPDIR/app.js" "$css"
+
+	cp "$js" "$BATS_TEST_TMPDIR/app.js"
+	mutate "$BATS_TEST_TMPDIR/app.js" 'return START_CONFIRM_POLL_S;' 'return 30;'
+	run ! feedback_ok "$html" "$BATS_TEST_TMPDIR/app.js" "$css"
+
+	cp "$html" "$BATS_TEST_TMPDIR/index.html"
+	mutate "$BATS_TEST_TMPDIR/index.html" 'aria-live="polite"' ''
+	run ! feedback_ok "$BATS_TEST_TMPDIR/index.html" "$js" "$css"
+
+	cp "$app" "$BATS_TEST_TMPDIR/app.py"
+	mutate "$BATS_TEST_TMPDIR/app.py" '"model": "parked",' '"model": "parked", "ebs_monthly_usd_estimate": 1,'
+	run ! cost_model_ok "$BATS_TEST_TMPDIR/app.py"
 }
 
 # The ready notifier is a non-blocking unit that only publishes through notify_once.

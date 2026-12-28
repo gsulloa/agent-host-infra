@@ -290,7 +290,22 @@ def _view_base():
     return {"phase": None, "progress": None, "flow": "legacy", "step": "legacy", "since": None,
             "updated": None, "cycle": None, "eta_s": None, "eta_basis": "none", "eta_samples": 0,
             "overdue": False, "stale": False, "can_start": False, "start_preempts_park": False,
-            "error": None, "poll_after_s": POLL_FAST_S}
+            "error": None, "poll_after_s": POLL_FAST_S, "start_eta": None}
+
+
+def _start_eta(medians):
+    """ETA of a full start from the parked state, available before the click.
+
+    restore:waiting only has history when a start waited for the lock, so the basis is
+    "history" as soon as any phase of the sequence has samples."""
+    total = 0
+    samples = 0
+    for phase in START_SEQUENCE:
+        seconds, basis, count = expected(phase, medians)
+        total += seconds
+        if basis == "history":
+            samples = max(samples, count)
+    return {"eta_s": int(round(total)), "eta_basis": "history" if samples else "default", "eta_samples": samples}
 
 
 def _row(ec2_state, phase):
@@ -323,12 +338,15 @@ def _row(ec2_state, phase):
     return None
 
 
-def view(*, ec2_state, state_since, data_state, ssm_ping, now, medians, live_progress, uptime_s=None):
+def view(*, ec2_state, state_since, data_state, ssm_ping, now, medians, live_progress, uptime_s=None,
+         start_medians=None):
     """The `volume_parking` block of /api/status (see the plan, section 4.1)."""
     del ssm_ping  # reserved: readiness is decided by the client with /api/host
     out = _view_base()
     if data_state is None:
         out["can_start"] = ec2_state in ("stopped", "stopping")
+        if out["can_start"]:
+            out["start_eta"] = _start_eta(start_medians)
         return out
     phase = data_state["phase"]
     row = _row(ec2_state, phase)
@@ -371,6 +389,8 @@ def view(*, ec2_state, state_since, data_state, ssm_ping, now, medians, live_pro
 
     out["can_start"] = ec2_state in ("stopped", "stopping") and step not in ("restoring", "attaching", "booting")
     out["start_preempts_park"] = step in ("stopping", "backing_up")
+    if out["can_start"]:
+        out["start_eta"] = _start_eta(start_medians)
     return out
 
 
@@ -476,7 +496,7 @@ def _usd(value):
 
 
 def cost_view(*, hourly_usd, ebs_gb, ebs_gb_month_usd, uptime_s, last_started_at, last_parked_at,
-              now, snapshot_gib_total, snapshot_gb_month_usd, fast_usd):
+              now, snapshot_gib_total, snapshot_gb_month_usd, fast_usd, snapshot_upper_bound=False):
     volume_hourly = ebs_gb * ebs_gb_month_usd / 730
     compute = volumes = None
     if uptime_s is not None:
@@ -494,6 +514,7 @@ def cost_view(*, hourly_usd, ebs_gb, ebs_gb_month_usd, uptime_s, last_started_at
                     "fast_start_usd": _usd(fast_usd), "total_usd": _usd(sum(parts)) if parts else None},
         "last_cycle": last_cycle,
         "parked_monthly_usd_estimate": parked,
+        "parked_monthly_upper_bound": bool(snapshot_upper_bound),
     }
 
 

@@ -21,7 +21,7 @@ import ops
 import parking
 from botocore.exceptions import BotoCoreError, ClientError
 
-APP_VERSION = "5"
+APP_VERSION = "6"
 
 MAX_BODY_BYTES = 1024
 HOST_CACHE_SECONDS = 10
@@ -321,7 +321,27 @@ def _status(cfg, ctx):
     inst = ops.describe()
     ping = ops.ssm_ping() if inst["state"] == "running" else "unknown"
     uptime = inst["uptime_seconds"]
-    session_usd = round((uptime or 0) / 3600 * cfg["hourly_usd"], 4)
+    if cfg["parking_arn"]:
+        # Parked model: the data volumes only exist while the host is up, so the real cost is
+        # instance + volumes per running hour; there is no always-on EBS monthly figure.
+        volumes_hourly = round(cfg["ebs_gb"] * cfg["ebs_gb_month_usd"] / 730, 4)
+        running_hourly = round(cfg["hourly_usd"] + volumes_hourly, 4)
+        cost = {
+            "model": "parked",
+            "hourly_usd": cfg["hourly_usd"],
+            "volumes_hourly_usd": volumes_hourly,
+            "running_hourly_usd": running_hourly,
+            "session_usd": round((uptime or 0) / 3600 * running_hourly, 4),
+            "pin_daily_usd": round(running_hourly * 24, 2),
+        }
+    else:
+        cost = {
+            "model": "always_on",
+            "hourly_usd": cfg["hourly_usd"],
+            "session_usd": round((uptime or 0) / 3600 * cfg["hourly_usd"], 4),
+            "ebs_monthly_usd_estimate": round(cfg["ebs_gb"] * cfg["ebs_gb_month_usd"], 2),
+            "pin_daily_usd": round(cfg["hourly_usd"] * 24, 2),
+        }
     body = {
         "instance": {
             "id": inst["id"],
@@ -332,12 +352,7 @@ def _status(cfg, ctx):
         "ssm": {"ping": ping},
         "pinned": inst["pinned"],
         "phase": _phase(inst["state"], ping),
-        "cost": {
-            "hourly_usd": cfg["hourly_usd"],
-            "session_usd": session_usd,
-            "ebs_monthly_usd_estimate": round(cfg["ebs_gb"] * cfg["ebs_gb_month_usd"], 2),
-            "pin_daily_usd": round(cfg["hourly_usd"] * 24, 2),
-        },
+        "cost": cost,
         "limits": {
             "max_uptime_hours": cfg["max_uptime_hours"],
             "max_hold_hours": cfg["max_hold_hours"],
@@ -358,6 +373,7 @@ def _parking_view(inst, ping, ctx):
     now = int(time.time())
     ds = parking.parse_data_state(inst.get("data_state_raw"))
     medians, live = {}, None
+    start_medians = None
     if ds is not None and ds["phase"] not in ("parked", "failed"):
         stopping_side = inst["state"] in ("stopped", "stopping", "shutting-down") and not (
             ds["phase"].startswith("restore:") or ds["phase"] == "aborted")
@@ -365,6 +381,8 @@ def _parking_view(inst, ping, ctx):
         try:
             items = [parking.ddb_value({"M": item}) for item in ops.parking_history(action)]
             medians = parking.history_medians(items, action)
+            if action == "restore":
+                start_medians = medians
         except (BotoCoreError, ClientError) as error:
             _aws_failure(ctx, error)
         if ds["phase"] == "park:snapshotting" and ds["cycle"]:
@@ -372,9 +390,18 @@ def _parking_view(inst, ping, ctx):
                 live = parking.snapshot_progress(ops.cycle_snapshots(ds["cycle"]))
             except (BotoCoreError, ClientError) as error:
                 _aws_failure(ctx, error)
+    if start_medians is None and inst["state"] in ("stopped", "stopping"):
+        # The ETA of a start must be known before the click; ops.parking_history caches for 60 s.
+        try:
+            items = [parking.ddb_value({"M": item}) for item in ops.parking_history("restore")]
+            start_medians = parking.history_medians(items, "restore")
+        except (BotoCoreError, ClientError) as error:
+            _aws_failure(ctx, error)
+            start_medians = {}
     return parking.view(
         ec2_state=inst["state"], state_since=inst.get("state_since"), data_state=ds, ssm_ping=ping,
         now=now, medians=medians, live_progress=live, uptime_s=inst.get("uptime_seconds"),
+        start_medians=start_medians,
     )
 
 
@@ -566,6 +593,7 @@ def _parking_info(cfg, ctx):
         uptime_s=inst.get("uptime_seconds"), last_started_at=parking.iso_to_epoch(state.get("last_started_at")),
         last_parked_at=parking.iso_to_epoch(state.get("last_parked_at")), now=now,
         snapshot_gib_total=total_gib, snapshot_gb_month_usd=cfg["snapshot_gb_month_usd"], fast_usd=fast_usd,
+        snapshot_upper_bound=estimate["upper_bound"],
     )
     body = {
         "data_state": {"phase": ds["phase"] if ds else None, "label_key": step,

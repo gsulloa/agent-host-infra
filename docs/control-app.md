@@ -310,6 +310,28 @@ Pressing *Encender* during a backup asks for confirmation: the restore of #60
 preempts the backup and reattaches the same volumes (while the snapshot is being
 verified it waits for it to finish and restores from the new one).
 
+**Start feedback (#73).** Pressing *Encender* paints the start immediately and
+only in the client (no web storage): the button becomes "Encendiendo…" (disabled,
+with a spinner), the title says "Solicitando encendido…" and the restore steps
+and ETA appear before the API answers. The backend `start_eta` (median of the
+restore history, or defaults) in the `volume_parking` block is available while
+the host can start, so the ETA exists from the first frame. The screen keeps
+that optimistic state, and polls every 3 s, until the server confirms the start
+(`flow: start`, `failed` or EC2 `pending`/`running`); a 90 s timeout without
+confirmation clears it with an explicit message. Repeated clicks never send a
+second `POST /api/start` (the backend also answers `restore: in_progress`, shown
+as progress). In `booting` and `waiting_host` the screen explains that stopping
+cancels the start.
+
+**Cost model.** `GET /api/status` carries `cost.model`. With volume parking it is
+`parked`: the powered-off cost is only the snapshots (`/api/parking` shows
+the monthly estimate, with a "≤" prefix when AWS did not report snapshot sizes),
+and powered on it is the instance plus the volumes per hour (`hourly_usd`,
+`volumes_hourly_usd`, `running_hourly_usd`; session and pin include the volumes).
+There is no `ebs_monthly_usd_estimate` in this model because the volumes only
+exist while the host is on. Without parking the model is `always_on` and the
+cost fields are unchanged.
+
 **Polling.** The server suggests the interval (`poll_after_s`: 5 s in transitions,
 15 s while backing up, 30 s when parked or failed); ready hosts use 30 s, and the
 interval doubles (up to 60 s) after 10 minutes without a phase change. A hidden app
