@@ -61,8 +61,15 @@ if '--version' in args:
            'claude': '2.1.335 (Claude Code)'}[name])
     sys.exit(0)
 if '--help' in args:
-    print('--device-auth --claudeai --setting-sources')
-    sys.exit(0)
+    # SETUP_FAKE_HELP: large = flags then >1 MiB; missing = no flags; fail = flags, exit 1.
+    knob = os.environ.get('SETUP_FAKE_HELP', '')
+    if knob == 'missing':
+        print('--setting-sources')
+    else:
+        print('--device-auth --claudeai --setting-sources')
+    if knob == 'large':
+        sys.stdout.write('x' * 2097152 + '\n')
+    sys.exit(1 if knob == 'fail' else 0)
 if name == 'codex':
     logarg = args[args.index('-c') + 1]
     logdir = Path(logarg.split('=', 1)[1].strip('"'))

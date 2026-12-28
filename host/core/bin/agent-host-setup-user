@@ -91,7 +91,7 @@ setup_identity() {
 setup_projects() { setup_nvm "$HOME" "$NVM_VERSION" "$NVM_COMMIT" "$PROJECT_NODE_VERSION"; }
 
 setup_auth() {
-	local provider=$1 state version path
+	local provider=$1 state version path help
 	for path in .codex .codex/auth.json .codex/config.toml .claude .claude.json .config .config/gh .config/gh/hosts.yml; do
 		setup_home_path "$HOME" "$HOME/$path" || {
 			printf "Cache/config con symlink; revisión manual pendiente.\n"; return 1
@@ -128,7 +128,8 @@ setup_auth() {
 			[[ "$version" == "$CODEX_VERSION" ]] || {
 				printf 'Codex requiere el pin del bundle para log_dir/device auth.\n'; return 1
 			}
-			codex_cli login --help 2>/dev/null | grep -q -- --device-auth || return 1
+			help=$(codex_cli login --help 2>/dev/null) || return 1
+			[[ "$help" == *--device-auth* ]] || return 1
 			printf 'Abra el enlace/código en su navegador local. Device auth debe estar permitido por su cuenta/workspace.\n'
 			codex_cli login --device-auth || return 1
 			;;
@@ -137,7 +138,8 @@ setup_auth() {
 			[[ "$version" == "$CLAUDE_CODE_VERSION" ]] || {
 				printf 'Claude requiere el pin del bundle para diagnóstico temporal.\n'; return 1
 			}
-			claude_cli auth login --help 2>/dev/null | grep -q -- --claudeai || return 1
+			help=$(claude_cli auth login --help 2>/dev/null) || return 1
+			[[ "$help" == *--claudeai* ]] || return 1
 			printf 'Use su suscripción; complete URL/código manual en el navegador local cuando no haya navegador remoto.\n'
 			claude_cli auth login --claudeai || return 1
 			;;

@@ -53,10 +53,11 @@ install_base_packages() {
 }
 
 install_awscli_v2() {
-	if command -v aws >/dev/null 2>&1 && aws --version 2>&1 | grep -q 'aws-cli/2'; then
+	local arch tmp aws_version=''
+	if command -v aws >/dev/null 2>&1 && aws_version=$(aws --version 2>&1) &&
+		[[ "$aws_version" == *aws-cli/2* ]]; then
 		return 0
 	fi
-	local arch tmp
 	case "$(uname -m)" in
 	aarch64 | arm64) arch=aarch64 ;;
 	x86_64 | amd64) arch=x86_64 ;;
