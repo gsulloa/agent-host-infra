@@ -55,6 +55,7 @@ check "runtime_manifest_matches_variable" {
 }
 
 resource "aws_ssm_parameter" "config" {
+  #checkov:skip=CKV2_AWS_34:Non-secret host configuration stored as String; secrets are SecureString parameters managed out of band
   for_each = merge(local.config_parameters, local.optional_config_parameters, local.volume_parking_parameters)
 
   name  = "/agent-host/config/${each.key}"

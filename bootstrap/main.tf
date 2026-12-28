@@ -112,6 +112,9 @@ resource "aws_kms_alias" "agent_host" {
 
 #trivy:ignore:AVD-AWS-0089:Versioning, SSE-KMS and public access block are enabled; access logs are out of scope
 resource "aws_s3_bucket" "state" {
+  #checkov:skip=CKV_AWS_18:Server access logs are out of scope (cost: a log bucket); the bucket is private, versioned, SSE-KMS and TLS-only, and CloudTrail covers management events
+  #checkov:skip=CKV_AWS_144:Cross-region replication is an intentional cost control; versioning and prevent_destroy protect the state
+  #checkov:skip=CKV2_AWS_62:No consumer for S3 event notifications; nothing reacts to object changes in this bucket
   bucket = local.state_bucket
 
   lifecycle {
@@ -217,6 +220,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "state" {
 
 #trivy:ignore:AVD-AWS-0089:Versioning, SSE-KMS and public access block are enabled; access logs are out of scope
 resource "aws_s3_bucket" "artifacts" {
+  #checkov:skip=CKV_AWS_18:Server access logs are out of scope (cost: a log bucket); the bucket is private, versioned, SSE-KMS and TLS-only, and CloudTrail covers management events
+  #checkov:skip=CKV_AWS_144:Cross-region replication is an intentional cost control; bundles are rebuilt from the repository
+  #checkov:skip=CKV2_AWS_62:No consumer for S3 event notifications; nothing reacts to object changes in this bucket
   bucket = local.artifacts_bucket
 
   lifecycle {
