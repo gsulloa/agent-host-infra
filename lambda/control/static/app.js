@@ -1,6 +1,6 @@
 "use strict";
 (function () {
-  const VERSION = "5";
+  const VERSION = "6";
   const BACKOFF = [5, 10, 20, 60];
   const HOST_EVERY_MS = 15000;
   const FAILURES_BEFORE_ERROR = 3;
@@ -10,6 +10,9 @@
   const POLL_MAX_S = 60;
   const PARKING_EVERY_MS = 120000;
   const SCHEDULE_MIN_LEAD_S = 120;
+  const START_PENDING_TIMEOUT_MS = 90000;
+  const START_CONFIRM_POLL_S = 3;
+  const START_MIN_ETA_S = 10;
   const START_STEPS = ["restoring", "attaching", "booting", "waiting_host", "ready"];
   const STOP_STEPS = ["stopping", "backing_up", "parked"];
   const STEP_LABELS = {
@@ -41,6 +44,8 @@
     timer: null,
     startedAt: 0,
     busy: false,
+    busyKind: null,
+    pending: null,
     authed: false,
     seq: 0,
     parking: null,
@@ -99,6 +104,10 @@
     return "$" + Number(value).toFixed(2);
   }
 
+  function fmtRate(value) {
+    return "$" + Number(value).toFixed(3);
+  }
+
   function fmtTime(epoch) {
     return new Date(epoch * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   }
@@ -148,9 +157,67 @@
     );
   }
 
-  // The volume_parking block of /api/status; null without volume parking.
-  function vp() {
+  // The volume_parking block of /api/status as the server sent it; null without volume parking.
+  function serverVp() {
     return app.status && app.status.volume_parking ? app.status.volume_parking : null;
+  }
+
+  // While a start request is unconfirmed the screen shows the restore flow right away.
+  function optimisticView(real) {
+    const pending = app.pending;
+    const eta = pending.eta;
+    const known = eta && eta.eta_s !== null && eta.eta_s !== undefined;
+    const elapsed = Math.floor((Date.now() - pending.at) / 1000);
+    return {
+      step: "restoring",
+      flow: "start",
+      phase: "restore:requested",
+      progress: null,
+      can_start: false,
+      start_preempts_park: false,
+      error: null,
+      stale: false,
+      overdue: false,
+      poll_after_s: START_CONFIRM_POLL_S,
+      eta_s: known ? Math.max(START_MIN_ETA_S, eta.eta_s - elapsed) : null,
+      eta_basis: known ? eta.eta_basis : "none",
+      eta_samples: known ? eta.eta_samples : 0,
+      start_eta: real.start_eta || null,
+    };
+  }
+
+  // The volume_parking block the UI renders: optimistic while a start is pending.
+  function vp() {
+    const real = serverVp();
+    if (real !== null && app.pending) {
+      return optimisticView(real);
+    }
+    return real;
+  }
+
+  // The server already reflects the requested start (or its failure).
+  function startConfirmed() {
+    const s = app.status;
+    const real = serverVp();
+    if (real === null) {
+      return s.phase !== "stopped";
+    }
+    const state = s.instance ? s.instance.state : null;
+    return real.flow === "start" || real.step === "failed" || state === "pending" || state === "running";
+  }
+
+  function checkPending() {
+    if (!app.pending) {
+      return;
+    }
+    if (startConfirmed()) {
+      app.pending = null;
+    } else if (Date.now() - app.pending.at > START_PENDING_TIMEOUT_MS) {
+      app.pending = null;
+      setMessage(
+        "El encendido se pidió pero el estado no cambió en 90 s. Revisa la conexión; volver a pulsar no crea un segundo arranque."
+      );
+    }
   }
 
   // The new phase experience only applies once DataState carries a v1 cycle.
@@ -179,6 +246,9 @@
 
   function phaseLabel() {
     const phase = app.status.phase;
+    if (app.pending && app.pending.stage === "requesting") {
+      return "Solicitando encendido…";
+    }
     if (rich()) {
       const step = currentStep();
       if (step === "backing_up") {
@@ -188,6 +258,9 @@
     }
     if (isReady()) {
       return "Lista";
+    }
+    if (app.pending) {
+      return "Encendiendo (EC2)";
     }
     const labels = {
       stopped: "Apagada",
@@ -208,8 +281,35 @@
     const idle = app.host && app.host.idle ? app.host.idle : null;
     const id = String(s.instance.id || "");
     text("instance-id", id ? id.slice(0, 12) : "-");
-    text("hourly", fmtMoney(s.cost.hourly_usd) + " / h");
-    text("ebs-monthly", fmtMoney(s.cost.ebs_monthly_usd_estimate) + " / mes");
+    const parked = s.cost.model === "parked";
+    text("hourly-label", parked ? "Instancia por hora" : "Tarifa por hora");
+    text("hourly", (parked ? fmtRate(s.cost.hourly_usd) : fmtMoney(s.cost.hourly_usd)) + " / h");
+    ["volumes-hourly-label", "volumes-hourly", "cost-parked-label", "cost-parked", "cost-running-label", "cost-running", "cost-note"].forEach(
+      (name) => show(name, parked)
+    );
+    show("ebs-monthly-label", !parked);
+    show("ebs-monthly", !parked);
+    if (parked) {
+      const backup = app.parking ? app.parking.cost : null;
+      const monthly = backup ? backup.parked_monthly_usd_estimate : null;
+      let parkedText = "-";
+      if (monthly !== null && monthly !== undefined) {
+        parkedText = (backup.parked_monthly_upper_bound ? "≤ " : "") + fmtMoney(monthly) + " / mes";
+      }
+      text("cost-parked", parkedText);
+      text("cost-running", fmtRate(s.cost.running_hourly_usd) + " / h");
+      text("volumes-hourly", fmtRate(s.cost.volumes_hourly_usd) + " / h");
+      text(
+        "cost-note",
+        "Apagada solo pagas los respaldos (snapshots). Encendida pagas la instancia (" +
+          fmtRate(s.cost.hourly_usd) +
+          "/h) y los discos (" +
+          fmtRate(s.cost.volumes_hourly_usd) +
+          "/h); los discos se recrean al encender y se borran tras respaldar al apagar."
+      );
+    } else {
+      text("ebs-monthly", fmtMoney(s.cost.ebs_monthly_usd_estimate) + " / mes");
+    }
     text("idle-seconds", idle ? fmtSeconds(idle.seconds) : "-");
     text("idle-limit", idle ? fmtSeconds(idle.limit_seconds) : "-");
     text("idle-remaining", idle ? fmtSeconds(idle.remaining_seconds) : "-");
@@ -275,7 +375,7 @@
     text("parking-error-detail", error ? error.detail : "");
     show("retry-start", actions.indexOf("retry_start") !== -1);
     show("reconcile-btn", actions.indexOf("reconcile") !== -1);
-    el("retry-start").disabled = app.busy;
+    el("retry-start").disabled = app.busy || Boolean(app.pending);
     el("reconcile-btn").disabled = app.busy;
   }
 
@@ -347,7 +447,8 @@
       "last-cycle-cost",
       cost && cost.last_cycle ? money(cost.last_cycle.total_usd) + " (" + cost.last_cycle.hours + " h)" : dash
     );
-    text("parked-monthly", cost ? money(cost.parked_monthly_usd_estimate) : dash);
+    const bound = cost && cost.parked_monthly_upper_bound && cost.parked_monthly_usd_estimate !== null;
+    text("parked-monthly", cost ? (bound ? "≤ " : "") + money(cost.parked_monthly_usd_estimate) : dash);
     text("ready-email", info ? (info.ready_email ? "Activado" : "Sin email configurado") : dash);
   }
 
@@ -383,6 +484,20 @@
       s.ssm.ping !== "Online"
     ) {
       detail.push("Host encendido, esperando que SSM responda. Puedes apagarlo si tarda demasiado.");
+    }
+    if (app.pending && app.pending.inProgress) {
+      detail.push("Ya había un encendido en curso; mostrando su progreso.");
+    }
+    if (
+      rich() &&
+      !app.pending &&
+      vp().flow === "start" &&
+      s.instance &&
+      s.instance.state === "running" &&
+      (vp().step === "booting" || vp().step === "waiting_host") &&
+      !isReady()
+    ) {
+      detail.push("Encendiendo. Apagar cancela el arranque.");
     }
     text("phase-detail", detail.join(" "));
     text("uptime", fmtDuration(s.instance.uptime_seconds));
@@ -422,7 +537,12 @@
     const canAct = !app.busy;
     const step = rich() ? vp().step : null;
     const hostRunning = s.instance && s.instance.state === "running";
-    if (wantsStart()) {
+    const busyLook = Boolean(app.pending) || (app.busy && (app.busyKind === "start" || app.busyKind === "stop"));
+    if (busyLook) {
+      button.textContent = app.pending || app.busyKind === "start" ? "Encendiendo…" : "Apagando…";
+      button.disabled = true;
+      button.dataset.busy = "1";
+    } else if (wantsStart()) {
       button.textContent = "Encender";
       button.disabled = !canAct;
     } else if (hostRunning && (step === "booting" || step === "waiting_host")) {
@@ -442,6 +562,9 @@
     } else {
       button.textContent = s.phase === "stopping" ? "Apagando…" : "Espera…";
       button.disabled = true;
+    }
+    if (!busyLook) {
+      delete button.dataset.busy;
     }
     const holdOk = s.phase === "runtime_starting" && !app.busy;
     el("hold-clear").disabled = !holdOk;
@@ -511,6 +634,9 @@
 
   // Server hint per phase; doubles after 10 minutes without a phase change.
   function nextInterval() {
+    if (app.pending) {
+      return START_CONFIRM_POLL_S;
+    }
     const v = vp();
     if (v === null) {
       return BACKOFF[0];
@@ -561,6 +687,7 @@
       if (seq !== app.seq) {
         return;
       }
+      checkPending();
       trackStep();
       app.failures = 0;
       show("offline", false);
@@ -579,11 +706,12 @@
     }
   }
 
-  async function act(action) {
+  async function act(action, kind) {
     if (app.busy) {
       return;
     }
     app.busy = true;
+    app.busyKind = kind || null;
     app.stepSince = Date.now();
     app.seq += 1; // discard status reads started before the action
     window.clearTimeout(app.timer);
@@ -596,6 +724,7 @@
       setMessage("No se pudo completar la acción. Revisa tu conexión.");
     } finally {
       app.busy = false;
+      app.busyKind = null;
       await tick();
     }
   }
@@ -613,6 +742,9 @@
   }
 
   async function startHost() {
+    if (app.pending) {
+      return;
+    }
     const v = vp();
     if (v !== null && v.start_preempts_park) {
       const message =
@@ -623,13 +755,36 @@
         return;
       }
     }
-    const result = v !== null ? await api("POST", "/api/start", { fast: app.fast }) : await api("POST", "/api/start");
-    if (result.status === 401) {
-      showLogin();
-    } else if (result.status === 200 || result.status === 202) {
+    // Optimistic state: paint the start before the API answers (a status read can still say "parked").
+    const pending = { at: Date.now(), stage: "requesting", inProgress: false, eta: v !== null ? v.start_eta || null : null };
+    app.pending = pending;
+    app.stepSince = Date.now();
+    render();
+    let result;
+    try {
+      result = v !== null ? await api("POST", "/api/start", { fast: app.fast }) : await api("POST", "/api/start");
+    } catch (error) {
+      if (app.pending === pending) {
+        app.pending = null;
+      }
+      throw error;
+    }
+    if (result.status === 200 || result.status === 202) {
       app.startedAt = Date.now();
       app.lastParking = 0;
-    } else {
+    }
+    if (app.pending !== pending) {
+      return; // the server already confirmed the start
+    }
+    if (result.status === 202) {
+      pending.stage = "requested";
+      pending.inProgress = Boolean(result.data && result.data.restore === "in_progress");
+      return;
+    }
+    app.pending = null;
+    if (result.status === 401) {
+      showLogin();
+    } else if (result.status !== 200) {
       setMessage(explain(result));
     }
   }
@@ -829,8 +984,8 @@
       return;
     }
     window.history.replaceState(null, "", window.location.pathname);
-    if (app.status && app.status.phase === "stopped" && window.confirm("¿Encender el host?")) {
-      act(startHost);
+    if (app.status && !app.busy && !app.pending && wantsStart() && window.confirm("¿Encender el host?")) {
+      act(startHost, "start");
     }
   }
 
@@ -838,10 +993,13 @@
     el("login-form").addEventListener("submit", login);
     el("logout").addEventListener("click", logout);
     el("primary-btn").addEventListener("click", () => {
+      if (app.pending || app.busy) {
+        return;
+      }
       if (wantsStart()) {
-        act(startHost);
+        act(startHost, "start");
       } else {
-        act(stopHost);
+        act(stopHost, "stop");
       }
     });
     el("hold-chips")
@@ -892,7 +1050,12 @@
         act(deleteSchedule);
       }
     });
-    el("retry-start").addEventListener("click", () => act(startHost));
+    el("retry-start").addEventListener("click", () => {
+      if (app.pending || app.busy) {
+        return;
+      }
+      act(startHost, "start");
+    });
     el("reconcile-btn").addEventListener("click", () => {
       if (window.confirm("Reconciliar revisa los discos y termina el ciclo pendiente. ¿Continuar?")) {
         act(reconcile);

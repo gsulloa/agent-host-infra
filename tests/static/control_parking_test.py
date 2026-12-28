@@ -205,6 +205,72 @@ class ParkingTest(unittest.TestCase):
         self.status()
         self.assertEqual(len(self.ddb.query_calls), 2)
 
+    def status_body(self):
+        response = self.get("/api/status")
+        self.assertEqual(response["statusCode"], 200)
+        return self.body(response)
+
+    def test_status_cost_model_is_parked_without_the_always_on_ebs_figure(self):
+        self.ec2.tags = tag("parked", 100)
+        cost = self.status_body()["cost"]
+        self.assertEqual(cost["model"], "parked")
+        self.assertNotIn("ebs_monthly_usd_estimate", cost)
+        volumes = round(float(os.environ["EBS_GB"]) *
+                        float(os.environ["EBS_GB_MONTH_USD"]) / 730, 4)
+        self.assertEqual(cost["volumes_hourly_usd"], volumes)
+        running = round(cost["hourly_usd"] + volumes, 4)
+        self.assertEqual(cost["running_hourly_usd"], running)
+        self.assertEqual(cost["pin_daily_usd"], round(running * 24, 2))
+        self.assertEqual(cost["session_usd"], 0)
+
+    def test_status_parked_start_eta_uses_restore_history_and_caches_it(self):
+        self.ec2.tags = tag("parked", 100)
+        self.ddb.history["history#restore"] = [
+            ddb_history("started", {"restore:creating": 6, "restore:attaching": 7}),
+            ddb_history("started", {"restore:creating": 8}),
+        ]
+        block = self.status()
+        self.assertEqual(block["start_eta"]["eta_basis"], "history")
+        self.assertEqual(block["start_eta"]["eta_samples"], 2)
+        self.assertIsNone(block["eta_s"])
+        self.assertEqual(len(self.ddb.query_calls), 1)
+        self.status()
+        self.assertEqual(len(self.ddb.query_calls), 1)
+        self.clock[0] += 61
+        self.status()
+        self.assertEqual(len(self.ddb.query_calls), 2)
+
+    def test_status_parked_start_eta_survives_dynamodb_errors(self):
+        self.ec2.tags = tag("parked", 100)
+        self.ddb.error = client_error("AccessDeniedException")
+        response = self.get("/api/status")
+        self.assertEqual(response["statusCode"], 200)
+        block = self.body(response)["volume_parking"]
+        self.assertEqual(block["start_eta"]["eta_basis"], "default")
+        self.assertTrue(any(line.get("event") == "aws_error" for line in self.log_lines()))
+
+    def test_status_start_eta_is_absent_while_running(self):
+        self.ec2.state = "running"
+        self.ec2.tags = tag("started", 100)
+        self.assertIsNone(self.status()["start_eta"])
+
+    def test_parking_info_marks_the_upper_bound_without_full_snapshot_size(self):
+        self.info_fixture()
+        self.assertIs(self.body(self.get("/api/parking"))["cost"]["parked_monthly_upper_bound"], False)
+        for snap in self.ec2.snapshots:
+            snap.pop("FullSnapshotSizeInBytes")
+        cost = self.body(self.get("/api/parking"))["cost"]
+        self.assertIs(cost["parked_monthly_upper_bound"], True)
+        self.assertEqual(cost["parked_monthly_usd_estimate"], round(130 * 0.05, 2))
+
+    def test_start_contract_is_unchanged_by_the_start_eta(self):
+        self.ec2.tags = tag("parked", 100)
+        response = self.call(event("POST", "/api/start", cookie=self.cookie, body={"fast": False}))
+        self.assertEqual(response["statusCode"], 202)
+        data = self.body(response)
+        self.assertEqual(data["restore"], "started")
+        self.assertEqual(data["phase"], "restore:requested")
+
     # 4
     def test_status_survives_dynamodb_errors(self):
         self.ec2.tags = tag("restore:creating")

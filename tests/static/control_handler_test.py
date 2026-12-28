@@ -765,6 +765,7 @@ class ControlTest(unittest.TestCase):
         self.ec2.tags = [{"Key": "IdleShutdown", "Value": "disabled"}]
         body = self.body(self.call(event("GET", "/api/status", cookie=c)))
         self.assertTrue(body["pinned"])
+        self.assertEqual(body["cost"]["model"], "always_on")
         self.assertEqual(body["cost"]["ebs_monthly_usd_estimate"], 8.0)
         self.assertEqual(body["cost"]["pin_daily_usd"], 1.96)
         self.assertAlmostEqual(body["cost"]["session_usd"], 0.1632, places=2)

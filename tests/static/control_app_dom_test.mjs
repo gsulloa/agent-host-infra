@@ -66,6 +66,7 @@ async function boot({
   parkingInfo = null, // body of GET /api/parking
   status = {}, // shallow overrides of the /api/status body
   scheduleReply = { status: 201, data: {} },
+  startReply = { status: 202, data: { state: "stopped", phase: "restore:requested", restore: "started" } },
 } = {}) {
   const elements = {};
   const docListeners = {};
@@ -90,6 +91,7 @@ async function boot({
     parking,
     parkingInfo,
     scheduleReply,
+    startReply,
     calls: [],
     held: {}, // "METHOD /path" -> release function holder (one-shot)
   };
@@ -168,8 +170,8 @@ async function boot({
     } else if (key === "GET /api/parking" && server.parkingInfo !== null) {
       data = server.parkingInfo;
     } else if (key === "POST /api/start") {
-      status = 202;
-      data = { state: "stopped", phase: "restore:requested", restore: "started" };
+      status = server.startReply.status;
+      data = server.startReply.data;
     } else if (key === "POST /api/stop") {
       if (body && body.force) {
         status = 202;
@@ -638,6 +640,169 @@ test("the info card renders the backup, sizes and costs with textContent", async
   assert.equal(env.getElement("parked-monthly").textContent, "$2.27");
   assert.equal(env.getElement("ready-email").textContent, "Activado");
   assert.ok(env.getElement("data-state").textContent.includes("Apagada y respaldada"));
+});
+
+// --- immediate start feedback and cost model (#73) -----------------------------------
+
+const parkedCost = (overrides = {}) => ({
+  model: "parked",
+  hourly_usd: 0.0821,
+  volumes_hourly_usd: 0.0143,
+  running_hourly_usd: 0.0964,
+  session_usd: 0,
+  pin_daily_usd: 2.31,
+  ...overrides,
+});
+const startEta = { eta_s: 40, eta_basis: "history", eta_samples: 5 };
+const parkedBlock = () => block({ start_eta: startEta });
+const restoring = () =>
+  block({ phase: "restore:creating", step: "restoring", flow: "start", eta_s: 30, eta_basis: "history", eta_samples: 5, can_start: false, poll_after_s: 5, start_eta: null });
+
+test("clicking start paints the pending state before the API answers and sends one POST", async () => {
+  const env = await boot({ status: stopped, parking: parkedBlock(), parkingInfo: info() });
+  const button = env.getElement("primary-btn");
+  assert.equal(button.textContent, "Encender");
+  const release = env.hold("POST /api/start");
+  button.dispatch("click");
+  button.dispatch("click");
+  button.dispatch("click");
+  await flush();
+  assert.equal(button.textContent, "Encendiendo…");
+  assert.equal(button.disabled, true);
+  assert.equal(button.dataset.busy, "1");
+  assert.equal(env.getElement("phase").textContent, "Solicitando encendido…");
+  assert.equal(env.getElement("steps-start").hidden, false);
+  assert.equal(env.getElement("step-restoring").dataset.state, "active");
+  assert.equal(env.getElement("eta").hidden, false);
+  assert.ok(env.getElement("eta").textContent.includes("≈"), env.getElement("eta").textContent);
+  release();
+  await flush();
+  assert.equal(env.callsTo("POST", "/api/start").length, 1);
+});
+
+test("while the server still says parked the pending state holds and polls every 3 s", async () => {
+  const env = await boot({ status: stopped, parking: parkedBlock(), parkingInfo: info() });
+  const button = env.getElement("primary-btn");
+  button.dispatch("click");
+  await flush();
+  assert.equal(button.textContent, "Encendiendo…");
+  assert.equal(button.disabled, true);
+  assert.equal(env.getElement("phase").textContent, "Restaurando discos");
+  assert.equal(env.delays.at(-1), 3000);
+  button.dispatch("click");
+  await flush();
+  assert.equal(env.callsTo("POST", "/api/start").length, 1);
+  env.server.parking = restoring();
+  env.fireVisibility();
+  await flush();
+  assert.equal(env.getElement("phase").textContent, "Restaurando discos");
+  assert.equal(env.delays.at(-1), 5000);
+  assert.equal(button.dataset.busy, undefined);
+  assert.equal(env.callsTo("POST", "/api/start").length, 1);
+});
+
+test("a failed start request clears the pending state and explains the error", async () => {
+  const env = await boot({ status: stopped, parking: parkedBlock(), parkingInfo: info(), startReply: { status: 502, data: null } });
+  const button = env.getElement("primary-btn");
+  button.dispatch("click");
+  await flush();
+  assert.equal(env.getElement("message").textContent, "Error de AWS.");
+  assert.equal(env.getElement("message").hidden, false);
+  assert.equal(button.textContent, "Encender");
+  assert.equal(button.disabled, false);
+  assert.equal(button.dataset.busy, undefined);
+  assert.equal(env.getElement("phase").textContent, "Apagada y respaldada");
+});
+
+test("an unconfirmed start times out after 90 s with an explicit message", async () => {
+  const env = await boot({ status: stopped, parking: parkedBlock(), parkingInfo: info() });
+  const button = env.getElement("primary-btn");
+  button.dispatch("click");
+  await flush();
+  assert.equal(button.disabled, true);
+  env.clock.offsetMs = 91 * 1000;
+  env.fireVisibility();
+  await flush();
+  assert.ok(env.getElement("message").textContent.includes("90 s"), env.getElement("message").textContent);
+  assert.equal(env.getElement("message").hidden, false);
+  assert.equal(button.textContent, "Encender");
+  assert.equal(button.disabled, false);
+  assert.equal(button.dataset.busy, undefined);
+});
+
+test("restore in_progress is shown as progress, not as an error", async () => {
+  const env = await boot({
+    status: stopped,
+    parking: parkedBlock(),
+    parkingInfo: info(),
+    startReply: { status: 202, data: { phase: "restore:requested", restore: "in_progress" } },
+  });
+  env.getElement("primary-btn").dispatch("click");
+  await flush();
+  assert.equal(env.getElement("message").hidden, true);
+  assert.equal(env.getElement("primary-btn").textContent, "Encendiendo…");
+  assert.ok(env.getElement("phase-detail").textContent.includes("encendido en curso"), env.getElement("phase-detail").textContent);
+});
+
+test("legacy start shows Encendiendo until the phase leaves stopped", async () => {
+  const env = await boot({ status: stopped });
+  const button = env.getElement("primary-btn");
+  assert.equal(button.textContent, "Encender");
+  const release = env.hold("POST /api/start");
+  button.dispatch("click");
+  await flush();
+  assert.equal(button.textContent, "Encendiendo…");
+  assert.equal(button.disabled, true);
+  assert.equal(button.dataset.busy, "1");
+  assert.equal(env.getElement("phase").textContent, "Solicitando encendido…");
+  release();
+  await flush();
+  assert.equal(button.textContent, "Encendiendo…");
+  assert.equal(env.getElement("phase").textContent, "Encendiendo (EC2)");
+  assert.equal(env.delays.at(-1), 3000);
+  button.dispatch("click");
+  await flush();
+  assert.equal(env.callsTo("POST", "/api/start").length, 1);
+});
+
+test("parked cost shows backups when off and instance plus disks when on", async () => {
+  const env = await boot({
+    status: { ...stopped, cost: parkedCost() },
+    parking: parkedBlock(),
+    parkingInfo: info(),
+  });
+  assert.equal(env.getElement("cost-parked").hidden, false);
+  assert.equal(env.getElement("cost-parked").textContent, "$2.27 / mes");
+  assert.equal(env.getElement("cost-running").textContent, "$0.096 / h");
+  assert.equal(env.getElement("cost-running").hidden, false);
+  assert.equal(env.getElement("cost-note").hidden, false);
+  assert.ok(env.getElement("cost-note").textContent.includes("$0.082/h"), env.getElement("cost-note").textContent);
+  assert.equal(env.getElement("ebs-monthly").hidden, true);
+  assert.equal(env.getElement("ebs-monthly-label").hidden, true);
+  assert.equal(env.getElement("volumes-hourly").hidden, false);
+  assert.equal(env.getElement("volumes-hourly").textContent, "$0.014 / h");
+  assert.equal(env.getElement("hourly").textContent, "$0.082 / h");
+  assert.equal(env.getElement("hourly-label").textContent, "Instancia por hora");
+
+  const bound = await boot({
+    status: { ...stopped, cost: parkedCost() },
+    parking: parkedBlock(),
+    parkingInfo: info({ cost: { ...info().cost, parked_monthly_usd_estimate: 6.5, parked_monthly_upper_bound: true } }),
+  });
+  assert.equal(bound.getElement("cost-parked").textContent, "≤ $6.50 / mes");
+  assert.equal(bound.getElement("parked-monthly").textContent, "≤ $6.50");
+});
+
+test("always-on cost keeps the old rows and hides the parked ones", async () => {
+  const env = await boot({ status: { ...stopped, cost: { model: "always_on", hourly_usd: 0.0821, session_usd: 0, ebs_monthly_usd_estimate: 3.2, pin_daily_usd: 1.97 } } });
+  assert.equal(env.getElement("ebs-monthly").hidden, false);
+  assert.equal(env.getElement("ebs-monthly").textContent, "$3.20 / mes");
+  assert.equal(env.getElement("hourly").textContent, "$0.08 / h");
+  assert.equal(env.getElement("hourly-label").textContent, "Tarifa por hora");
+  assert.equal(env.getElement("cost-parked").hidden, true);
+  assert.equal(env.getElement("cost-running").hidden, true);
+  assert.equal(env.getElement("cost-note").hidden, true);
+  assert.equal(env.getElement("volumes-hourly").hidden, true);
 });
 
 let failed = 0;
