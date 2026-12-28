@@ -28,6 +28,7 @@ resource "aws_s3_object" "host_bundle" {
 }
 
 resource "aws_ssm_parameter" "bundle_key" {
+  #checkov:skip=CKV2_AWS_34:Non-secret S3 object key stored as String; the object itself is SSE-KMS
   name  = "/agent-host/config/bundle_key"
   type  = "String"
   value = aws_s3_object.host_bundle.key

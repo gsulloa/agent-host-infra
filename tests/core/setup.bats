@@ -149,7 +149,7 @@ teardown() { rm -rf "$TEST_TMP"; }
  ! rg 'logout|setup-token|with-api-key|SETUP_FAKE_CODE_726' "$SETUP_TOOL_CALLS"
  rm -rf "$TEST_TMP/logs"
  ! rg -l 'SETUP_FAKE_CODE_726' "$HOME" "$TEST_TMP/auth"
- [ "$(stat -f %Lp "$HOME/.codex/mock-cache" 2>/dev/null || stat -c %a "$HOME/.codex/mock-cache")" = 600 ]
+ [ "$(stat -c %a "$HOME/.codex/mock-cache" 2>/dev/null || stat -f %Lp "$HOME/.codex/mock-cache")" = 600 ]
 }
 
 @test "existing sessions resume without login and API methods are preserved as pending" {
@@ -584,4 +584,27 @@ git_install_run() { run bash -c 'source "$SETUP_GIT_INSTALLER"; git_install_pack
   [ "$output" = "setup-result-v2:$SETUP_REQUEST:$code" ]
  done
  [ "$(cat "$TEST_TMP/operator-hold")" = preserved ]
+}
+
+@test "login capability checks read the whole help output and preserve failure semantics" {
+ export SETUP_FAKE_HELP=large
+ for p in codex claude; do
+  run bash -c 'source "$SETUP_USER_SCRIPT"; diagnostics=$SETUP_DIAGNOSTICS; setup_auth "$1"' _ "$p"
+  [ "$status" -eq 0 ]
+ done
+ rg -q '"login", "--device-auth"' "$SETUP_TOOL_CALLS"
+ rg -q '"login", "--claudeai"' "$SETUP_TOOL_CALLS"
+ rm -f "$SETUP_TOOL_CALLS" "$TEST_TMP/auth/codex" "$TEST_TMP/auth/claude"
+ export SETUP_FAKE_HELP=missing
+ for p in codex claude; do
+  run bash -c 'source "$SETUP_USER_SCRIPT"; diagnostics=$SETUP_DIAGNOSTICS; setup_auth "$1"' _ "$p"
+  [ "$status" -eq 1 ]
+ done
+ run ! rg '"login", "--device-auth"|"login", "--claudeai"' "$SETUP_TOOL_CALLS"
+ export SETUP_FAKE_HELP=fail
+ for p in codex claude; do
+  run bash -c 'source "$SETUP_USER_SCRIPT"; diagnostics=$SETUP_DIAGNOSTICS; setup_auth "$1"' _ "$p"
+  [ "$status" -eq 1 ]
+ done
+ run ! rg '"login", "--device-auth"|"login", "--claudeai"' "$SETUP_TOOL_CALLS"
 }

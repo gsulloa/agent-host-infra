@@ -1,4 +1,4 @@
-.PHONY: check check-strict fmt test lint runtime-check \
+.PHONY: check check-strict fmt test lint runtime-check gate-tools \
 	up down status ssh tunnel connect setup hold pin logs provision handoff plan apply
 
 ARGS ?=
@@ -11,6 +11,10 @@ test: check
 lint: check
 fmt:
 	@bash scripts/check.sh --fmt
+# Install the pinned gate tools (versions and sha256 in host/versions.env) into
+# a user prefix; no sudo. On the host, make provision installs them system-wide.
+gate-tools:
+	@bash host/core/bin/agent-host-gate-tools install --prefix "$${AGENT_HOST_GATE_PREFIX:-$${XDG_DATA_HOME:-$$HOME/.local/share}/agent-host-gate}"
 runtime-check:
 	@bats tests/contract
 	@for dir in host/runtimes/*/tests; do \

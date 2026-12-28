@@ -12,6 +12,8 @@ route table y un security group de solo salida.
 - Sin NAT Gateway, sin EIP, sin VPC endpoints: nada siempre encendido que cobre.
 - El security group no tiene reglas de entrada. Los clientes llegan por SSM o
   por el relay saliente del runtime; un escaneo externo no ve puertos.
+- El security group por defecto de la VPC se adopta sin reglas
+  (`aws_default_security_group`): queda deny-all y nada lo usa. Sin costo.
 - Salida base: TCP 443, TCP 80 y UDP 123. El manifest del runtime puede declarar
   puertos extra (`RUNTIME_EXTRA_EGRESS`), con el mismo default vacío.
 - Las reglas extra se validan con formato `tcp:PORT`/`udp:PORT`; una entrada

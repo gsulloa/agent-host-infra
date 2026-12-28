@@ -207,6 +207,7 @@ module "parking" {
 
 # make up discovers the restore state machine here (#61); only with the flag.
 resource "aws_ssm_parameter" "parking_state_machine_arn" {
+  #checkov:skip=CKV2_AWS_34:Non-secret state machine ARN stored as String for make up discovery
   count = var.enable_volume_parking ? 1 : 0
 
   name  = "/agent-host/config/parking_state_machine_arn"
