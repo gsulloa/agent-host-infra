@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Fake gate tool: prints the version banner of the real one. FAKE_VERSION_<TOOL>
+# overrides the version (default: the pinned one used by the tests).
+name=$(basename "$0")
+upper=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')
+override="FAKE_VERSION_${upper}"
+case "$name" in
+terraform) v=${!override:-1.11.4} ;;
+tflint) v=${!override:-0.66.0} ;;
+trivy) v=${!override:-0.77.0} ;;
+checkov) v=${!override:-3.4.19} ;;
+shellcheck) v=${!override:-0.12.0} ;;
+shfmt) v=${!override:-3.15.0} ;;
+gitleaks) v=${!override:-8.30.1} ;;
+bats) v=${!override:-1.14.0} ;;
+esac
+case "$name" in
+terraform) printf 'Terraform v%s\non linux_arm64\n' "$v" ;;
+tflint) printf 'TFLint version %s\n+ ruleset.aws (0.40.0)\n' "$v" ;;
+trivy) printf 'Version: %s\n' "$v" ;;
+checkov) printf '%s\n' "$v" ;;
+shellcheck) printf 'ShellCheck - shell script analysis tool\nversion: %s\nlicense: GNU GPL, version 3\n' "$v" ;;
+shfmt) printf 'v%s\n' "$v" ;;
+gitleaks) printf '%s\n' "$v" ;;
+bats) printf 'Bats %s\n' "$v" ;;
+esac

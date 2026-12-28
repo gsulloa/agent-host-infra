@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Fake uv: records its arguments and environment, then fakes venv and pip install.
+printf 'ARGS %s\n' "$*" >>"$GATE_FAKE_UV_LOG"
+printf 'ENV UV_PYTHON_DOWNLOADS=%s UV_NO_CONFIG=%s\n' "${UV_PYTHON_DOWNLOADS-}" "${UV_NO_CONFIG-}" >>"$GATE_FAKE_UV_LOG"
+case "$1" in
+venv)
+	venv=${*: -1}
+	mkdir -p "$venv/bin"
+	printf '#!/bin/sh\necho 3.12\n' >"$venv/bin/python"
+	chmod +x "$venv/bin/python"
+	;;
+pip)
+	while [ "$#" -gt 0 ]; do
+		if [ "$1" = --python ]; then python=$2; fi
+		shift
+	done
+	venv=$(dirname "$(dirname "$python")")
+	printf '#!/bin/sh\necho 3.4.19\n' >"$venv/bin/checkov"
+	chmod +x "$venv/bin/checkov"
+	;;
+esac
