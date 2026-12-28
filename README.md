@@ -364,8 +364,10 @@ in [docs/deployment.md](docs/deployment.md).
 ## Quality
 
 `make check-strict` is the gate every change must pass on its final commit; it
-fails if any required tool is missing (`make check` runs what is installed and
-warns about the rest). There is no remote CI: the gate is local and
+fails if any required tool is missing or differs from the pinned version
+(`make check` runs what is installed and warns about the rest). `make gate-tools`
+installs the pinned tools (versions and sha256 in `host/versions.env`) on the Mac
+or on the host without sudo. There is no remote CI: the gate is local and
 reproducible.
 
 - Terraform: `fmt -check`, `init -backend=false` and `validate` for every root

@@ -146,6 +146,14 @@ agents pipeline as the `agent` user; the result (`agents pipeline ready`,
 `pending` or `refresh failed`) is a single line in the `make provision` output
 and in `make logs ARGS=provision`, and never aborts provisioning.
 
+`provision` also installs `make` and `ripgrep` with apt and, after restarting
+the runtime, the pinned local gate tools (versions and sha256 in
+`host/versions.env`) in `/opt/agent-host-gate`, owned by root and outside
+`/opt/agent-host` (the bundle sync deletes there). The first run downloads a
+few hundred MB; later runs skip tools whose stamp matches. A failure is logged
+as a warning and never aborts provisioning. The gate prefers these tools over
+any others in `PATH`.
+
 `provision`, `logs`, `hold`, `connect`, `ssh` and `tunnel` require the instance
 to be `running` with SSM `Online`. They never start it (that would incur compute
 cost): if it is not ready, the CLI stops with `run 'make up' first`. If the idle

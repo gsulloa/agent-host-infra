@@ -6,10 +6,32 @@ How changes are made and verified. Contributor instructions for agents live in
 ## Requirements
 
 The full gate needs Terraform 1.11.x, `bats`, `shellcheck`, `shfmt`, `tflint`,
-`trivy`, `checkov`, `gitleaks`, `node` (control app DOM test), `python3`
-(handler tests, scanners and Codex validation, Python 3.11+) and the `codex` CLI
-(validates `.codex/`). `make check` warns about missing tools and skips their
-checks; `make check-strict` fails if any is missing. `zsh` is optional: when
+`trivy`, `checkov`, `gitleaks`, `rg` (ripgrep) and `jq` (used by the tests),
+`make`, `node` (control app DOM test), `python3` (handler tests, scanners and
+Codex validation, Python 3.11+) and the `codex` CLI (validates `.codex/`).
+`make check` warns about missing tools and skips their checks;
+`make check-strict` fails if any is missing.
+
+The gate tools are pinned (exact version and sha256 per platform in
+[host/versions.env](../host/versions.env), checkov's wheels in
+[host/gate/checkov-requirements.txt](../host/gate/checkov-requirements.txt)) so
+the host and the Mac run the same checks. `make gate-tools` installs them under
+`${XDG_DATA_HOME:-~/.local/share}/agent-host-gate` (override with
+`AGENT_HOST_GATE_PREFIX`) without sudo; on the host, `make provision` installs
+them in `/opt/agent-host-gate`. The gate puts that `bin/` first in `PATH` and
+checks every version before running: `make check-strict` fails with the tool,
+the version found and the pinned one; `make check` only warns. Supported
+platforms are Linux amd64/arm64 and macOS arm64; each download is verified
+against its pinned sha256 before it is extracted, and checkov is installed from
+hash-locked wheels only (never built from source). To upgrade a tool, change
+its version and hashes together in `host/versions.env` (and regenerate the
+checkov lock with the command in its header). `make` and `ripgrep` come from
+apt on the host.
+
+The gate is read-only: terraform runs with `-lockfile=readonly` on the roots that
+version a lock (module locks are ignored), trivy uses the checks embedded in its
+version and checkov downloads nothing. `make check-strict` fails if it leaves
+changes in the working tree. `zsh` is optional: when
 installed, the tests also run the documented secret helpers in it. The gate also
 runs `terraform test` in modules with `tests/*.tftest.hcl` and an offline plan
 with the locked provider (`tests/terraform`); no extra tools are needed.
@@ -20,6 +42,7 @@ with the locked provider (`tests/terraform`); no extra tools are needed.
 | --- | --- |
 | `make check` / `make test` | Run every applicable check with the installed tools |
 | `make check-strict` | Same, but missing required tools are an error; the merge gate |
+| `make gate-tools` | Install the pinned gate tools in a user prefix (no sudo) |
 | `make fmt` | Format Terraform and Bash with the installed tools |
 | `make runtime-check` | Runtime contract tests and each adapter's own tests |
 

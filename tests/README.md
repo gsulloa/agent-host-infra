@@ -34,6 +34,11 @@ make runtime-check                 # contract tests only
   empty env, tunnel overrides, literal parsing, key allowlist and timeouts.
   Numeric payloads for both arithmetic inputs are rejected before AWS, with
   syntax/range validation, decimal normalization and empty/env/file coverage.
+- `tests/static/gate-reproducible.bats` and `tests/core/gate-tools.bats`: pins
+  and hashes for every gate tool, hash-locked checkov, installer behavior with
+  fake `curl`/`uname`/`uv` (hash checked before extracting, idempotent stamps,
+  unsupported platform), preflight versions and the clean-tree fingerprint;
+  `tests/core/provision.bats`: `install_awscli_v2` without pipe races.
 - `tests/core/secrets.bats`: env materialization, `REPLACE_ME` skip, `0600`,
   no values in output, clear failure without a runtime.
 - `tests/contract/runtime-contract.bats`: manifest keys, executable scripts and
