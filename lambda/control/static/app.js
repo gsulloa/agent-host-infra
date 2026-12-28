@@ -203,7 +203,15 @@
       return s.phase !== "stopped";
     }
     const state = s.instance ? s.instance.state : null;
-    return real.flow === "start" || real.step === "failed" || state === "pending" || state === "running";
+    if (real.flow === "start" || state === "pending" || state === "running") {
+      return true;
+    }
+    // A failed cycle that was already failing at click time is not a confirmation; a new one is.
+    const base = app.pending ? app.pending.failedBase : null;
+    if (real.step !== "failed") {
+      return false;
+    }
+    return !base || base.updated !== real.updated || base.since !== real.since || base.cycle !== real.cycle;
   }
 
   function checkPending() {
@@ -756,7 +764,8 @@
       }
     }
     // Optimistic state: paint the start before the API answers (a status read can still say "parked").
-    const pending = { at: Date.now(), stage: "requesting", inProgress: false, eta: v !== null ? v.start_eta || null : null };
+    const failedBase = v !== null && v.step === "failed" ? { updated: v.updated, since: v.since, cycle: v.cycle } : null;
+    const pending = { at: Date.now(), stage: "requesting", inProgress: false, failedBase, eta: v !== null ? v.start_eta || null : null };
     app.pending = pending;
     app.stepSince = Date.now();
     render();

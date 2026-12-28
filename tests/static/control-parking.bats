@@ -242,6 +242,10 @@ feedback_ok() {
 	handler=$(awk '/el\("primary-btn"\)\.addEventListener/ { f = 1 } f { print } f && /^    }\);/ { exit }' "$js")
 	grep -qF 'if (app.pending || app.busy) {' <<<"$handler" || return 1
 	grep -qF 's.cost.model === "parked"' "$js" || return 1
+	handler=$(awk '/el\("retry-start"\)\.addEventListener/ { f = 1 } f { print } f && /^    }\);/ { exit }' "$js")
+	grep -qF 'if (app.pending || app.busy) {' <<<"$handler" || return 1
+	grep -qF '!app.busy && !app.pending && wantsStart()' "$js" || return 1
+	grep -qF 'return !base ||' "$js" || return 1
 	grep -qF 'return START_CONFIRM_POLL_S;' "$js" || return 1
 	for id in cost-parked cost-running cost-note volumes-hourly hourly-label ebs-monthly-label; do
 		grep -qF "id=\"$id\"" "$html" || return 1
@@ -272,6 +276,20 @@ cost_model_ok() {
 
 	cp "$js" "$BATS_TEST_TMPDIR/app.js"
 	mutate "$BATS_TEST_TMPDIR/app.js" 'if (app.pending || app.busy) {' 'if (app.busy) {'
+	run ! feedback_ok "$html" "$BATS_TEST_TMPDIR/app.js" "$css"
+
+	cp "$js" "$BATS_TEST_TMPDIR/app.js"
+	mutate "$BATS_TEST_TMPDIR/app.js" 'el("retry-start").addEventListener("click", () => {
+      if (app.pending || app.busy) {' 'el("retry-start").addEventListener("click", () => {
+      if (app.busy) {'
+	run ! feedback_ok "$html" "$BATS_TEST_TMPDIR/app.js" "$css"
+
+	cp "$js" "$BATS_TEST_TMPDIR/app.js"
+	mutate "$BATS_TEST_TMPDIR/app.js" '!app.busy && !app.pending && wantsStart()' '!app.busy && wantsStart()'
+	run ! feedback_ok "$html" "$BATS_TEST_TMPDIR/app.js" "$css"
+
+	cp "$js" "$BATS_TEST_TMPDIR/app.js"
+	mutate "$BATS_TEST_TMPDIR/app.js" 'return !base ||' 'return true ||'
 	run ! feedback_ok "$html" "$BATS_TEST_TMPDIR/app.js" "$css"
 
 	cp "$css" "$BATS_TEST_TMPDIR/app.css"

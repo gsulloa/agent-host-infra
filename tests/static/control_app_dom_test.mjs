@@ -714,6 +714,43 @@ test("a failed start request clears the pending state and explains the error", a
   assert.equal(env.getElement("phase").textContent, "Apagada y respaldada");
 });
 
+const failedErr = { code: "restore_error", at: "restore:creating", title: "Error en el ciclo de discos", detail: "Falló la restauración.", actions: ["retry_start"] };
+const failedBlock = (overrides = {}) => block({ phase: "failed", step: "failed", flow: "failed", error: failedErr, start_eta: startEta, ...overrides });
+
+test("retrying from a failed cycle keeps the pending state while the server still says failed", async () => {
+  const env = await boot({ status: stopped, parking: failedBlock(), parkingInfo: info() });
+  const button = env.getElement("primary-btn");
+  button.dispatch("click");
+  button.dispatch("click");
+  await flush();
+  assert.equal(env.callsTo("POST", "/api/start").length, 1);
+  assert.equal(button.textContent, "Encendiendo…");
+  env.fireVisibility();
+  await flush();
+  assert.equal(button.textContent, "Encendiendo…");
+  assert.equal(button.disabled, true);
+  assert.equal(env.delays.at(-1), 3000);
+  button.dispatch("click");
+  env.getElement("retry-start").dispatch("click");
+  await flush();
+  assert.equal(env.callsTo("POST", "/api/start").length, 1);
+});
+
+test("a new failed cycle after the retry clears the pending state and shows the error", async () => {
+  const env = await boot({ status: stopped, parking: failedBlock(), parkingInfo: info() });
+  const button = env.getElement("primary-btn");
+  button.dispatch("click");
+  await flush();
+  assert.equal(button.textContent, "Encendiendo…");
+  env.server.parking = failedBlock({ updated: 99, since: 98 });
+  env.fireVisibility();
+  await flush();
+  assert.equal(button.dataset.busy, undefined);
+  assert.equal(button.disabled, false);
+  assert.equal(env.getElement("parking-error").hidden, false);
+  assert.equal(env.getElement("parking-error-title").textContent, "Error en el ciclo de discos");
+});
+
 test("an unconfirmed start times out after 90 s with an explicit message", async () => {
   const env = await boot({ status: stopped, parking: parkedBlock(), parkingInfo: info() });
   const button = env.getElement("primary-btn");

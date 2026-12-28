@@ -149,7 +149,7 @@ teardown() { rm -rf "$TEST_TMP"; }
  ! rg 'logout|setup-token|with-api-key|SETUP_FAKE_CODE_726' "$SETUP_TOOL_CALLS"
  rm -rf "$TEST_TMP/logs"
  ! rg -l 'SETUP_FAKE_CODE_726' "$HOME" "$TEST_TMP/auth"
- [ "$(stat -f %Lp "$HOME/.codex/mock-cache" 2>/dev/null || stat -c %a "$HOME/.codex/mock-cache")" = 600 ]
+ [ "$(stat -c %a "$HOME/.codex/mock-cache" 2>/dev/null || stat -f %Lp "$HOME/.codex/mock-cache")" = 600 ]
 }
 
 @test "existing sessions resume without login and API methods are preserved as pending" {
