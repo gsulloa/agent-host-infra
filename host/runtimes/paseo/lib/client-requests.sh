@@ -13,7 +13,7 @@
 set -euo pipefail
 
 since=120
-exclude="client_heartbeat,ping,fetch_agents_request"
+exclude="client_heartbeat,ping,fetch_agents_request,usage.list_reports.request"
 log=''
 now=${CLIENT_REQUESTS_NOW:-$(date +%s)}
 

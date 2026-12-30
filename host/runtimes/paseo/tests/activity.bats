@@ -127,6 +127,48 @@ teardown() {
 	run ! jq -e '.active == true' <<<"$output"
 }
 
+@test "periodic usage polling with idle agents does not keep the host active" {
+	export FAKE_PASEO_LS="$FIXTURES/paseo-ls-idle.json"
+	cp "$FIXTURES/daemon-log-0.22.3-host-idle-usage.jsonl" "$PASEO_HOME/daemon.log"
+
+	requests=$("$REPO_ROOT/host/runtimes/paseo/lib/client-requests.sh" \
+		--since 120 --now 1700000100 --log "$PASEO_HOME/daemon.log")
+	[ "$requests" -eq 0 ]
+
+	run "$ADAPTER"
+
+	[ "$status" -eq 0 ]
+	echo "$output" | jq -e '.active == false and .status == "ok"'
+	echo "$output" | jq -e '.signals.recent_client_requests == 0 and .reasons == []'
+}
+
+@test "a running agent stays active with periodic usage polling" {
+	export FAKE_PASEO_LS="$FIXTURES/paseo-ls-running.json"
+	cp "$FIXTURES/daemon-log-0.22.3-host-idle-usage.jsonl" "$PASEO_HOME/daemon.log"
+
+	run "$ADAPTER"
+
+	[ "$status" -eq 0 ]
+	echo "$output" | jq -e '.active == true and .signals.running_agents >= 1'
+	echo "$output" | jq -e '.signals.recent_client_requests == 0'
+}
+
+@test "real client activity mixed with usage polling keeps its exact count" {
+	export FAKE_PASEO_LS="$FIXTURES/paseo-ls-idle.json"
+	cp "$FIXTURES/daemon-log-0.22.3-host-idle-usage.jsonl" "$PASEO_HOME/daemon.log"
+	printf '%s\n' '{"time":1700000090000,"msg":"ws_runtime_metrics","inboundSessionRequestTypesTop":[["usage.list_reports.request",1],["send_agent_message_request",2]]}' >>"$PASEO_HOME/daemon.log"
+
+	requests=$("$REPO_ROOT/host/runtimes/paseo/lib/client-requests.sh" \
+		--since 120 --now 1700000100 --log "$PASEO_HOME/daemon.log")
+	[ "$requests" -eq 2 ]
+
+	run "$ADAPTER"
+
+	[ "$status" -eq 0 ]
+	echo "$output" | jq -e '.active == true and .signals.recent_client_requests == 2'
+	echo "$output" | jq -e '.reasons == ["recent_client_requests:2"]'
+}
+
 make_root_fakes() {
 	cat >"$TMPDIR_TEST/bin/id" <<'FAKE'
 #!/usr/bin/env bash
