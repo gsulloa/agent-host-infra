@@ -1,0 +1,3 @@
+{"time":1700000010000,"daemonVersion":"0.22.3","msg":"ws_runtime_metrics","inboundSessionRequestTypesTop":[["client_heartbeat",2],["fetch_agents_request",1]]}
+{"time":1700000040000,"daemonVersion":"0.22.3","msg":"ws_runtime_metrics","inboundSessionRequestTypesTop":[["client_heartbeat",2],["ping",1]]}
+{"time":1700000070000,"daemonVersion":"0.22.3","msg":"ws_runtime_metrics","inboundSessionRequestTypesTop":[["client_heartbeat",2],["usage.list_reports.request",1],["fetch_agents_request",1]]}

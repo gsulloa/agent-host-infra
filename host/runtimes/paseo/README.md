@@ -28,7 +28,8 @@ milliseconds). `inboundSessionRequestTypesTop` is an array of `[type, count]`
 pairs, not an object; the parser also accepts an object for older samples.
 Lines without a usable timestamp never count.
 
-`activity.sh` ignores `client_heartbeat`, `ping` and `fetch_agents_request`.
+`activity.sh` ignores `client_heartbeat`, `ping`, `fetch_agents_request` and
+`usage.list_reports.request`.
 Exit is always 0; broken CLI/log/parse yields `status=unknown`, `active=false`
 so a broken adapter cannot pin the host on.
 
@@ -48,14 +49,18 @@ socket is 0600 and lives on tmpfs.
 TCP connections to `127.0.0.1:6767` (SSM tunnel) require the daemon password;
 `/api/health` stays exempt.
 
-## Verified against the Paseo 0.22.3 sources; pending host evidence
+## Source verification and host evidence
 
 - Verified in code: log shape and timestamp (see Signals), `PASEO_PASSWORD`
   from the environment (empty means no password), the CLI flags used by the
   adapter and the owner socket path.
-- Pending (S2 below): which request types a connected but idle app sends. The
-  exclusion list stays `client_heartbeat`, `ping`, `fetch_agents_request` until
-  host samples say otherwise.
+- Host evidence on 2026-12-29 showed `usage.list_reports.request` roughly every
+  five minutes with zero running agents, no shell sessions, hold or pin. Counting
+  these usage queries reset the 30-minute idle timer. The default exclusion now
+  covers this periodic polling. The anonymized
+  `fixtures/daemon-log-0.22.3-host-idle-usage.jsonl` sample normalizes timestamps
+  to the test window and covers this case with idle and running agents.
+- The remaining host scenarios below still require operational verification.
 - `paseo daemon set-password` still needs a TTY. For non-interactive
   provisioning the unit forwards `PASEO_PASSWORD`.
 - `paseo schedule` is not used for idle shutdown; the core timer owns that
